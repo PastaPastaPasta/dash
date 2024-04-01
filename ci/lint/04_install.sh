@@ -48,7 +48,7 @@ fi
 
 # NOTE: BUMP ALSO contrib/containers/ci/ci-slim.Dockerfile
 ${CI_RETRY_EXE} pip3 install \
-  codespell==2.2.5 \
+  codespell==2.2.6 \
   lief==0.13.2 \
   mypy==1.4.1 \
   pyzmq==25.1.0 \

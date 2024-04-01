@@ -86,7 +86,7 @@ ENV UV_SYSTEM_PYTHON=1
 # Install Python packages
 # NOTE: if versions are changed, update ci/lint/04_install.sh
 RUN uv pip install --system --break-system-packages \
-    codespell==2.2.5 \
+    codespell==2.2.6 \
     jinja2 \
     lief==0.13.2 \
     mypy==1.4.1 \
