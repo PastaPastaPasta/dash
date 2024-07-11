@@ -436,7 +436,7 @@ protected:
     }
 
 public:
-    CScript() { }
+    CScript() = default;
     template <std::input_iterator InputIterator>
     CScript(InputIterator first, InputIterator last) : CScriptBase{first, last} { }
 
@@ -580,7 +580,7 @@ struct CScriptWitness
     std::vector<std::vector<unsigned char> > stack;
 
     // Some compilers complain without a default constructor
-    CScriptWitness() { }
+    CScriptWitness() = default;
 
     bool IsNull() const { return stack.empty(); }
 
