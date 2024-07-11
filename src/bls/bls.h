@@ -543,6 +543,9 @@ public:
 
     CBLSLazyWrapper& operator=(const CBLSLazyWrapper& r)
     {
+        if (this == &r) {
+            return *this;
+        }
         std::unique_lock<std::mutex> l(r.mutex);
         bufValid = r.bufValid;
         bufScheme = r.bufScheme;

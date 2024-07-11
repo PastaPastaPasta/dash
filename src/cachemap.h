@@ -150,6 +150,9 @@ public:
 
     CacheMap<K,V>& operator=(const CacheMap<K,V>& other)
     {
+        if (this == &other) {
+            return *this;
+        }
         nMaxSize = other.nMaxSize;
         listItems = other.listItems;
         RebuildIndex();
