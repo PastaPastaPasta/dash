@@ -4270,7 +4270,7 @@ std::map<std::string, std::vector<unsigned char>> CWallet::GetPlatformData(const
     AssertLockHeld(cs_wallet);
     std::map<std::string, std::vector<unsigned char>> ret;
     for (auto it = m_platform_data.lower_bound(prefix); it != m_platform_data.end(); ++it) {
-        if (it->first.compare(0, prefix.size(), prefix) != 0) break;
+        if (!it->first.starts_with(prefix)) break;
         ret.emplace(it->first, it->second);
     }
     return ret;
