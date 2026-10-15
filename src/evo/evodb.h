@@ -17,6 +17,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -51,6 +53,8 @@ static const std::string EVODB_GENERATION_RECORD = "assumeutxo_generation";
 static const std::string EVODB_GENERATION_NEXT = "assumeutxo_next_generation";
 static const std::string EVODB_PROMOTION_JOURNAL = "assumeutxo_promotion_journal";
 static const std::string EVODB_GENERATION_NAMESPACE = "assumeutxo_state";
+// The evo section the live snapshot generation was seeded from.
+static const std::string EVODB_SNAPSHOT_EVO_SECTION = "assumeutxo_evo_section";
 // A generation's seed manifest: (EVODB_SEED_MANIFEST, key) for every key it was
 // seeded with, stored in the generation's own namespace.
 static const std::string EVODB_SEED_MANIFEST = "assumeutxo_seed_manifest";
@@ -79,6 +83,7 @@ public:
     using EvoDbInconsistencyError::EvoDbInconsistencyError;
 };
 
+class ActiveEvoViewScope;
 class CEvoDB;
 
 /** Names the Evo state one operation reads and writes: the NORMAL view, or
@@ -437,6 +442,12 @@ public:
     }
     //! Whether a published snapshot generation is live, so that two views exist.
     bool HasLiveGeneration() const { return m_has_live_generation.load(); }
+    //! Wait up to `timeout` for the active-chain turns (ActiveEvoViewScope) of
+    //! other threads to end. Returns how many were still running when it
+    //! stopped waiting. Those turns may need cs_main, so the caller must not
+    //! hold it.
+    int WaitForOtherActiveTurns(std::chrono::milliseconds timeout) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_turns_mutex) LOCKS_EXCLUDED(::cs_main);
     //! The view of the active chainstate.
     EvoViewToken ActiveView() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
@@ -627,8 +638,13 @@ public:
      *  generation is already live, a revoked one included. */
     bool CreateSnapshotGeneration(const uint256& base, int base_height) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
-    /** Publish the bound generation together with the dual-chainstate markers. */
-    bool PublishSnapshotGeneration(const std::optional<uint256>& base_mn_list_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    /** Publish the bound generation together with the dual-chainstate markers
+     *  and the encoded evo section it was seeded from (empty for a UTXO-only
+     *  snapshot). */
+    bool PublishSnapshotGeneration(const std::optional<uint256>& base_mn_list_hash,
+                                   const std::vector<uint8_t>& evo_section = {}) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! The evo section the live generation was published with, if any.
+    std::optional<std::vector<uint8_t>> ReadRetainedEvoSection() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     /** Startup: collect unpublished and rejected generations, then bind the
      *  live one. Fails closed if a generation has another SCHEMA_VERSION, or
@@ -705,6 +721,12 @@ private:
     friend class CEvoDBScopedCommitter;
     void CommitCurTransaction(EvoDbIdentity identity) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs);
     void RollbackCurTransaction(EvoDbIdentity identity) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs);
+
+    // only ActiveEvoViewScope is allowed to invoke these
+    friend class ActiveEvoViewScope;
+    //! An active-chain turn bound on this thread starts or ends.
+    void EnterActiveTurn(ActiveEvoViewScope& turn) const;
+    void LeaveActiveTurn(const ActiveEvoViewScope& turn) const EXCLUSIVE_LOCKS_REQUIRED(!m_turns_mutex);
 
     static std::pair<std::string, std::vector<uint8_t>> SeedManifestKey(const DataStream& key)
     {
