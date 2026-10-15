@@ -104,7 +104,6 @@ std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(co
  *  body is stored but cannot be read. */
 bool ReadBlockInView(const EvoViewToken& view, const node::BlockManager& blockman, const CBlockIndex& index,
                      CBlock& block);
-std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, int32_t height);
 /** The non-null ChainLock in `block`'s coinbase, decoded strictly, where
  *  `index` is the block's own index. */
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, const CBlockIndex& index);
