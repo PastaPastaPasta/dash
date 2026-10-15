@@ -195,6 +195,32 @@ std::string CCbTx::ToString() const
         creditPoolBalance / COIN, creditPoolBalance % COIN, merkleRootAssetUnlocks.ToString());
 }
 
+std::optional<CCbTx> DecodeCbTxPayload(const CTransaction& tx)
+{
+    if (!tx.IsCoinBase() || tx.nType != TRANSACTION_COINBASE) return std::nullopt;
+    DataStream ds{tx.vExtraPayload};
+    CCbTx cbtx;
+    try {
+        ds >> cbtx.nVersion >> cbtx.nHeight >> cbtx.merkleRootMNList;
+        if (cbtx.nVersion >= CCbTx::Version::MERKLE_ROOT_QUORUMS) {
+            ds >> cbtx.merkleRootQuorums;
+            if (cbtx.nVersion >= CCbTx::Version::CLSIG_AND_BALANCE) {
+                ds >> COMPACTSIZE(cbtx.bestCLHeightDiff);
+                // Decoded eagerly: bytes valid in neither scheme reject the payload.
+                CBLSSignature signature;
+                ds >> signature;
+                cbtx.bestCLSignature.Set(signature);
+                ds >> cbtx.creditPoolBalance;
+                if (cbtx.nVersion >= CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS) ds >> cbtx.merkleRootAssetUnlocks;
+            }
+        }
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
+    if (!ds.empty()) return std::nullopt;
+    return cbtx;
+}
+
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const EvoViewToken& view,
                                                                                const node::BlockManager& blockman,
                                                                                const CBlockIndex* pindex)
@@ -210,20 +236,39 @@ std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(co
 
     CBlock block;
     if (!ReadBlockInView(view, blockman, *pindex, block)) return std::nullopt;
-    return GetNonNullCoinbaseChainlock(block, pindex->nHeight);
+    return GetNonNullCoinbaseChainlock(block, *pindex);
+}
+
+std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, const CBlockIndex& index)
+{
+    if (block.vtx.empty()) return std::nullopt;
+    const auto payload{DecodeCbTxPayload(*block.vtx[0])};
+    if (!payload || payload->nVersion < CCbTx::Version::CLSIG_AND_BALANCE || payload->nHeight != index.nHeight ||
+        !payload->bestCLSignature.Get().IsValid() || payload->bestCLHeightDiff >= static_cast<uint32_t>(index.nHeight)) {
+        return std::nullopt;
+    }
+    return std::make_pair(payload->bestCLSignature.Get(), payload->bestCLHeightDiff);
 }
 
 bool ReadBlockInView(const EvoViewToken& view, const node::BlockManager& blockman, const CBlockIndex& index,
                      CBlock& block)
 {
-    if (blockman.ReadBlockFromDisk(block, index)) return true;
-    // A snapshot view lacks the bodies at or below its base, where a block that
-    // cannot be read cannot be told from one whose data does not matter.
-    if (view.AtOrBelowSnapshotBase(index.nHeight) && !WITH_LOCK(::cs_main, return index.nStatus & BLOCK_HAVE_DATA)) {
-        throw BlockDataUnavailableError(strprintf("block %s at or below the snapshot base is not available",
-                                                  index.GetBlockHash().ToString()));
+    const auto [have_data, block_pos]{WITH_LOCK(::cs_main, return std::make_pair(
+        (index.nStatus & BLOCK_HAVE_DATA) != 0, index.GetBlockPos()))};
+    if (!have_data) {
+        // A snapshot view lacks the bodies at or below its base, where a block
+        // this node does not have cannot be told from one whose data does not
+        // matter.
+        if (view.AtOrBelowSnapshotBase(index.nHeight)) {
+            throw BlockDataUnavailableError(strprintf("block %s at or below the snapshot base is not available",
+                                                      index.GetBlockHash().ToString()));
+        }
+        return false;
     }
-    return false;
+    if (blockman.ReadBlockFromDisk(block, block_pos) != index.GetBlockHash()) {
+        throw BlockDataReadError(strprintf("block %s cannot be read", index.GetBlockHash().ToString()));
+    }
+    return true;
 }
 
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, int32_t height)

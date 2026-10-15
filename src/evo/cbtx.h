@@ -88,17 +88,25 @@ bool CalcCbTxMerkleRootQuorums(const CBlock& block, const CBlockIndex* pindexPre
                                BlockValidationState& state);
 uint256 CalcCbTxMerkleRootAssetUnlocks(const CBlock& block);
 
-//! The non-null ChainLock in the coinbase of `pindex`, read from its body. In a
-//! snapshot `view` at or below its base, a body this node lacks raises
-//! BlockDataUnavailableError instead of reading as no ChainLock.
+/** Decode a coinbase's CbTx payload strictly: the ChainLock signature
+ *  eagerly, and nothing may follow the payload. */
+std::optional<CCbTx> DecodeCbTxPayload(const CTransaction& tx);
+/** The non-null ChainLock in the coinbase of `pindex`'s block. A block this
+ *  node has but cannot read raises BlockDataReadError; one it lacks reads as
+ *  none, except at or below the base in a snapshot `view`, where it raises
+ *  BlockDataUnavailableError. */
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const EvoViewToken& view,
                                                                                const node::BlockManager& blockman,
                                                                                const CBlockIndex* pindex);
-/** Read the body of `index` for a reader working in `view`. Returns false if it
- *  cannot be read, and raises BlockDataUnavailableError when the view is a
- *  snapshot view without that body at or below its base. */
+/** Read the body of `index` for a reader working in `view`. Returns false if
+ *  this node does not have it, raises BlockDataUnavailableError instead when the
+ *  view is a snapshot view at or below its base, and BlockDataReadError when the
+ *  body is stored but cannot be read. */
 bool ReadBlockInView(const EvoViewToken& view, const node::BlockManager& blockman, const CBlockIndex& index,
                      CBlock& block);
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, int32_t height);
+/** The non-null ChainLock in `block`'s coinbase, decoded strictly, where
+ *  `index` is the block's own index. */
+std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, const CBlockIndex& index);
 
 #endif // BITCOIN_EVO_CBTX_H
