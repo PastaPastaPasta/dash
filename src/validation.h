@@ -977,6 +977,8 @@ private:
     //! Why this node cannot activate a snapshot based at `base`, if it
     //! cannot. `base` is null while its header is unknown.
     std::optional<std::string> SnapshotActivationRefusal(const CBlockIndex* base) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! Set while ActivateSnapshot() runs.
+    std::atomic<bool> m_snapshot_activation_running{false};
     //! Whether a snapshot based on `base` would be ahead of the active chain at `active_tip`.
     static bool SnapshotHasMoreWork(const CBlockIndex& active_tip, const CBlockIndex& base);
 
