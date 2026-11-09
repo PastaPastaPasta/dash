@@ -5250,11 +5250,31 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_refused_when_loaded, EvoS
         BOOST_CHECK(!node::LoadMempool(*m_node.mempool, mempool_dump, background, {.use_current_time = true}));
     }
     BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+    Chainstate& loaded{chainman.ActiveChainstate()};
     m_node.notifications->m_shutdown_on_fatal_error = false;
     BOOST_REQUIRE(chainman.HandleSnapshotStateMismatch("test rejection"));
     BOOST_REQUIRE(!chainman.IsSnapshotActive());
     BOOST_REQUIRE(fs::exists(rejected_dir));
     fs::remove_all(rejected_dir);
+    // No chainstate holds the mempool any more, so a mempool load, whether it
+    // starts now or was started before the rejection, stops.
+    {
+        ASSERT_DEBUG_LOG("Stopping the mempool load");
+        BOOST_CHECK(!node::LoadMempool(*m_node.mempool, mempool_dump, chainman.ActiveChainstate(), {.use_current_time = true}));
+    }
+    {
+        ASSERT_DEBUG_LOG("Stopping the mempool load");
+        BOOST_CHECK(!node::LoadMempool(*m_node.mempool, mempool_dump, loaded, {.use_current_time = true}));
+    }
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
+    // Nor does package admission reach the mempool.
+    for (Chainstate* chainstate : {&chainman.ActiveChainstate(), &loaded}) {
+        const auto result{
+            WITH_LOCK(::cs_main, return ProcessNewPackage(*chainstate, *m_node.mempool, {tx}, /*test_accept=*/false))};
+        BOOST_CHECK(result.m_state.GetResult() == PackageValidationResult::PCKG_MEMPOOL_ERROR);
+        BOOST_CHECK_EQUAL(result.m_state.GetRejectReason(), "no-mempool");
+    }
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
     {
         ASSERT_DEBUG_LOG("a snapshot chainstate already exists");
         BOOST_CHECK(!LoadEvoSnapshot(snapshot));
