@@ -5283,7 +5283,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_activations_are_serialize
         AutoFile in{fsbridge::fopen(snapshot, "rb")};
         node::SnapshotMetadata metadata;
         in >> metadata;
-        return chainman.ActivateSnapshot(in, metadata, /*in_memory=*/false);
+        return !!chainman.ActivateSnapshot(in, metadata, /*in_memory=*/false);
     };
 
     std::promise<void> first_running;
