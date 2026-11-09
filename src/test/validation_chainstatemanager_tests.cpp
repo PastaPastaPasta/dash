@@ -40,6 +40,7 @@
 #include <node/chainstate.h>
 #include <node/interface_ui.h>
 #include <node/kernel_notifications.h>
+#include <node/mempool_persist.h>
 #include <node/miner.h>
 #include <node/utxo_snapshot.h>
 #include <pow.h>
@@ -5209,6 +5210,8 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_refused_when_loaded, EvoS
         LOCK2(::cs_main, m_node.mempool->cs);
         m_node.mempool->addUnchecked(TestMemPoolEntryHelper{}.FromTx(tx));
     }
+    const fs::path mempool_dump{chainman.m_options.datadir / "mempool_refused_when_loaded.dat"};
+    BOOST_REQUIRE(node::DumpMempool(*m_node.mempool, mempool_dump));
     refused_at_load("can't activate a snapshot when mempool not empty");
     WITH_LOCK(m_node.mempool->cs, m_node.mempool->removeRecursive(*tx, MemPoolRemovalReason::MANUAL));
 
@@ -5227,7 +5230,15 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_refused_when_loaded, EvoS
     // A snapshot that was rejected in this run, also once its chainstate has
     // been removed.
     chainman.m_after_snapshot_coins_loaded_for_testing = nullptr;
+    Chainstate& background{chainman.ActiveChainstate()};
     BOOST_REQUIRE(LoadEvoSnapshot(snapshot));
+    // A mempool load that started on the background chainstate stops once
+    // the activation moved the mempool to the snapshot chainstate.
+    {
+        ASSERT_DEBUG_LOG("Stopping the mempool load");
+        BOOST_CHECK(!node::LoadMempool(*m_node.mempool, mempool_dump, background, {.use_current_time = true}));
+    }
+    BOOST_CHECK_EQUAL(m_node.mempool->size(), 0U);
     m_node.notifications->m_shutdown_on_fatal_error = false;
     BOOST_REQUIRE(chainman.HandleSnapshotStateMismatch("test rejection"));
     BOOST_REQUIRE(!chainman.IsSnapshotActive());
