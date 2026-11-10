@@ -70,6 +70,12 @@ static Uint256LruHashMap<CreditPoolDataPerBlock>& BlockDataCache() EXCLUSIVE_LOC
     return cache;
 }
 
+void CCreditPoolManager::ClearBlockDataCacheForTesting()
+{
+    LOCK(::cache_mutex);
+    BlockDataCache().clear();
+}
+
 // it throws exception if anything went wrong
 static std::optional<CreditPoolDataPerBlock> ReadCreditData(const CBlock& block, int height)
 {

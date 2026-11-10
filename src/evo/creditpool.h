@@ -208,6 +208,9 @@ public:
      *  constructed from it without reading this block back from disk. */
     void CacheBlockData(const CBlock& block, gsl::not_null<const CBlockIndex*> block_index);
 
+    /** Forget the block bodies parsed so far, as a restart would. */
+    static void ClearBlockDataCacheForTesting();
+
 private:
     std::optional<CCreditPool> GetFromCache(const CBlockIndex& block_index) EXCLUSIVE_LOCKS_REQUIRED(!cache_mutex);
     //! Cache a pool derived from reads made after `view` was resolved.
