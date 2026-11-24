@@ -1758,6 +1758,12 @@ PackageMempoolAcceptResult ProcessNewPackage(Chainstate& active_chainstate, CTxM
                                              const Package& package, bool test_accept)
 {
     AssertLockHeld(cs_main);
+    // Only the active chainstate holds the mempool.
+    if (active_chainstate.GetMempool() != &pool) {
+        PackageValidationState state;
+        state.Invalid(PackageValidationResult::PCKG_MEMPOOL_ERROR, "no-mempool");
+        return PackageMempoolAcceptResult(state, {});
+    }
     assert(!package.empty());
     assert(std::all_of(package.cbegin(), package.cend(), [](const auto& tx){return tx != nullptr;}));
 

@@ -3217,6 +3217,17 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_init, SnapshotTestSetup)
     // Runtime activation moved the mempool to the (active) snapshot chainstate.
     BOOST_CHECK_EQUAL(chainman.ActiveChainstate().GetMempool(), m_node.mempool.get());
     BOOST_CHECK(!bg_chainstate.GetMempool());
+    // A package checked against the background chainstate's coins is not
+    // admitted to the mempool the snapshot chainstate now holds.
+    {
+        CMutableTransaction mtx;
+        mtx.vin.emplace_back(COutPoint{InsecureRand256(), 0});
+        mtx.vout.emplace_back(COIN, CScript{} << OP_TRUE);
+        const auto result{WITH_LOCK(::cs_main, return ProcessNewPackage(bg_chainstate, *m_node.mempool,
+                                                                        {MakeTransactionRef(mtx)}, /*test_accept=*/true))};
+        BOOST_CHECK(result.m_state.GetResult() == PackageValidationResult::PCKG_MEMPOOL_ERROR);
+        BOOST_CHECK_EQUAL(result.m_state.GetRejectReason(), "no-mempool");
+    }
 
     // "Rewind" the background chainstate so that its tip is not at the
     // base block of the snapshot - this is so after simulating a node restart,
