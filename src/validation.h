@@ -819,6 +819,10 @@ private:
     void RecordEvoStall(const CBlockIndex* pindex, const BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     //! Forget the stalls FindEvoStall no longer finds.
     void ForgetObsoleteEvoStalls() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    //! Move the best header up to the most-work header descending from
+    //! `reconsidered` that neither it nor an ancestor outside m_chain marks
+    //! failed or conflicting with a ChainLock, if that has more work.
+    void RaiseBestHeader(CBlockIndex& reconsidered) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     void InvalidBlockFound(CBlockIndex* pindex, const BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     struct MostWorkChain {
