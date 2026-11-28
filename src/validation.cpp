@@ -6840,7 +6840,6 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
     std::optional<evo::EvoSnapshotCapturePlan> capture_plan;
     if (evo_snapshot) capture_plan = evo::PlanEvoSnapshotCaptures(*evo_snapshot, *this);
     if (capture_plan) {
-        const EvoViewScope background_view{m_ibd_chainstate->EvoView()};
         auto db_tx = snapshot_chainstate.m_evoDb.BeginTransaction(::EvoDbIdentity::NORMAL);
         // Whatever an earlier activation of this base left behind is stale.
         evo::EraseEvoSnapshotCaptures(snapshot_chainstate.m_evoDb, *capture_plan, *this);
@@ -6976,7 +6975,6 @@ bool ChainstateManager::HandleSnapshotStateMismatch(const std::string& reason)
 
     // The rejected snapshot's evo inputs will not be needed.
     if (const evo::EvoSnapshotCapturePlan* plan{EvoCapturePlan()}) {
-        const EvoViewScope normal_view{m_ibd_chainstate->EvoView()};
         auto db_tx = m_ibd_chainstate->m_evoDb.BeginTransaction(EvoDbIdentity::NORMAL);
         evo::EraseEvoSnapshotCaptures(m_ibd_chainstate->m_evoDb, *plan, *this);
         db_tx->Commit();
@@ -7301,7 +7299,9 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
         evo::EvoSectionFailure failure{evo::EvoSectionFailure::INTERNAL_ERROR};
         bool built{false};
         {
-            const EvoViewScope normal_view{m_ibd_chainstate->EvoView()};
+            // The rebuild reads NORMAL; nothing read through this transaction
+            // is committed.
+            const auto normal_reads{m_ibd_chainstate->m_evoDb.BeginTransaction(EvoDbIdentity::NORMAL)};
             auto& special_tx{m_ibd_chainstate->m_special_tx};
             const evo::EvoSnapshotCapturePlan* plan{EvoCapturePlan()};
             try {
@@ -7514,7 +7514,6 @@ void ChainstateManager::ForgetEvoCaptures()
             m_evo_capture_plan_loaded = false;
             return;
         }
-        const EvoViewScope normal_view{evodb.ViewFor(EvoDbIdentity::NORMAL)};
         {
             auto db_tx = evodb.BeginTransaction(EvoDbIdentity::NORMAL);
             evo::EraseEvoSnapshotCaptures(evodb, *m_evo_capture_plan, *this);
