@@ -2005,7 +2005,7 @@ void RewireDependencies(EvoSnapshotChainSetup& setup, evo::EvoSnapshot& snapshot
     }
     std::sort(work.begin(), work.end(), [](const auto* a, const auto* b) { return a->nHeight > b->nHeight; });
     snapshot.historical_mn_list_diffs.clear();
-    const EvoViewScope normal{setup.Normal()};
+    const auto normal{ReadIn(*setup.m_node.evodb, setup.Normal())};
     std::vector<CDeterministicMNList> lists;
     lists.reserve(work.size());
     for (const CBlockIndex* index : work)
