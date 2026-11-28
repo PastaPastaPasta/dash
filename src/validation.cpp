@@ -6832,7 +6832,7 @@ bool ChainstateManager::ActivateSnapshot(
         // relay would try to read. Skipped once a later block moved the tip.
         // Re-seeding the InstantSend tip height undoes a BlockConnected of the
         // previous chainstate that was still queued at the switch.
-        CallFunctionInValidationInterfaceQueue(WithCapturedEvoView([this, snapshot_tip] {
+        CallFunctionInValidationInterfaceQueue(ContainLocalEvoErrors([this, snapshot_tip] {
             {
                 LOCK(::cs_main);
                 Chainstate& active{ActiveChainstate()};

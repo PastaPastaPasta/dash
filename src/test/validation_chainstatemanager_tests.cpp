@@ -4912,24 +4912,14 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_delivers_its_tip_at_activ
         BOOST_CHECK_EQUAL(list.GetBlockHash(), base);
         BOOST_CHECK_EQUAL(list.GetCounts().total(), size_t{MN_COUNT});
     };
-    {
-        LOCK(::cs_main);
-        const EvoViewScope snapshot_view{active.EvoView()};
-        check_tip_list(m_node.dmnman->GetListAtChainTip());
-    }
-    {
-        // A dispatch turn started now binds the snapshot view and reads the same.
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
-        BOOST_CHECK(m_node.evodb->CurrentView() == m_node.evodb->ViewFor(EvoDbIdentity::SNAPSHOT));
-        check_tip_list(m_node.dmnman->GetListAtChainTip());
-    }
+    // A read started now resolves to the snapshot view, the active one.
+    BOOST_CHECK(m_node.evodb->CurrentView() == m_node.evodb->ViewFor(EvoDbIdentity::SNAPSHOT));
+    check_tip_list(m_node.dmnman->GetListAtChainTip());
 
     BOOST_REQUIRE(gate.reached.get_future().wait_for(std::chrono::seconds{30}) == std::future_status::ready);
     BOOST_CHECK_EQUAL(m_node.isman->GetTipHeight(), BASE_HEIGHT);
     BOOST_REQUIRE(Feed(active, BASE_HEIGHT + 1, BASE_HEIGHT + 1).IsValid());
     hand_over.Finish();
-    LOCK(::cs_main);
-    const EvoViewScope snapshot_view{active.EvoView()};
     BOOST_CHECK_EQUAL(m_node.dmnman->GetListAtChainTip().GetBlockHash(), m_blocks.at(BASE_HEIGHT + 1)->GetHash());
 }
 
