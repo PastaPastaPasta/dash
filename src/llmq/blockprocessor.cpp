@@ -884,7 +884,7 @@ bool CQuorumBlockProcessor::SeedScanCoverage(const EvoViewToken& view, Consensus
                                              const ScanCoverageRecord& coverage)
 {
     if (!Assume(m_evoDb.HasActiveTransaction())) return false;
-    const EvoViewScope scope{view};
+    m_evoDb.RequireTransactionView(view);
     return m_evoDb.WriteSeed(std::make_pair(DB_SCAN_COVERAGE, llmqType), coverage);
 }
 

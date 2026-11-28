@@ -3526,7 +3526,7 @@ BOOST_FIXTURE_TEST_CASE(scan_coverage_gates_export_and_load, EvoSnapshotChainSet
     const EvoViewToken seeded{Seed(platform_snapshot, base)};
     const size_t count{static_cast<size_t>(m_plain.signingActiveQuorumCount) + 1};
     const auto prove = [&](const EvoViewToken& view) {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         return Heights([&] {
             std::vector<uint256> hashes;
             for (const auto* index : m_node.llmq_ctx->qman->ProveScan(m_plain.type, base, count)) {
@@ -3549,7 +3549,7 @@ BOOST_FIXTURE_TEST_CASE(scans_prove_their_prefix_in_the_snapshot_view, EvoSnapsh
     const EvoViewToken seeded{Seed(Build(base), base)};
     auto& qman{*m_node.llmq_ctx->qman};
     const auto scan = [&](const EvoViewToken& view, int start, size_t count) {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         return QuorumHashes(qman.ScanQuorums(m_plain.type, At(start), count));
     };
 
@@ -3563,7 +3563,7 @@ BOOST_FIXTURE_TEST_CASE(scans_prove_their_prefix_in_the_snapshot_view, EvoSnapsh
         const llmq::SignHash sign_hash{m_plain.type, At(quorum_height)->GetBlockHash(), id, msg_hash};
         const CBLSSignature signature{key.Sign(sign_hash.Get())};
         const auto verify = [&](const EvoViewToken& view) {
-            const EvoViewScope scope{view};
+            const auto scope{ReadIn(*m_node.evodb, view)};
             return llmq::VerifyRecoveredSig(m_plain.type, qman, At(171), id, msg_hash, signature);
         };
         BOOST_CHECK(verify(seeded) == verify(Normal()));
@@ -3576,7 +3576,7 @@ BOOST_FIXTURE_TEST_CASE(scans_prove_their_prefix_in_the_snapshot_view, EvoSnapsh
     BOOST_CHECK(scan(seeded, 160, 1) == scan(Normal(), 160, 1));
     BOOST_CHECK(scan(seeded, 160, 2) == scan(Normal(), 160, 2));
     {
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK_THROW(qman.ScanQuorums(m_plain.type, At(160), 3), BlockDataUnavailableError);
         BOOST_CHECK_THROW(qman.ScanCommitments(m_plain.type, At(160), 3), BlockDataUnavailableError);
     }
@@ -3587,7 +3587,7 @@ BOOST_FIXTURE_TEST_CASE(scans_prove_their_prefix_in_the_snapshot_view, EvoSnapsh
 
     // Commitment-only scans cache proven prefixes under the same rule.
     const auto scan_commitments = [&](const EvoViewToken& view, int start, size_t count) {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         std::vector<uint256> hashes;
         for (const auto& qc : qman.ScanCommitments(m_plain.type, At(start), count))
             hashes.push_back(qc.quorumHash);
@@ -3602,7 +3602,7 @@ BOOST_FIXTURE_TEST_CASE(scans_prove_their_prefix_in_the_snapshot_view, EvoSnapsh
     BOOST_CHECK_EQUAL(scan(Normal(), 165, 3).size(), 3U);
     BOOST_CHECK_EQUAL(scan_commitments(Normal(), 165, 3).size(), 3U);
     {
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK_THROW(qman.ScanQuorums(m_plain.type, At(165), 3), BlockDataUnavailableError);
         BOOST_CHECK_THROW(qman.ScanCommitments(m_plain.type, At(165), 3), BlockDataUnavailableError);
     }
@@ -3623,11 +3623,11 @@ BOOST_FIXTURE_TEST_CASE(rotating_scans_never_return_a_short_vector, EvoSnapshotC
     const EvoViewToken seeded{Seed(Build(base), base)};
     auto& qman{*m_node.llmq_ctx->qman};
     const auto normal{[&] {
-        const EvoViewScope scope{Normal()};
+        const auto scope{ReadIn(*m_node.evodb, Normal())};
         return Heights(QuorumHashes(qman.ScanQuorums(m_rotated.type, At(170), 2)));
     }()};
     BOOST_REQUIRE(normal == (std::set<int>{145, 157}));
-    const EvoViewScope scope{seeded};
+    const auto scope{ReadIn(*m_node.evodb, seeded)};
     BOOST_CHECK_THROW(qman.ScanQuorums(m_rotated.type, At(170), 2), BlockDataUnavailableError);
     BOOST_CHECK_THROW(qman.ScanCommitments(m_rotated.type, At(170), 2), BlockDataUnavailableError);
     BOOST_CHECK(Heights(QuorumHashes(qman.ScanQuorums(m_rotated.type, At(170), 1))) == std::set<int>{157});
@@ -3657,7 +3657,7 @@ BOOST_FIXTURE_TEST_CASE(uncarried_quorums_are_unavailable_not_absent, EvoSnapsho
         return CTransaction{tx};
     };
     {
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK(qman.GetQuorum(m_plain.type, At(156)->GetBlockHash()) != nullptr);
         // An older quorum is not carried: the snapshot view cannot tell, so the
         // block must stall rather than be found invalid.
@@ -3670,7 +3670,7 @@ BOOST_FIXTURE_TEST_CASE(uncarried_quorums_are_unavailable_not_absent, EvoSnapsho
         BOOST_CHECK(!CheckMNHFTx(m_node.chainman->m_blockman, qman, signal_tx(121), At(185), state));
         BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-mnhf-missing-quorum");
     }
-    const EvoViewScope normal{Normal()};
+    const auto normal{ReadIn(*m_node.evodb, Normal())};
     BOOST_CHECK(qman.GetQuorum(m_plain.type, At(120)->GetBlockHash()) != nullptr);
 }
 
@@ -3678,7 +3678,7 @@ BOOST_FIXTURE_TEST_CASE(uncarried_quorums_are_unavailable_not_absent, EvoSnapsho
 //! to, as block validation computes it in `view`.
 uint256 QuorumRootAfter(node::NodeContext& node, const EvoViewToken& view, const CBlockIndex* prev)
 {
-    const EvoViewScope scope{view};
+    const auto scope{ReadIn(*node.evodb, view)};
     CBlock block;
     block.vtx.push_back(SyntheticCoinbase(prev->nHeight + 1));
     uint256 root;
@@ -3721,7 +3721,7 @@ BOOST_FIXTURE_TEST_CASE(carried_scans_answer_what_the_base_successor_reads, EvoS
         }
     };
     const auto scan = [&](const EvoViewToken& view, const Consensus::LLMQParams& params, int start, size_t count) {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         return qman.ProveScan(params.type, At(start), count);
     };
     const size_t selection{evo::SnapshotCommitmentCount(m_plain, /*rotation_enabled=*/false)};
@@ -3730,7 +3730,7 @@ BOOST_FIXTURE_TEST_CASE(carried_scans_answer_what_the_base_successor_reads, EvoS
         const CBlockIndex* base{At(179)};
         const EvoViewToken seeded{Seed(Build(base), base)};
         roots_match(seeded, 179, 181);
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK(qblockman.GetMinedCommitmentsUntilBlock(Consensus::LLMQType::LLMQ_TEST_V17, base, 3).empty());
         BOOST_CHECK(!qblockman.GetLastMinedCommitmentsByQuorumIndexUntilBlock(m_rotated.type, base, 1, 0).has_value());
         BOOST_CHECK_EQUAL(qblockman.GetMinedCommitmentsUntilBlock(m_plain.type, base, selection).size(), selection);
@@ -3746,12 +3746,14 @@ BOOST_FIXTURE_TEST_CASE(carried_scans_answer_what_the_base_successor_reads, EvoS
         roots_match(seeded, 31, 33);
         BOOST_CHECK(scan(seeded, m_plain, 32, selection) == scan(Normal(), m_plain, 32, selection));
         {
-            const EvoViewScope scope{seeded};
-            BOOST_CHECK_EQUAL(qblockman.GetMinedCommitmentsUntilBlock(m_plain.type, base, selection).size(), 2U);
+            LOCK(::cs_main);
+            {
+                const auto scope{ReadIn(*m_node.evodb, seeded)};
+                BOOST_CHECK_EQUAL(qblockman.GetMinedCommitmentsUntilBlock(m_plain.type, base, selection).size(), 2U);
+            }
             // An index record below the two that cannot be read: the walk
             // stops there, which is not the end the seeding recorded. The key
             // mirrors DB_MINED_COMMITMENT_BY_INVERSED_HEIGHT.
-            LOCK(::cs_main);
             auto tx{m_node.evodb->BeginTransaction(EvoDbIdentity::SNAPSHOT)};
             m_node.evodb->Write(std::make_tuple(std::string{"q_mcih"}, m_plain.type,
                                                 htobe32_internal(std::numeric_limits<uint32_t>::max() - 1)),
@@ -3776,7 +3778,7 @@ BOOST_FIXTURE_TEST_CASE(carried_scans_answer_what_the_base_successor_reads, EvoS
                                                                             {retired, 24}};
         for (const auto& [params, height] : above_base) {
             const auto [commitment, mined]{[&] {
-                const EvoViewScope normal{Normal()};
+                const auto normal{ReadIn(*m_node.evodb, Normal())};
                 return qblockman.GetMinedCommitment(params.type, At(height)->GetBlockHash());
             }()};
             auto tx{m_node.evodb->BeginTransaction(EvoDbIdentity::SNAPSHOT)};
@@ -3882,7 +3884,7 @@ BOOST_FIXTURE_TEST_CASE(asset_unlocks_signed_by_the_previous_platform_quorum, Ev
                                           175,
                                           quorum_hash,
                                           key.Sign(sign_hash.Get())};
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         TxValidationState state;
         const bool valid{payload.VerifySig(qman, msg_hash, base, state)};
         return valid ? std::string{"valid"} : state.GetRejectReason();
@@ -3916,7 +3918,7 @@ BOOST_FIXTURE_TEST_CASE(promotion_leaves_no_seed_only_record_in_normal, CreditWi
     const auto& llmqs{Params().GetConsensus().llmqs};
     const auto seed_only_records = [&](const EvoViewToken& view) {
         LOCK(::cs_main);
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         size_t found{0};
         for (const auto& entry : snapshot.quorum_modifiers) {
             found += qsnapman.GetSeededQuorumModifier(entry.llmq_type, entry.work_block_hash).has_value();
@@ -3931,7 +3933,7 @@ BOOST_FIXTURE_TEST_CASE(promotion_leaves_no_seed_only_record_in_normal, CreditWi
     };
     const auto normal_list = [&] {
         LOCK(::cs_main);
-        const EvoViewScope normal{m_node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+        const auto normal{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
         return evo::CanonicalMNListHash(m_node.dmnman->GetListForBlock(base));
     };
     const uint256 list_before{normal_list()};
