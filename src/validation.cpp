@@ -7313,12 +7313,14 @@ bool ChainstateManager::ValidatedSnapshotCleanup()
         try {
             CDeterministicMNList snapshot_list;
             CDeterministicMNList normal_list;
+            // Each list is read in its own view; neither transaction is
+            // committed.
             {
-                const EvoViewScope snapshot_view{m_snapshot_chainstate->EvoView()};
+                const auto snapshot_reads{m_snapshot_chainstate->m_evoDb.BeginTransaction(EvoDbIdentity::SNAPSHOT)};
                 snapshot_list = dmnman.GetListForBlock(base);
             }
             {
-                const EvoViewScope normal_view{m_ibd_chainstate->EvoView()};
+                const auto normal_reads{m_ibd_chainstate->m_evoDb.BeginTransaction(EvoDbIdentity::NORMAL)};
                 normal_list = dmnman.GetListForBlock(base);
             }
             table = MNIdTranslationTable(snapshot_list, normal_list);
