@@ -848,8 +848,6 @@ public:
         AutoFile in{fsbridge::fopen(path, "rb")};
         node::SnapshotMetadata metadata;
         in >> metadata;
-        // As the loader's RPC turn would.
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         return m_node.chainman->ActivateSnapshot(in, metadata, /*in_memory=*/false);
     }
 
