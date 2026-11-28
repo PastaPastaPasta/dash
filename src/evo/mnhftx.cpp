@@ -448,7 +448,7 @@ bool CMNHFManager::SeedSignals(const EvoViewToken& view, const CBlockIndex* pind
     if (std::ranges::any_of(signals, [&](const auto& signal) { return signal.second < 0 || signal.second > pindex->nHeight; })) {
         return false;
     }
-    const EvoViewScope scope{view};
+    m_evoDb.RequireTransactionView(view);
     if (!m_evoDb.WriteSeed(std::make_pair(DB_SIGNALS_v2, pindex->GetBlockHash()), signals)) {
         return false;
     }

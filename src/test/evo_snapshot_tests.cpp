@@ -55,6 +55,27 @@
 #include <boost/test/unit_test.hpp>
 
 namespace {
+//! Serve `view` as the active chainstate's until destroyed: every read
+//! without an open transaction, tip-based ones included, resolves to it.
+class ReadIn
+{
+public:
+    ReadIn(CEvoDB& evodb, const EvoViewToken& view) :
+        m_evodb{evodb},
+        m_restore{evodb.ActiveView().identity}
+    {
+        BOOST_REQUIRE(evodb.ViewFor(view.identity) == view);
+        evodb.SetDefaultIdentity(view.identity);
+    }
+    ~ReadIn() { m_evodb.SetDefaultIdentity(m_restore); }
+    ReadIn(const ReadIn&) = delete;
+    ReadIn& operator=(const ReadIn&) = delete;
+
+private:
+    CEvoDB& m_evodb;
+    const EvoDbIdentity m_restore;
+};
+
 
 uint256 H(uint8_t value)
 {
@@ -514,7 +535,7 @@ struct EvoSnapshotChainSetup : public TestChainSetup {
             tx->Commit();
         }
         BOOST_REQUIRE(m_node.evodb->CommitRootTransaction(EvoDbIdentity::NORMAL));
-        const EvoViewScope normal{Normal()};
+        const auto normal{ReadIn(*m_node.evodb, Normal())};
         for (int cycle{CYCLE_LENGTH}; cycle <= tip->nHeight; cycle += CYCLE_LENGTH) {
             (void)llmq::utils::GetAllQuorumMembers(m_rotated.type, Util(tip->GetAncestor(cycle)), /*reset_cache=*/true);
         }
@@ -560,7 +581,6 @@ struct EvoSnapshotChainSetup : public TestChainSetup {
     evo::EvoSnapshot Build(const CBlockIndex* base) { return BuildEvoSnapshotAt(m_node, base); }
     bool Valid(const evo::EvoSnapshot& snapshot, const CBlockIndex* base, std::string& error)
     {
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         return ValidAgainstChain(m_node, snapshot, base, error);
     }
     EvoViewToken Seed(const evo::EvoSnapshot& snapshot, const CBlockIndex* base)
@@ -570,7 +590,7 @@ struct EvoSnapshotChainSetup : public TestChainSetup {
 
     std::vector<uint256> Members(const EvoViewToken& view, const Consensus::LLMQParams& params, int quorum_height)
     {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         return MemberHashes(llmq::utils::GetAllQuorumMembers(params.type, Util(At(quorum_height)), /*reset_cache=*/true));
     }
 
@@ -587,7 +607,7 @@ struct EvoSnapshotChainSetup : public TestChainSetup {
     std::optional<std::vector<uint256>> Predicted(const EvoViewToken& view, const Consensus::LLMQParams& params,
                                                   int quorum_height)
     {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         const CBlockIndex* work{At(quorum_height - quorum_height % params.dkgInterval - llmq::WORK_DIFF_DEPTH)};
         const auto members{llmq::utils::ComputeQuorumMembersFromWorkBlock(params.type, Util(work), work, quorum_height)};
         if (!members) return std::nullopt;
@@ -2055,7 +2075,7 @@ BOOST_FIXTURE_TEST_CASE(planner_carries_every_quarter_a_carried_safety_quorum_re
     size_t misses{0};
     m_node.dmnman->SetListSnapshotMissHookForTesting([&](const CBlockIndex*) { ++misses; });
     {
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK_THROW(m_node.dmnman->GetListForBlock(At(150)), BlockDataUnavailableError);
     }
     m_node.dmnman->SetListSnapshotMissHookForTesting(nullptr);
@@ -2076,11 +2096,16 @@ BOOST_FIXTURE_TEST_CASE(planner_carries_the_quarter_of_the_base_cycle, EvoSnapsh
 
     const EvoViewToken seeded{Seed(snapshot, base)};
     {
-        const EvoViewScope scope{seeded};
-        const auto carried{m_node.llmq_ctx->qsnapman->GetSnapshotForBlock(m_rotated.type, At(156))};
+        LOCK(::cs_main);
+        const auto carried{[&] {
+            const auto scope{ReadIn(*m_node.evodb, seeded)};
+            return m_node.llmq_ctx->qsnapman->GetSnapshotForBlock(m_rotated.type, At(156));
+        }()};
         BOOST_REQUIRE(carried.has_value());
-        const EvoViewScope normal{Normal()};
-        const auto synced{m_node.llmq_ctx->qsnapman->GetSnapshotForBlock(m_rotated.type, At(156))};
+        const auto synced{[&] {
+            const auto normal{ReadIn(*m_node.evodb, Normal())};
+            return m_node.llmq_ctx->qsnapman->GetSnapshotForBlock(m_rotated.type, At(156));
+        }()};
         BOOST_REQUIRE(synced.has_value());
         BOOST_CHECK(SerializeHash(*carried) == SerializeHash(*synced));
     }
@@ -2112,7 +2137,7 @@ BOOST_FIXTURE_TEST_CASE(planner_follows_an_isolated_failed_dkg_index, EvoSnapsho
     {
         // The quarter of h - 10C was a reconstruction output: neither stored
         // nor reported unavailable.
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK(!m_node.llmq_ctx->qsnapman->GetSnapshotForBlock(m_rotated.type, At(60)).has_value());
     }
 
@@ -2121,7 +2146,7 @@ BOOST_FIXTURE_TEST_CASE(planner_follows_an_isolated_failed_dkg_index, EvoSnapsho
                   [&](const auto& entry) { return entry.cycle_base_block_hash == At(24)->GetBlockHash(); });
     const EvoViewToken incomplete{Seed(snapshot, base)};
     {
-        const EvoViewScope scope{incomplete};
+        const auto scope{ReadIn(*m_node.evodb, incomplete)};
         BOOST_CHECK_THROW(llmq::utils::GetAllQuorumMembers(m_rotated.type, Util(At(61)), /*reset_cache=*/true),
                           BlockDataUnavailableError);
     }
@@ -2181,7 +2206,6 @@ BOOST_FIXTURE_TEST_CASE(planner_defers_a_next_cycle_whose_work_block_is_above_th
 
 BOOST_FIXTURE_TEST_CASE(chain_validation_requires_the_exact_planned_sets, EvoSnapshotChainSetup)
 {
-    const ActiveEvoViewScope turn{m_node.evodb.get()};
     SyncNormal();
     MineCycles(12, 180);
     const CBlockIndex* base{At(179)};
@@ -2255,7 +2279,7 @@ BOOST_FIXTURE_TEST_CASE(a_cycle_without_a_quarter_makes_the_base_unsupported, Ev
     // incomplete, and with an invented one the cycle cannot have one.
     {
         LOCK(::cs_main);
-        const EvoViewScope normal{Normal()};
+        const auto normal{ReadIn(*m_node.evodb, Normal())};
         m_node.llmq_ctx->qsnapman->StoreSnapshotForBlock(m_rotated.type, At(108),
                                                          llmq::CQuorumSnapshot{{}, SnapshotSkipMode::MODE_NO_SKIPPING, {}});
     }
@@ -2343,7 +2367,6 @@ BOOST_FIXTURE_TEST_CASE(builder_never_exports_a_fallback_modifier, EvoSnapshotCh
 
 BOOST_FIXTURE_TEST_CASE(young_chains_without_masternodes, SnapshotActivationChainSetup)
 {
-    const ActiveEvoViewScope turn{m_node.evodb.get()};
     // No masternodes exist and no DKGs have run. A rotating type then has
     // applicable cycles without quarters, so the base is unsupported; without
     // rotating types only the work blocks of h and N are carried.

@@ -411,6 +411,15 @@ public:
     //! The view this thread's Evo accesses resolve to: its open transaction,
     //! else the default identity.
     EvoViewToken CurrentView() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! Raise EvoViewBindingError unless this thread holds a transaction open
+    //! that resolves to `view`.
+    void RequireTransactionView(const EvoViewToken& view) const EXCLUSIVE_LOCKS_REQUIRED(!cs)
+    {
+        LOCK(cs);
+        if (!HoldsTransaction() || MakeView(*active_transaction) != view) {
+            throw EvoViewBindingError("EvoDB: no open transaction of the view to write");
+        }
+    }
     //! Whether this thread holds a transaction of `identity` open.
     bool HoldsTransaction(EvoDbIdentity identity) const EXCLUSIVE_LOCKS_REQUIRED(!cs)
     {

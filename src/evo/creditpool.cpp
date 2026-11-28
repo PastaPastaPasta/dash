@@ -214,7 +214,7 @@ void CCreditPoolManager::AddToCache(const EvoViewToken& view, const uint256& blo
 bool CCreditPoolManager::SeedSnapshot(const EvoViewToken& view, const CBlockIndex* block, const CCreditPool& pool)
 {
     if (!Assume(block != nullptr) || !Assume(evoDb.HasActiveTransaction())) return false;
-    const EvoViewScope scope{view};
+    evoDb.RequireTransactionView(view);
     if (!evoDb.WriteSeed(std::make_pair(DB_CREDITPOOL_SNAPSHOT, block->GetBlockHash()), pool)) {
         return false;
     }

@@ -798,7 +798,7 @@ bool CQuorumBlockProcessor::SeedMinedCommitment(const EvoViewToken& view, Consen
 {
     AssertLockHeld(::cs_main);
     if (!Assume(m_evoDb.HasActiveTransaction())) return false;
-    const EvoViewScope scope{view};
+    m_evoDb.RequireTransactionView(view);
     const auto llmq_params{m_chainman.GetParams().GetLLMQ(llmqType)};
     const CBlockIndex* mined_index{m_chainman.m_blockman.LookupBlockIndex(mined_block_hash)};
     const CBlockIndex* quorum_base_index{m_chainman.m_blockman.LookupBlockIndex(quorum_hash)};

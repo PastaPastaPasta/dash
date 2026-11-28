@@ -818,7 +818,7 @@ CDeterministicMNManager::~CDeterministicMNManager() = default;
 bool CDeterministicMNManager::SeedListForBlock(const EvoViewToken& view, const CDeterministicMNList& list)
 {
     if (!Assume(m_evoDb.HasActiveTransaction())) return false;
-    const EvoViewScope scope{view};
+    m_evoDb.RequireTransactionView(view);
     if (!m_evoDb.WriteSeed(std::make_pair(DB_LIST_SNAPSHOT, list.GetBlockHash()), list)) {
         return false;
     }

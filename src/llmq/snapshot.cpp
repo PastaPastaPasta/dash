@@ -365,7 +365,7 @@ bool CQuorumSnapshotManager::SeedSnapshotForBlock(const EvoViewToken& view, cons
                                                   const CBlockIndex* pindex, const CQuorumSnapshot& snapshot)
 {
     if (!Assume(pindex != nullptr) || !Assume(m_evoDb.HasActiveTransaction())) return false;
-    const EvoViewScope scope{view};
+    m_evoDb.RequireTransactionView(view);
     const auto snapshot_hash{::SerializeHash(std::make_pair(llmqType, pindex->GetBlockHash()))};
     if (!m_evoDb.WriteSeed(std::make_pair(DB_QUORUM_SNAPSHOT, snapshot_hash), snapshot)) {
         return false;
@@ -379,7 +379,7 @@ bool CQuorumSnapshotManager::SeedQuorumModifier(const EvoViewToken& view, Consen
                                                 const uint256& work_block_hash, const uint256& modifier)
 {
     if (!Assume(m_evoDb.HasActiveTransaction())) return false;
-    const EvoViewScope scope{view};
+    m_evoDb.RequireTransactionView(view);
     return m_evoDb.WriteSeed(std::make_tuple(DB_QUORUM_MODIFIER, llmq_type, work_block_hash), modifier);
 }
 
