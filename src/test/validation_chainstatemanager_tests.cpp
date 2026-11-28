@@ -293,6 +293,29 @@ bool WarningsContain(std::string_view text)
 
 } // namespace
 
+namespace {
+//! Serve `view` as the active chainstate's until destroyed: every read
+//! without an open transaction, tip-based ones included, resolves to it.
+class ReadIn
+{
+public:
+    ReadIn(CEvoDB& evodb, const EvoViewToken& view) :
+        m_evodb{evodb},
+        m_restore{evodb.ActiveView().identity}
+    {
+        BOOST_REQUIRE(evodb.ViewFor(view.identity) == view);
+        evodb.SetDefaultIdentity(view.identity);
+    }
+    ~ReadIn() { m_evodb.SetDefaultIdentity(m_restore); }
+    ReadIn(const ReadIn&) = delete;
+    ReadIn& operator=(const ReadIn&) = delete;
+
+private:
+    CEvoDB& m_evodb;
+    const EvoDbIdentity m_restore;
+};
+} // namespace
+
 BOOST_FIXTURE_TEST_SUITE(validation_chainstatemanager_tests, ChainTestingSetup)
 
 //! Basic tests for ChainstateManager.
@@ -874,7 +897,7 @@ public:
     {
         evo::EvoSnapshot section;
         std::string error;
-        const EvoViewScope normal{m_node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+        const auto normal{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
         if (!evo::BuildEvoSnapshot(Params(), *m_node.chainman, *m_node.dmnman, *m_node.llmq_ctx->quorum_block_processor,
                                    *m_node.llmq_ctx->qsnapman, *m_node.special_tx->m_cpoolman,
                                    *m_node.special_tx->m_mnhfman, m_node.chainman->ActiveTip(), section, error)) {
@@ -895,7 +918,7 @@ public:
         evo::EvoSnapshot section;
         std::string error;
         {
-            const EvoViewScope normal{m_node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+            const auto normal{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
             BOOST_REQUIRE_MESSAGE(evo::BuildEvoSnapshot(Params(), *m_node.chainman, *m_node.dmnman,
                                                         *m_node.llmq_ctx->quorum_block_processor,
                                                         *m_node.llmq_ctx->qsnapman, *m_node.special_tx->m_cpoolman,
@@ -1048,7 +1071,7 @@ public:
     std::vector<uint256> Members(const Chainstate& chainstate, Consensus::LLMQType type, int height)
     {
         LOCK(::cs_main);
-        const EvoViewScope view{chainstate.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, chainstate.EvoView())};
         const CBlockIndex* index{Assert(m_node.chainman->m_best_header)->GetAncestor(height)};
         std::vector<uint256> hashes;
         for (const auto& member : llmq::utils::GetAllQuorumMembers(type,
@@ -1163,7 +1186,6 @@ struct EvoQuorumSnapshotTestSetup : public EvoSnapshotTestSetup {
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
     {
         // A DKG round runs bound to the active view.
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         const bool rotation{llmq::IsQuorumRotationEnabled(params, quorum)};
         const auto members{llmq::utils::GetAllQuorumMembers(params.type, Util(quorum))};
         llmq::CFinalCommitment qc{params, quorum->GetBlockHash()};
@@ -1208,7 +1230,6 @@ struct EvoQuorumSnapshotTestSetup : public EvoSnapshotTestSetup {
     {
         LOCK(::cs_main);
         // A ChainLock signing round runs bound to the active view.
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         const Consensus::LLMQParams params{*Params().GetLLMQ(Params().GetConsensus().llmqTypeChainLocks)};
         const uint256 id{chainlock::GenSigRequestId(block->nHeight)};
         const auto quorum{llmq::SelectQuorumForSigning(params, m_node.chainman->ActiveChain(), *m_node.llmq_ctx->qman,
@@ -1222,7 +1243,6 @@ struct EvoQuorumSnapshotTestSetup : public EvoSnapshotTestSetup {
     {
         {
             LOCK(::cs_main);
-            const ActiveEvoViewScope turn{m_node.evodb.get()};
             const CBlockIndex* tip{m_node.chainman->ActiveTip()};
             const int next{tip->nHeight + 1};
             // Every quorum whose mining window opens with the next block has
@@ -1267,7 +1287,7 @@ struct EvoQuorumSnapshotTestSetup : public EvoSnapshotTestSetup {
     CTransactionRef MakeAssetUnlock(uint64_t index, CAmount amount, uint32_t fee)
     {
         LOCK(::cs_main);
-        const EvoViewScope view{m_node.chainman->ActiveChainstate().EvoView()};
+        const auto view{ReadIn(*m_node.evodb, m_node.chainman->ActiveChainstate().EvoView())};
         const CBlockIndex* tip{m_node.chainman->ActiveTip()};
         const auto type{Params().GetConsensus().llmqTypePlatform};
         const auto quorums{m_node.llmq_ctx->qman->ScanQuorums(type, tip, 1)};
@@ -1293,7 +1313,6 @@ struct EvoQuorumSnapshotTestSetup : public EvoSnapshotTestSetup {
     {
         constexpr uint32_t FEE{1000};
         // Submitted like a transaction an RPC or a peer delivers.
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         const CAmount limit{
             WITH_LOCK(::cs_main,
                       return m_node.special_tx->m_cpoolman->GetCreditPool(m_node.chainman->ActiveTip()).currentLimit)};
@@ -4033,7 +4052,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_bootstraps_the_next_cycle
         evo::EvoSnapshot section;
         std::string error;
         {
-            const EvoViewScope normal{m_node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+            const auto normal{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
             BOOST_REQUIRE_MESSAGE(evo::BuildEvoSnapshot(Params(), *m_node.chainman, *m_node.dmnman,
                                                         *m_node.llmq_ctx->quorum_block_processor,
                                                         *m_node.llmq_ctx->qsnapman, *m_node.special_tx->m_cpoolman,
@@ -4058,7 +4077,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_bootstraps_the_next_cycle
     Chainstate& active{m_node.chainman->ActiveChainstate()};
     {
         LOCK(::cs_main);
-        const EvoViewScope view{active.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, active.EvoView())};
         const CBlockIndex* work{active.m_chain[NEXT_CYCLE - llmq::WORK_DIFF_DEPTH]};
         const auto predicted{llmq::utils::ComputeQuorumMembersFromWorkBlock(
             ROTATING, {*m_node.dmnman, *m_node.llmq_ctx->qsnapman, *m_node.chainman, work}, work, NEXT_CYCLE)};
@@ -4163,13 +4182,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_delivers_its_tip_at_activ
         BOOST_CHECK_EQUAL(list.GetBlockHash(), base);
         BOOST_CHECK_EQUAL(list.GetCounts().total(), size_t{MN_COUNT});
     };
-    {
-        LOCK(::cs_main);
-        const EvoViewScope snapshot_view{m_node.chainman->ActiveChainstate().EvoView()};
-        check_tip_list(m_node.dmnman->GetListAtChainTip());
-    }
-    // A dispatch turn started now binds the snapshot view and reads the same.
-    const ActiveEvoViewScope turn{m_node.evodb.get()};
+    // A read started now resolves to the snapshot view, the active one.
     BOOST_CHECK(m_node.evodb->CurrentView() == m_node.evodb->ViewFor(EvoDbIdentity::SNAPSHOT));
     check_tip_list(m_node.dmnman->GetListAtChainTip());
 }
@@ -4279,49 +4292,23 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_switch_rechecks_the_activ
     BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(), past_base_hash);
 }
 
-//! A dispatch turn bound to NORMAL before the switch ends before it, when it
-//! ends within the handoff bound.
-BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_switch_waits_for_turns, EvoSnapshotTestSetup)
-{
-    const fs::path snapshot{DumpEvoSnapshot()};
-    ChainstateManager& chainman{*m_node.chainman};
-    std::atomic<bool> turn_done{false};
-    std::promise<void> bound;
-    std::thread turn{[&] {
-        const ActiveEvoViewScope scope{m_node.evodb.get()};
-        bound.set_value();
-        std::this_thread::sleep_for(2s);
-        turn_done = true;
-    }};
-    bound.get_future().wait();
-    chainman.m_snapshot_turn_handoff_timeout = 60s;
-    bool done_at_switch{false};
-    chainman.m_before_snapshot_switch_for_testing = [&] { done_at_switch = turn_done.load(); };
-    BOOST_CHECK(LoadEvoSnapshot(snapshot));
-    chainman.m_before_snapshot_switch_for_testing = nullptr;
-    turn.join();
-    BOOST_CHECK(done_at_switch);
-}
-
-//! A turn that outlives the bound does not hold the switch up, and it ends in
-//! the view it started in: it keeps reading NORMAL state, nothing throws and
-//! nothing stops the node. A turn started after the switch binds the snapshot
-//! view.
-BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_turn_outlives_the_switch, EvoSnapshotTestSetup)
+//! A reader that the switch to a snapshot overtakes reads the new active view
+//! from then on: at the base it finds the seeded list, nothing throws and
+//! nothing stops the node.
+BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_switch_overtakes_a_reader, EvoSnapshotTestSetup)
 {
     const fs::path snapshot{DumpEvoSnapshot()};
     ChainstateManager& chainman{*m_node.chainman};
     const CBlockIndex* base_index{WITH_LOCK(::cs_main, return chainman.ActiveTip())};
-    std::promise<void> bound;
+    std::promise<void> started;
     std::promise<void> release;
     std::optional<EvoViewToken> view_before;
     std::optional<EvoViewToken> view_after;
     size_t base_mns_after{0};
     bool threw{false};
-    std::thread turn{[&] {
-        const ActiveEvoViewScope scope{m_node.evodb.get()};
+    std::thread reader{[&] {
         view_before = m_node.evodb->CurrentView();
-        bound.set_value();
+        started.set_value();
         release.get_future().wait();
         try {
             view_after = m_node.evodb->CurrentView();
@@ -4330,21 +4317,16 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_turn_outlives_the_switch,
             threw = true;
         }
     }};
-    bound.get_future().wait();
-    chainman.m_snapshot_turn_handoff_timeout = 200ms;
-    const auto start{SteadyClock::now()};
+    started.get_future().wait();
     BOOST_CHECK(LoadEvoSnapshot(snapshot));
-    BOOST_CHECK(SteadyClock::now() - start >= 200ms);
     release.set_value();
-    turn.join();
+    reader.join();
     BOOST_CHECK(!threw);
     BOOST_REQUIRE(view_before && view_after);
     BOOST_CHECK(*view_before == m_node.evodb->ViewFor(EvoDbIdentity::NORMAL));
-    BOOST_CHECK(*view_after == *view_before);
+    BOOST_CHECK(*view_after == m_node.evodb->ViewFor(EvoDbIdentity::SNAPSHOT));
     BOOST_CHECK_EQUAL(base_mns_after, size_t{MN_COUNT});
     BOOST_CHECK(!m_node.kernel->interrupt);
-    const ActiveEvoViewScope now{m_node.evodb.get()};
-    BOOST_CHECK(m_node.evodb->CurrentView() == m_node.evodb->ViewFor(EvoDbIdentity::SNAPSHOT));
 }
 
 //! On a node with only the headers, a load refused after seeding, here by its
@@ -4423,7 +4405,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_missing_seed_stalls, EvoS
         // The key mirrors DB_CREDITPOOL_HISTORY in evo/creditpool.cpp
         // (file-local there).
         LOCK(::cs_main);
-        const EvoViewScope view{active.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, active.EvoView())};
         auto tx{m_node.evodb->BeginTransaction(EvoDbIdentity::SNAPSHOT)};
         m_node.evodb->Erase(std::make_pair(std::string{"cpm_H"}, m_blocks.at(DIP3_HEIGHT)->GetHash()));
         tx->Commit();
@@ -5093,7 +5075,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorums_cold_node, E
     BOOST_REQUIRE(!expected.empty());
     const auto next_commitment_mined = [&] {
         LOCK(::cs_main);
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         return m_node.llmq_ctx->quorum_block_processor->HasMinedCommitment(
             ROTATING, m_node.chainman->m_best_header->GetAncestor(NEXT_CYCLE)->GetBlockHash(),
             m_node.chainman->ActiveChain());
@@ -5112,13 +5093,13 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorums_cold_node, E
     const uint256 next_cycle_hash{WITH_LOCK(::cs_main, return active.m_chain[NEXT_CYCLE]->GetBlockHash())};
     const auto mined_in = [&](const Chainstate& chainstate) {
         LOCK(::cs_main);
-        const EvoViewScope view{chainstate.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, chainstate.EvoView())};
         return m_node.llmq_ctx->quorum_block_processor->GetMinedCommitment(ROTATING, next_cycle_hash);
     };
     const auto commitment{mined_in(active)};
     BOOST_REQUIRE(!commitment.second.IsNull());
-    BOOST_CHECK(WITH_LOCK(::cs_main, const EvoViewScope view{active.EvoView()};
-                          return m_node.llmq_ctx->qman->GetQuorum(ROTATING, next_cycle_hash, active.m_chain)) != nullptr);
+    BOOST_CHECK(WITH_LOCK(::cs_main, return m_node.llmq_ctx->qman->GetQuorum(ROTATING, next_cycle_hash,
+                                                                           active.m_chain)) != nullptr);
     BOOST_CHECK(mined_in(Background()).second.IsNull());
 
     // Background validation captures the evo inputs as it connects their
@@ -5211,7 +5192,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorums_base_before_
         WITH_LOCK(::cs_main, return m_node.chainman->m_best_header->GetAncestor(NEXT_CYCLE)->GetBlockHash())};
     const auto mined_in = [&](const Chainstate& chainstate) {
         LOCK(::cs_main);
-        const EvoViewScope view{chainstate.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, chainstate.EvoView())};
         return m_node.llmq_ctx->quorum_block_processor->GetMinedCommitment(ROTATING, next_cycle_hash);
     };
     const auto commitment{mined_in(m_node.chainman->ActiveChainstate())};
@@ -5245,7 +5226,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorum_caches, EvoQu
     // nullopt when the view cannot tell.
     const auto observe = [&](const EvoViewToken& view) {
         LOCK(::cs_main);
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         const CBlockIndex* cycle{m_node.chainman->m_best_header->GetAncestor(CYCLE_HEIGHT)};
         const CBlockIndex* last{m_node.chainman->m_best_header->GetAncestor(LAST)};
         const CChain& chain{m_node.chainman->ActiveChain()};
@@ -5362,8 +5343,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorum_caches, EvoQu
     // the tip's body NORMAL knows of none, so a null ChainLock in the block
     // after it passes there.
     const CBlockIndex* tip{WITH_LOCK(::cs_main, return active.m_chain.Tip())};
-    BOOST_REQUIRE(WITH_LOCK(::cs_main, const EvoViewScope view{active.EvoView()};
-                            return m_node.special_tx->GetCoinbaseChainlock(tip).status) ==
+    BOOST_REQUIRE(WITH_LOCK(::cs_main, return m_node.special_tx->GetCoinbaseChainlock(tip).status) ==
                   CoinbaseChainlock::Status::CERTIFIED);
     CBlockIndex next;
     next.pprev = const_cast<CBlockIndex*>(tip);
@@ -5372,7 +5352,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorum_caches, EvoQu
     null_chainlock.nVersion = CCbTx::Version::CLSIG_AND_BALANCE;
     const auto check_chainlock = [&](const EvoViewToken& view) {
         LOCK(::cs_main);
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         BlockValidationState state;
         CheckCbTxBestChainlock(null_chainlock, &next, Params().GetConsensus(), active.m_chain, *m_node.llmq_ctx->qman,
                                *m_node.chainlocks, *m_node.special_tx, state);
@@ -5396,7 +5376,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorum_caches, EvoQu
     const auto commitment_key{std::make_pair(std::string{"q_mc"}, std::make_pair(ROTATING, quorum_hash))};
     {
         LOCK(::cs_main);
-        const EvoViewScope view{active.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, active.EvoView())};
         {
             auto tx{m_node.evodb->BeginTransaction(EvoDbIdentity::SNAPSHOT)};
             std::pair<llmq::CFinalCommitment, uint256> mined;
@@ -5474,7 +5454,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_failed_dkg_old_target, Ev
 
     const auto quarter_at = [&](int height) {
         LOCK(::cs_main);
-        const EvoViewScope view{active.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, active.EvoView())};
         return m_node.llmq_ctx->qsnapman->GetSnapshotForBlock(ROTATING,
                                                               m_node.chainman->m_best_header->GetAncestor(height));
     };
@@ -5483,7 +5463,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_failed_dkg_old_target, Ev
     BOOST_REQUIRE(quarter_at(predecessor));
     {
         LOCK(::cs_main);
-        const EvoViewScope view{active.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, active.EvoView())};
         {
             auto tx{m_node.evodb->BeginTransaction(EvoDbIdentity::SNAPSHOT)};
             // The key mirrors DB_QUORUM_SNAPSHOT in llmq/snapshot.cpp
@@ -5538,7 +5518,6 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_credit_window_withdrawals
     MineTo(tip_height);
     std::map<int, CAmount> synced_limit;
     for (const int height : {last_counted, last_counted + 1}) {
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         synced_limit[height] = WITH_LOCK(
             ::cs_main,
             return m_node.special_tx->m_cpoolman->GetCreditPool(m_node.chainman->ActiveChain()[height - 1]).currentLimit);
@@ -5652,7 +5631,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_real_quorums_rejected, Ev
     const uint256 next_cycle_hash{m_blocks.at(NEXT_CYCLE)->GetHash()};
     const auto mined_in = [&](const EvoViewToken& view) {
         LOCK(::cs_main);
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         return m_node.llmq_ctx->quorum_block_processor->GetMinedCommitment(ROTATING, next_cycle_hash);
     };
     const auto snapshot_commitment{mined_in(m_node.chainman->ActiveChainstate().EvoView())};
@@ -5821,7 +5800,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_bounded_normal_caches, Ev
     }
     BOOST_REQUIRE_LT(DIP3_HEIGHT + quorum_window + 64, processed_height);
     LOCK(::cs_main);
-    const EvoViewScope normal{background.EvoView()};
+    const auto normal{ReadIn(*m_node.evodb, background.EvoView())};
     const auto heights{m_node.dmnman->CachedListHeightsForTesting()};
     BOOST_CHECK(!heights.empty());
     for (const int height : heights) {

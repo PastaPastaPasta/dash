@@ -1254,9 +1254,6 @@ public:
     //! preparing and switching.
     std::function<void()> m_after_snapshot_coins_loaded_for_testing;
     std::function<void()> m_before_snapshot_switch_for_testing;
-    //! How long the switch to a snapshot waits for active-chain turns still
-    //! running in the previous view to end.
-    std::chrono::milliseconds m_snapshot_turn_handoff_timeout{std::chrono::seconds{5}};
 
     //! The body-derived inputs of the live snapshot's evo section, from the
     //! retained section; null without one, or while its base is unknown.

@@ -17,8 +17,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -83,7 +81,6 @@ public:
     using EvoDbInconsistencyError::EvoDbInconsistencyError;
 };
 
-class ActiveEvoViewScope;
 class CEvoDB;
 
 /** Names the Evo state one operation reads and writes: the NORMAL view, or
@@ -442,12 +439,6 @@ public:
     }
     //! Whether a published snapshot generation is live, so that two views exist.
     bool HasLiveGeneration() const { return m_has_live_generation.load(); }
-    //! Wait up to `timeout` for the active-chain turns (ActiveEvoViewScope) of
-    //! other threads to end. Returns how many were still running when it
-    //! stopped waiting. Those turns may need cs_main, so the caller must not
-    //! hold it.
-    int WaitForOtherActiveTurns(std::chrono::milliseconds timeout) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_turns_mutex) LOCKS_EXCLUDED(::cs_main);
     //! The view of the active chainstate.
     EvoViewToken ActiveView() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
@@ -721,12 +712,6 @@ private:
     friend class CEvoDBScopedCommitter;
     void CommitCurTransaction(EvoDbIdentity identity) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs);
     void RollbackCurTransaction(EvoDbIdentity identity) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !cs);
-
-    // only ActiveEvoViewScope is allowed to invoke these
-    friend class ActiveEvoViewScope;
-    //! An active-chain turn bound on this thread starts or ends.
-    void EnterActiveTurn(ActiveEvoViewScope& turn) const;
-    void LeaveActiveTurn(const ActiveEvoViewScope& turn) const EXCLUSIVE_LOCKS_REQUIRED(!m_turns_mutex);
 
     static std::pair<std::string, std::vector<uint8_t>> SeedManifestKey(const DataStream& key)
     {

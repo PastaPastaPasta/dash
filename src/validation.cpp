@@ -6449,13 +6449,6 @@ bool ChainstateManager::ActivateSnapshot(
         return false;
     }
 
-    // Active-chain turns that started in the view being replaced finish in it.
-    // Give them a bounded time to end before the switch, so that few of them
-    // run on past it.
-    if (const int overtaken{this->ActiveChainstate().m_evoDb.WaitForOtherActiveTurns(m_snapshot_turn_handoff_timeout)};
-        overtaken > 0) {
-        LogPrintf("[snapshot] switching while %d active-chain operation(s) still run in the previous view\n", overtaken);
-    }
     if (m_before_snapshot_switch_for_testing) m_before_snapshot_switch_for_testing();
 
     LOCK(::cs_main);
@@ -6536,13 +6529,10 @@ bool ChainstateManager::ActivateSnapshot(
 
     m_active_chainstate = m_snapshot_chainstate.get();
     m_activating_snapshot_base.reset();
-    {
-        // The snapshot view has not been told its tip yet: until its first
-        // block connects, readers of the tip MN list would find none.
-        const EvoViewScope snapshot_view{m_snapshot_chainstate->EvoView()};
-        m_snapshot_chainstate->m_special_tx.UpdatedMNListTip(Assert(m_snapshot_chainstate->m_chain.Tip()));
-    }
     m_snapshot_chainstate->m_evoDb.SetDefaultIdentity(EvoDbIdentity::SNAPSHOT);
+    // The snapshot view has not been told its tip yet: until its first block
+    // connects, readers of the tip MN list would find none.
+    m_snapshot_chainstate->m_special_tx.UpdatedMNListTip(Assert(m_snapshot_chainstate->m_chain.Tip()));
 
     // Move the mempool to the snapshot chainstate: only the active
     // chainstate keeps one, so background block connects cannot touch
@@ -6894,7 +6884,6 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         LogPrintf("[snapshot] failed to create the snapshot EvoDB generation\n");
         return false;
     }
-    const EvoViewScope snapshot_view{snapshot_chainstate.EvoView()};
     {
         auto db_tx = snapshot_chainstate.m_evoDb.BeginTransaction(EvoDbIdentity::SNAPSHOT);
         if (evo_snapshot) {
@@ -6912,6 +6901,9 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         LogPrintf("[snapshot] failed to commit the seeded snapshot EvoDB generation\n");
         return false;
     }
+    // The checks below read the seeded generation; nothing read through this
+    // transaction is committed.
+    const auto seeded_reads{snapshot_chainstate.m_evoDb.BeginTransaction(EvoDbIdentity::SNAPSHOT)};
     // Check the section against the chain as export did, but reading the
     // seeded state: deployment state at or below the base needs the carried
     // signal record, not history this node may lack.

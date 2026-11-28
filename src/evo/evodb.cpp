@@ -502,52 +502,6 @@ util::Result<void> CEvoDB::LoadSnapshotGenerations()
     return {};
 }
 
-namespace {
-//! The innermost active-chain turn this thread holds, on any CEvoDB. Turns are
-//! scoped objects, so they end in the reverse order they started.
-thread_local const ActiveEvoViewScope* g_innermost_turn{nullptr};
-} // namespace
-
-void CEvoDB::EnterActiveTurn(ActiveEvoViewScope& turn) const
-{
-    turn.m_outer_turn = g_innermost_turn;
-    g_innermost_turn = &turn;
-    ++m_active_turns;
-}
-
-void CEvoDB::LeaveActiveTurn(const ActiveEvoViewScope& turn) const
-{
-    Assume(g_innermost_turn == &turn);
-    g_innermost_turn = turn.m_outer_turn;
-    --m_active_turns;
-    // A waiter counts itself before it reads the turns under the mutex.
-    // Taking the mutex here orders this decrement before that read, or after
-    // the waiter went to sleep, so the notification wakes it.
-    if (m_turn_waiters.load() == 0) return;
-    {
-        LOCK(m_turns_mutex);
-    }
-    m_turns_cv.notify_all();
-}
-
-int CEvoDB::WaitForOtherActiveTurns(std::chrono::milliseconds timeout) const
-{
-    AssertLockNotHeld(::cs_main);
-    int own{0};
-    for (const ActiveEvoViewScope* turn{g_innermost_turn}; turn != nullptr; turn = turn->m_outer_turn) {
-        if (turn->m_turn_db == this) ++own;
-    }
-    ++m_turn_waiters;
-    int others;
-    {
-        WAIT_LOCK(m_turns_mutex, lock);
-        m_turns_cv.wait_for(lock, timeout, [&] { return m_active_turns.load() <= own; });
-        others = m_active_turns.load() - own;
-    }
-    --m_turn_waiters;
-    return others;
-}
-
 bool CEvoDB::HasRejectedGeneration() const
 {
     LOCK(cs);
