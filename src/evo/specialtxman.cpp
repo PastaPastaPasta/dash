@@ -98,7 +98,7 @@ CoinbaseChainlock CSpecialTxProcessor::GetCoinbaseChainlock(const CBlockIndex* p
 bool CSpecialTxProcessor::SeedBaseCoinbase(const EvoViewToken& view, const CBlockIndex* base, const CTransaction& coinbase)
 {
     if (!Assume(base != nullptr) || !Assume(m_evodb.HasActiveTransaction())) return false;
-    const EvoViewScope scope{view};
+    m_evodb.RequireTransactionView(view);
     return m_evodb.WriteSeed(std::make_pair(DB_BASE_COINBASE, base->GetBlockHash()), CMutableTransaction{coinbase});
 }
 

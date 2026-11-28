@@ -2803,11 +2803,10 @@ BOOST_FIXTURE_TEST_CASE(served_quorum_chainlocks_are_never_guessed_null, EvoSnap
     const EvoViewToken seeded{Seed(Build(base), base)};
     LOCK(::cs_main);
     const auto commitment{[&] {
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         return m_node.llmq_ctx->quorum_block_processor->GetMinedCommitment(m_plain.type, At(168)->GetBlockHash()).first;
     }()};
     const auto serve = [&](const EvoViewToken& view, std::string& error) {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         CSimplifiedMNListDiff diff;
         diff.newQuorums = {commitment};
         return diff.BuildQuorumChainlockInfo(*m_node.llmq_ctx->qman, m_node.chainman->m_blockman, base, error);
@@ -2851,11 +2850,12 @@ BOOST_FIXTURE_TEST_CASE(base_coinbase_serves_the_base_chainlock, CreditWindowSet
     const EvoViewToken seeded{SeedGeneration(m_node, snapshot, base)};
     const AbsentBodies absent{m_node, base->nHeight - 1, base->nHeight};
     // Without the block, the ordinary reader cannot tell a ChainLock from none.
-    BOOST_CHECK(!GetNonNullCoinbaseChainlock(m_node.chainman->m_blockman, base).has_value());
+    BOOST_CHECK(
+        !GetNonNullCoinbaseChainlock(m_node.evodb->CurrentView(), m_node.chainman->m_blockman, base).has_value());
 
     LOCK(::cs_main);
     {
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         const auto carried{m_node.special_tx->GetCoinbaseChainlock(base)};
         BOOST_REQUIRE(carried.status == CoinbaseChainlock::Status::CERTIFIED);
         BOOST_CHECK(carried.signature == signature);
@@ -2891,15 +2891,16 @@ BOOST_FIXTURE_TEST_CASE(base_coinbase_serves_the_base_chainlock, CreditWindowSet
         BOOST_CHECK_EQUAL(check(signature, 4), "");
         m_node.chainlocks->ResetChainlock();
     }
-    const EvoViewScope normal{m_node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+    const auto normal{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
     BOOST_CHECK(m_node.special_tx->GetCoinbaseChainlock(base->pprev).status == CoinbaseChainlock::Status::NONE);
     // A body this node has but cannot read is a read error, in any view.
     auto* above{const_cast<CBlockIndex*>(Ancestor(m_node, base->nHeight + 1))};
     const int file{std::exchange(above->nFile, 99999)};
     BOOST_CHECK_THROW(m_node.special_tx->GetCoinbaseChainlock(above), BlockDataReadError);
-    BOOST_CHECK_THROW(GetNonNullCoinbaseChainlock(m_node.chainman->m_blockman, above), BlockDataReadError);
+    BOOST_CHECK_THROW(GetNonNullCoinbaseChainlock(m_node.evodb->CurrentView(), m_node.chainman->m_blockman, above),
+                      BlockDataReadError);
     {
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK_THROW(m_node.special_tx->GetCoinbaseChainlock(above), BlockDataReadError);
     }
     above->nFile = file;
