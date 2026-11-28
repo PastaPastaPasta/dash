@@ -3301,7 +3301,7 @@ BOOST_FIXTURE_TEST_CASE(work_block_modifiers_are_exact_in_the_snapshot_view, Evo
     }
     const EvoViewToken seeded{Seed(snapshot, base)};
     const auto modifier_at = [&](const EvoViewToken& view, int height) {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         return llmq::utils::GetQuorumModifierForWorkBlock(m_rotated, m_node.chainman->m_blockman, At(height),
                                                           *m_node.llmq_ctx->qsnapman);
     };
@@ -3363,7 +3363,7 @@ BOOST_FIXTURE_TEST_CASE(pruned_work_block_leaves_a_key_only_quorum, EvoSnapshotC
     SetTxPayload(tx, payload);
     const CTransaction signal{tx};
 
-    const EvoViewScope normal{Normal()};
+    const auto normal{ReadIn(*m_node.evodb, Normal())};
     {
         LOCK(::cs_main);
         BOOST_REQUIRE(qman.GetQuorum(m_plain.type, quorum_base->GetBlockHash())->HasMembers());
@@ -3478,7 +3478,7 @@ BOOST_FIXTURE_TEST_CASE(missing_quarters_in_the_snapshot_view, EvoSnapshotChainS
     std::erase_if(rotated.rotation_snapshots,
                   [&](const auto& entry) { return entry.cycle_base_block_hash == At(12)->GetBlockHash(); });
     const EvoViewToken incomplete{Seed(snapshot, base)};
-    const EvoViewScope scope{incomplete};
+    const auto scope{ReadIn(*m_node.evodb, incomplete)};
     BOOST_CHECK_THROW(llmq::utils::GetAllQuorumMembers(m_rotated.type, Util(At(24)), /*reset_cache=*/true),
                       BlockDataUnavailableError);
 }
