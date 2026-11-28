@@ -2083,7 +2083,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_stall_rewinds_consistently, SnapshotTe
     // tip followed the chain back.
     BOOST_CHECK(WarningsContain(branch[0]->GetHash().ToString()));
     {
-        const EvoViewScope snapshot_view{m_node.evodb->ViewFor(EvoDbIdentity::SNAPSHOT)};
+        const auto snapshot_view{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::SNAPSHOT))};
         BOOST_CHECK_EQUAL(m_node.dmnman->TipForTesting(), old_tip);
     }
 
@@ -6824,7 +6824,7 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_stalls_on_the_way_back, E
     CDeterministicMNList base_list;
     const auto with_snapshot_tx = [&](const std::function<void()>& change) {
         LOCK(::cs_main);
-        const EvoViewScope view{active.EvoView()};
+        const auto view{ReadIn(*m_node.evodb, active.EvoView())};
         {
             auto tx{m_node.evodb->BeginTransaction(EvoDbIdentity::SNAPSHOT)};
             change();
