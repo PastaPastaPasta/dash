@@ -429,7 +429,7 @@ std::vector<uint256> MemberHashes(const std::vector<CDeterministicMNCPtr>& membe
 bool TryBuildEvoSnapshot(node::NodeContext& node, const CBlockIndex* base, evo::EvoSnapshot& snapshot, std::string& error)
 {
     LOCK(::cs_main);
-    const EvoViewScope normal{node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+    const auto normal{ReadIn(*node.evodb, node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
     return evo::BuildEvoSnapshot(Params(), *node.chainman, *node.dmnman, *node.llmq_ctx->quorum_block_processor,
                                  *node.llmq_ctx->qsnapman, *node.special_tx->m_cpoolman, *node.special_tx->m_mnhfman,
                                  base, snapshot, error);
@@ -446,7 +446,6 @@ evo::EvoSnapshot BuildEvoSnapshotAt(node::NodeContext& node, const CBlockIndex* 
 bool ValidAgainstChain(const node::NodeContext& node, const evo::EvoSnapshot& snapshot, const CBlockIndex* base,
                        std::string& error)
 {
-    const ActiveEvoViewScope turn{node.evodb.get()};
     return WITH_LOCK(::cs_main, return evo::ValidateEvoSnapshotAgainstChain(snapshot, *node.chainman, base, error));
 }
 
@@ -2498,7 +2497,6 @@ std::vector<CCreditPool> PoolsAfter(node::NodeContext& node, const EvoViewToken&
     // Block connection constructs pools under cs_main, which the versionbits
     // and MNHF lookups they make take in that order.
     LOCK(::cs_main);
-    const EvoViewScope scope{view};
     if (view.identity == EvoDbIdentity::SNAPSHOT) {
         // Lookups never rebuild EHF signals: store those of the blocks above
         // the base, as the snapshot chainstate connecting them would.
@@ -2507,6 +2505,7 @@ std::vector<CCreditPool> PoolsAfter(node::NodeContext& node, const EvoViewToken&
         tx->Commit();
         BOOST_REQUIRE(node.evodb->CommitRootTransaction(EvoDbIdentity::SNAPSHOT));
     }
+    const auto scope{ReadIn(*node.evodb, view)};
     std::vector<CCreditPool> pools;
     for (int k{1}; k <= count; ++k)
         pools.push_back(node.special_tx->m_cpoolman->GetCreditPool(Ancestor(node, base + k)));

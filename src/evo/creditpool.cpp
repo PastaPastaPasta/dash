@@ -229,7 +229,7 @@ bool CCreditPoolManager::SeedHistory(const EvoViewToken& view, const CBlockIndex
     if (!Assume(base != nullptr) || !Assume(evoDb.HasActiveTransaction())) return false;
     // Seeding may precede the chain checks, which refuse such a window.
     if (entries.size() > static_cast<size_t>(base->nHeight) + 1) return false;
-    const EvoViewScope scope{view};
+    evoDb.RequireTransactionView(view);
     const int first_height{base->nHeight - static_cast<int>(entries.size()) + 1};
     for (size_t i{0}; i < entries.size(); ++i) {
         const CBlockIndex* index{base->GetAncestor(first_height + static_cast<int>(i))};
