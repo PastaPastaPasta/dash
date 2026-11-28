@@ -3040,7 +3040,6 @@ BOOST_FIXTURE_TEST_CASE(mnhf_raw_signal_record_is_exported, MnhfSnapshotSetup)
     auto& mnhfman{*m_node.special_tx->m_mnhfman};
     {
         LOCK(::cs_main);
-        const ActiveEvoViewScope turn{m_node.evodb.get()};
         BOOST_REQUIRE(mnhfman.GetForBlock(base) == raw);
         BOOST_REQUIRE(mnhfman.GetSignalsStage(base).empty());
     }
@@ -3052,7 +3051,7 @@ BOOST_FIXTURE_TEST_CASE(mnhf_raw_signal_record_is_exported, MnhfSnapshotSetup)
 
     const EvoViewToken seeded{SeedGeneration(m_node, snapshot, base)};
     LOCK(::cs_main);
-    const EvoViewScope scope{seeded};
+    const auto scope{ReadIn(*m_node.evodb, seeded)};
     CMNHFManager::Signals stored;
     BOOST_REQUIRE(m_node.evodb->Read(std::make_pair(std::string{"mnhf_s2"}, base->GetBlockHash()), stored));
     BOOST_CHECK(stored == raw);
@@ -3064,13 +3063,12 @@ BOOST_FIXTURE_TEST_CASE(mnhf_raw_signal_record_is_exported, MnhfSnapshotSetup)
     const AbsentBodies absent{m_node, base->nHeight - 10, base->nHeight - 1};
     const auto derived{mnhfman.GetSignalsStage(base->pprev)};
     BOOST_CHECK_THROW(mnhfman.GetForBlock(base->pprev), BlockDataUnavailableError);
-    const EvoViewScope normal{m_node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+    const auto normal{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
     BOOST_CHECK(derived == mnhfman.GetSignalsStage(base->pprev));
 }
 
 BOOST_FIXTURE_TEST_CASE(mnhf_export_never_rebuilds_a_missing_record, MnhfSnapshotSetup)
 {
-    const ActiveEvoViewScope turn{m_node.evodb.get()};
     // Signal records come only from connecting a block or the startup
     // rebuild. The exporter, which runs outside any block transaction, reads
     // the stored record and fails on a missing one instead of rebuilding it
@@ -3120,7 +3118,7 @@ BOOST_FIXTURE_TEST_CASE(mnhf_stage_below_the_base_is_derived_from_the_base_recor
 
     using Stage = std::pair<CMNHFManager::Signals, std::vector<int>>;
     const auto stages = [&](const EvoViewToken& view) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-        const EvoViewScope scope{view};
+        const auto scope{ReadIn(*m_node.evodb, view)};
         std::vector<Stage> result;
         for (int height{1}; height <= base->nHeight; ++height) {
             const CBlockIndex* index{base->GetAncestor(height)};
@@ -3152,7 +3150,7 @@ BOOST_FIXTURE_TEST_CASE(mnhf_stage_below_the_base_is_derived_from_the_base_recor
         BOOST_CHECK_MESSAGE(derived[i] == normal[i], strprintf("stage after block %d", i + 1));
     }
     BOOST_CHECK(WITH_LOCK(m_node.evodb->cs, return m_node.evodb->GetCurTransaction().IsClean()));
-    const EvoViewScope scope{seeded};
+    const auto scope{ReadIn(*m_node.evodb, seeded)};
     CMNHFManager::Signals stored;
     BOOST_CHECK(!m_node.evodb->Read(std::make_pair(std::string{"mnhf_s2"}, Ancestor(m_node, 70)->GetBlockHash()), stored));
     // The raw record of a block below the base is never derived.
@@ -3198,7 +3196,7 @@ BOOST_FIXTURE_TEST_CASE(mnhf_blocks_off_the_base_chain_never_borrow_the_base_rec
         // Nothing is written, even inside a block transaction.
         LOCK(::cs_main);
         auto tx{m_node.evodb->BeginTransaction(EvoDbIdentity::SNAPSHOT)};
-        const EvoViewScope scope{seeded};
+        const auto scope{ReadIn(*m_node.evodb, seeded)};
         BOOST_CHECK_THROW(mnhfman.GetSignalsStage(side), BlockDataUnavailableError);
         BOOST_CHECK_THROW(v24_state(side), BlockDataUnavailableError);
         // getdeploymentinfo refuses a block that was never validated up front.
@@ -3214,7 +3212,7 @@ BOOST_FIXTURE_TEST_CASE(mnhf_blocks_off_the_base_chain_never_borrow_the_base_rec
     }
     DropCaches();
     LOCK(::cs_main);
-    const EvoViewScope scope{m_node.evodb->ViewFor(EvoDbIdentity::NORMAL)};
+    const auto scope{ReadIn(*m_node.evodb, m_node.evodb->ViewFor(EvoDbIdentity::NORMAL))};
     BOOST_CHECK_THROW(mnhfman.GetSignalsStage(side), EvoDbMissingStateError);
     BOOST_CHECK(mnhfman.GetSignalsStage(peer) == (CMNHFManager::Signals{{v24_bit, 40}}));
     BOOST_CHECK_EQUAL(v24_info(peer)["ehf_height"].getInt<int>(), 40);
@@ -3235,7 +3233,6 @@ BOOST_FIXTURE_TEST_CASE(constant_ehf_deployments_never_read_signals, MnhfSnapsho
         BOOST_REQUIRE(m_node.evodb->CommitRootTransaction(EvoDbIdentity::NORMAL));
     }
     DropCaches();
-    const ActiveEvoViewScope turn{m_node.evodb.get()};
     auto& consensus{m_restorer.Get()};
     BOOST_REQUIRE_THROW(m_node.special_tx->m_mnhfman->GetSignalsStage(tip), EvoDbMissingStateError);
     auto& testdummy{consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY]};
