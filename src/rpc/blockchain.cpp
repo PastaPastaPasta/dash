@@ -3302,8 +3302,9 @@ UniValue CreateUTXOSnapshot(
         tip = CHECK_NONFATAL(chainstate.m_blockman.LookupBlockIndex(maybe_stats->hashBlock));
 
         // Build the evo section from the dumped chainstate's own view at the
-        // same cs_main-pinned point as the coins cursor.
-        const EvoViewScope evo_view{chainstate.EvoView()};
+        // same cs_main-pinned point as the coins cursor. Nothing read through
+        // this transaction is committed.
+        const auto evo_reads{CHECK_NONFATAL(node.evodb)->BeginTransaction(chainstate.EvoDbIdentity())};
         auto& special_tx{chainstate.m_special_tx};
         std::string evo_error;
         if (!evo::BuildEvoSnapshot(chainstate.m_chainman.GetParams(), chainstate.m_chainman,
