@@ -426,7 +426,7 @@ void CMNHFManager::AddToCache(const Signals& signals, const CBlockIndex* const p
     // A snapshot view's only record at or below its base is the seeded one:
     // promotion fails on any other record NORMAL holds too.
     if (DeploymentActiveAt(*pindex, m_consensus_params, Consensus::DEPLOYMENT_V20) && Assume(m_evoDb.HasActiveTransaction()) &&
-        !AtOrBelowSnapshotBase(view, *pindex) &&
+        !view.AtOrBelowSnapshotBase(pindex->nHeight) &&
         !m_evoDb.WriteDerived(std::make_pair(DB_SIGNALS_v2, blockHash), signals)) {
         // A mismatch is local EvoDB corruption, not a statement about the
         // block. Abort here: some callers (miner, RPC) never pass through a
