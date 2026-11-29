@@ -2933,6 +2933,7 @@ struct MnhfSnapshotSetup : public SnapshotActivationChainSetup {
     {
         auto& consensus{m_restorer.Get()};
         consensus.llmqs = {evo::SnapshotLLMQParams(Consensus::LLMQType::LLMQ_TEST)};
+        DropViewCaches();
         auto& deployment{consensus.vDeployments[Consensus::DEPLOYMENT_TESTDUMMY]};
         deployment.nStartTime = 2'000'000'000;
         deployment.useEHF = true;
