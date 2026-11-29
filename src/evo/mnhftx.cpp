@@ -312,7 +312,7 @@ CMNHFManager::Signals CMNHFManager::GetRecord(const CBlockIndex* pindex, bool de
         // A derived record is exact once filtered, so it may only answer a
         // stage, never stand in for a raw record. Off the base's chain the
         // base record says nothing.
-        if (derive_requested && pindex->nHeight <= view.base_height) {
+        if (derive_requested && view.AtOrBelowSnapshotBase(pindex->nHeight)) {
             if (const auto base{SeededBase(view)}; base && base->first->GetAncestor(pindex->nHeight) == pindex) {
                 Signals derived;
                 for (const auto& [bit, height] : base->second) {
