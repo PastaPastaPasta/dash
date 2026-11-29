@@ -119,6 +119,11 @@ LLMQContext& EnsureLLMQContext(const NodeContext& node)
     return *node.llmq_ctx;
 }
 
+EvoChainState& EnsureActiveEvo(const NodeContext& node)
+{
+    return EnsureChainman(node).ActiveEvo();
+}
+
 LLMQContext& EnsureAnyLLMQContext(const CoreContext& context)
 {
     return EnsureLLMQContext(EnsureAnyNodeContext(context));

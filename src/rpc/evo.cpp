@@ -10,6 +10,7 @@
 #include <deploymentstatus.h>
 #include <evo/deterministicmns.h>
 #include <evo/dmn_types.h>
+#include <evo/evochainstate.h>
 #include <evo/providertx.h>
 #include <evo/providertx_service.h>
 #include <evo/smldiff.h>
@@ -1678,7 +1679,7 @@ static RPCHelpMan protx_list()
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
 
-    CDeterministicMNManager& dmnman = *CHECK_NONFATAL(node.dmnman);
+    CDeterministicMNManager& dmnman = *EnsureActiveEvo(node).dmnman;
     const CMasternodeMetaMan& mn_metaman = *CHECK_NONFATAL(node.mn_metaman);
 
     std::shared_ptr<CWallet> wallet{nullptr};
@@ -1791,7 +1792,7 @@ static RPCHelpMan protx_info()
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
 
-    CDeterministicMNManager& dmnman = *CHECK_NONFATAL(node.dmnman);
+    CDeterministicMNManager& dmnman = *EnsureActiveEvo(node).dmnman;
     const CMasternodeMetaMan& mn_metaman = *CHECK_NONFATAL(node.mn_metaman);
 
     std::shared_ptr<CWallet> wallet{nullptr};
@@ -1892,8 +1893,7 @@ static RPCHelpMan protx_diff()
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
 
-    CDeterministicMNManager& dmnman = *CHECK_NONFATAL(node.dmnman);
-    const LLMQContext& llmq_ctx = *CHECK_NONFATAL(node.llmq_ctx);
+    CDeterministicMNManager& dmnman = *EnsureActiveEvo(node).dmnman;
 
     LOCK(::cs_main);
     uint256 baseBlockHash = ParseBlock(request.params[0], chainman, "baseBlock");
@@ -1906,7 +1906,7 @@ static RPCHelpMan protx_diff()
     CSimplifiedMNListDiff mnListDiff;
     std::string strError;
 
-    if (!BuildSimplifiedMNListDiff(dmnman, chainman, *llmq_ctx.quorum_block_processor, *llmq_ctx.qman, baseBlockHash,
+    if (!BuildSimplifiedMNListDiff(dmnman, chainman, *EnsureActiveEvo(node).quorum_block_processor, *EnsureActiveEvo(node).qman, baseBlockHash,
                                    blockHash, mnListDiff, strError, extended))
     {
         throw std::runtime_error(strError);
@@ -1947,7 +1947,7 @@ static RPCHelpMan protx_listdiff()
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
 
-    CDeterministicMNManager& dmnman = *CHECK_NONFATAL(node.dmnman);
+    CDeterministicMNManager& dmnman = *EnsureActiveEvo(node).dmnman;
 
     LOCK(::cs_main);
     UniValue ret(UniValue::VOBJ);
@@ -2010,8 +2010,8 @@ static UniValue evodb_verify_or_repair_impl(const JSONRPCRequest& request, bool 
 {
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     ChainstateManager& chainman = EnsureChainman(node);
-    CDeterministicMNManager& dmnman = *CHECK_NONFATAL(node.dmnman);
-    CSpecialTxProcessor& special_tx = *CHECK_NONFATAL(node.special_tx);
+    CDeterministicMNManager& dmnman = *EnsureActiveEvo(node).dmnman;
+    CSpecialTxProcessor& special_tx = *EnsureActiveEvo(node).special_tx;
 
     const CBlockIndex* start_index;
     const CBlockIndex* stop_index;
