@@ -5477,8 +5477,9 @@ bool ChainstateManager::LoadBlockIndex()
                          base_hash->ToString());
                 return false;
             }
-            // Resolves the base height of the snapshot chainstate's Evo state.
+            // Resolves the base of the snapshot chainstate's Evo state.
             Assert(m_snapshot_chainstate)->SnapshotBase();
+            RouteEHFSignals(m_ibd_chainstate.get(), m_snapshot_chainstate.get());
         }
 
         std::vector<CBlockIndex*> vSortedByHeight{m_blockman.GetAllBlockIndices()};
@@ -6160,11 +6161,35 @@ void ChainstateManager::SetActiveChainstate(Chainstate* chainstate)
     AssertLockHeld(::cs_main);
     m_active_chainstate = chainstate;
     m_active_evo = chainstate ? &chainstate->Evo() : nullptr;
-    // TODO(assumeutxo): versionbits reads EHF signals through this one
-    // instance, so a background chainstate's deployment checks read the
-    // active chainstate's signals. Resolve them from the chainstate whose
-    // chain holds the block instead.
-    if (chainstate) AbstractEHFManager::SetInstance(chainstate->m_special_tx.m_mnhfman.get());
+    if (chainstate) RouteEHFSignals(m_ibd_chainstate.get(), m_snapshot_chainstate.get());
+}
+
+void ChainstateManager::RouteEHFSignals(Chainstate* background, Chainstate* snapshot)
+{
+    AssertLockHeld(::cs_main);
+    m_ehf_router.m_background = background ? background->m_special_tx.m_mnhfman.get() : nullptr;
+    m_ehf_router.m_snapshot = snapshot ? snapshot->m_special_tx.m_mnhfman.get() : nullptr;
+    m_ehf_router.m_snapshot_base = snapshot ? snapshot->SnapshotBase() : nullptr;
+}
+
+AbstractEHFManager::Signals ChainstateManager::EHFSignalRouter::GetSignalsStage(const CBlockIndex* const pindexPrev)
+{
+    CMNHFManager* const background{m_background.load()};
+    CMNHFManager* const snapshot{m_snapshot.load()};
+    const CBlockIndex* const base{m_snapshot_base.load()};
+    if (snapshot != nullptr && base != nullptr && pindexPrev != nullptr) {
+        // Above its base only the snapshot chainstate connects the base's
+        // chain. At or below it the background chainstate holds what it
+        // connected, and the snapshot chainstate derives the rest from the
+        // record it carries.
+        if (pindexPrev->nHeight > base->nHeight) {
+            if (pindexPrev->GetAncestor(base->nHeight) == base) return snapshot->GetSignalsStage(pindexPrev);
+        } else if (base->GetAncestor(pindexPrev->nHeight) == pindexPrev &&
+                   (background == nullptr || !background->HasSignals(pindexPrev))) {
+            return snapshot->GetSignalsStage(pindexPrev);
+        }
+    }
+    return Assert(background != nullptr ? background : snapshot)->GetSignalsStage(pindexPrev);
 }
 
 const AssumeutxoData* ExpectedAssumeutxo(
@@ -6303,8 +6328,11 @@ bool ChainstateManager::ActivateSnapshot(
 
     {
         LOCK(::cs_main);
-        // Resolves the base height of the new Evo state.
+        // Resolves the base of the new Evo state, whose carried signals
+        // answer the deployment checks at or below it that the background
+        // chainstate cannot.
         snapshot_chainstate->SnapshotBase();
+        RouteEHFSignals(m_ibd_chainstate.get(), snapshot_chainstate.get());
         snapshot_chainstate->InitCoinsDB(
             static_cast<size_t>(current_coinsdb_cache_size * SNAPSHOT_CACHE_PERC),
             in_memory, false, "chainstate");
@@ -6331,6 +6359,9 @@ bool ChainstateManager::ActivateSnapshot(
         // DestroyDB() (in DeleteCoinsDBFromDisk()) will fail. See `leveldb::~DBImpl()`.
         // Destructing the chainstate (and so resetting the coinsviews object and
         // its Evo state) does this.
+        RouteEHFSignals(m_ibd_chainstate.get(), nullptr);
+        // Deployment states may have been derived from the rejected section.
+        m_versionbitscache.Clear();
         snapshot_chainstate.reset();
         if (!DeleteSnapshotEvoFromDisk(m_options.datadir)) {
             GetNotifications().fatalError(strprintf("Failed to remove snapshot Evo state dir (%s). "
@@ -6927,6 +6958,7 @@ void ChainstateManager::MaybeRebalanceCaches()
 void ChainstateManager::ResetChainstates()
 {
     SetActiveChainstate(nullptr);
+    RouteEHFSignals(nullptr, nullptr);
     m_ibd_chainstate.reset();
     m_snapshot_chainstate.reset();
 }
@@ -6950,6 +6982,7 @@ ChainstateManager::ChainstateManager(const util::SignalInterrupt& interrupt, Opt
       m_options{Flatten(std::move(options))},
       m_blockman{interrupt, std::move(blockman_options)}
 {
+    AbstractEHFManager::SetInstance(&m_ehf_router);
 }
 
 ChainstateManager::~ChainstateManager()
@@ -6957,6 +6990,7 @@ ChainstateManager::~ChainstateManager()
     LOCK(::cs_main);
 
     m_versionbitscache.Clear();
+    AbstractEHFManager::ClearInstance(&m_ehf_router);
 }
 
 bool IsBIP30Repeat(const CBlockIndex& block_index)

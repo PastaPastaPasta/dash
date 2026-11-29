@@ -50,6 +50,7 @@
 
 class Chainstate;
 class CChainParams;
+class CMNHFManager;
 class CEvoDB;
 class EvoChainState;
 class CTxMemPool;
@@ -923,6 +924,23 @@ private:
     Chainstate* m_active_chainstate GUARDED_BY(::cs_main) {nullptr};
     //! The active chainstate's Evo state, readable without ::cs_main.
     std::atomic<EvoChainState*> m_active_evo{nullptr};
+
+    /** Dash: answers the EHF signal lookups of versionbits from the chainstate
+     *  that holds the Evo state of the block asked about, so that each
+     *  chainstate's deployment checks read its own signals. */
+    class EHFSignalRouter final : public AbstractEHFManager
+    {
+    public:
+        Signals GetSignalsStage(const CBlockIndex* const pindexPrev) override;
+
+        std::atomic<CMNHFManager*> m_background{nullptr};
+        std::atomic<CMNHFManager*> m_snapshot{nullptr};
+        //! The snapshot chainstate's base, once its block index is loaded.
+        std::atomic<const CBlockIndex*> m_snapshot_base{nullptr};
+    };
+    EHFSignalRouter m_ehf_router;
+    //! Route EHF signal lookups to `background` and `snapshot`.
+    void RouteEHFSignals(Chainstate* background, Chainstate* snapshot) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     void SetActiveChainstate(Chainstate* chainstate) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
