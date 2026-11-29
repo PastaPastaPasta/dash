@@ -3886,7 +3886,7 @@ BOOST_FIXTURE_TEST_CASE(asset_unlocks_signed_by_the_previous_platform_quorum, Ev
                                           key.Sign(sign_hash.Get())};
         const auto scope{ReadIn(*m_node.evodb, view)};
         TxValidationState state;
-        const bool valid{payload.VerifySig(qman, msg_hash, base, state)};
+        const bool valid{payload.VerifySig(qman, msg_hash, base, state, /*check_sigs=*/true)};
         return valid ? std::string{"valid"} : state.GetRejectReason();
     };
     CBLSSecretKey forged;
