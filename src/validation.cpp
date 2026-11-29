@@ -4375,6 +4375,16 @@ void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex, bool ignore_chainlo
     }
 }
 
+void Chainstate::RestoreBlockIndexCandidates()
+{
+    AssertLockHeld(::cs_main);
+    for (auto& [_, block_index] : m_blockman.m_block_index) {
+        if (block_index.IsValid(BLOCK_VALID_TRANSACTIONS) && block_index.HaveTxsDownloaded()) {
+            TryAddBlockIndexCandidate(&block_index);
+        }
+    }
+}
+
 void Chainstate::TryAddBlockIndexCandidate(CBlockIndex* pindex)
 {
     AssertLockHeld(cs_main);
@@ -6807,6 +6817,8 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
         m_snapshot_chainstate->m_disabled = true;
         assert(!this->IsUsable(m_snapshot_chainstate.get()));
         assert(this->IsUsable(m_ibd_chainstate.get()));
+        // Its candidates held only the base and its ancestors.
+        m_ibd_chainstate->RestoreBlockIndexCandidates();
 
         // The snapshot chainstate keeps its Evo state open until shutdown; the
         // next startup removes it, as it has no coins directory to go with.
