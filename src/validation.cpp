@@ -6814,6 +6814,9 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
         LogPrintf("[snapshot] deleting snapshot, reverting to validated chain, and stopping node\n");
 
         SetActiveChainstate(m_ibd_chainstate.get());
+        // Deployment states above the base came from the snapshot's signals.
+        RouteEHFSignals(m_ibd_chainstate.get(), nullptr);
+        m_versionbitscache.Clear();
         // Hand the mempool back so the again-active background chainstate owns
         // it for the remainder of this (shutting-down) run.
         m_ibd_chainstate->m_mempool = m_snapshot_chainstate->m_mempool;
@@ -6906,6 +6909,71 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
             au_data.hash_serialized.ToString());
         handle_invalid_snapshot();
         return SnapshotCompletionResult::HASH_MISMATCH;
+    }
+
+    // Rebuild the whole evo section from the state background validation
+    // derived: it must be the section the snapshot chainstate was seeded from,
+    // which must still be the pinned one. Promotion relies on this check for
+    // every seeded record.
+    const bool dip3_base{DeploymentActiveAt(index_new, GetConsensus(), Consensus::DEPLOYMENT_DIP0003)};
+    const bool pinned{dip3_base || au_data.evo_hash != EvoSnapshotHash{uint256::ZERO}};
+    evo::EvoSnapshot retained;
+    bool have_retained{false};
+    try {
+        have_retained = m_snapshot_chainstate->m_evoDb.Read(EVO_RETAINED_SECTION_KEY, retained);
+    } catch (const std::exception& e) {
+        LogPrintf("[snapshot] the retained evo section cannot be read: %s\n", e.what());
+        GetNotifications().fatalError("The retained evo section of the snapshot chainstate cannot be read.");
+        return SnapshotCompletionResult::EVO_LOCAL_FAILURE;
+    }
+    if (pinned || have_retained) {
+        const auto local_failure = [&](const std::string& reason) {
+            LogPrintf("[snapshot] cannot validate the snapshot: %s\n", reason);
+            GetNotifications().fatalError(strprintf("Cannot validate the snapshot's Evo state: %s", reason));
+            return SnapshotCompletionResult::EVO_LOCAL_FAILURE;
+        };
+        if (!have_retained) return local_failure("the retained evo section is missing");
+        const uint256 retained_hash{evo::GetEvoSnapshotHash(retained)};
+        if (pinned && EvoSnapshotHash{retained_hash} != au_data.evo_hash) {
+            return local_failure("the retained evo section no longer matches its pin");
+        }
+        evo::EvoSnapshot rebuilt;
+        std::string evo_error;
+        evo::EvoSectionFailure failure{evo::EvoSectionFailure::INTERNAL_ERROR};
+        bool built{false};
+        auto& special_tx{m_ibd_chainstate->m_special_tx};
+        try {
+            built = evo::BuildEvoSnapshot(GetParams(), *this, special_tx.DeterministicMNManager(),
+                                          special_tx.QuorumBlockProcessor(), special_tx.QuorumSnapshotManager(),
+                                          *special_tx.m_cpoolman, *special_tx.m_mnhfman, &index_new, rebuilt, evo_error,
+                                          &failure);
+        } catch (const evo::LocalStateError& e) {
+            evo_error = e.what();
+            failure = evo::ClassifyEvoSectionError(e);
+        } catch (const std::exception& e) {
+            evo_error = e.what();
+            failure = evo::ClassifyEvoSectionError(e);
+        }
+        if (built && evo::GetEvoSnapshotHash(rebuilt) != retained_hash) {
+            built = false;
+            failure = evo::EvoSectionFailure::DISAGREEMENT;
+            evo_error = "the rebuilt section differs";
+        }
+        if (!built) {
+            switch (failure) {
+            case evo::EvoSectionFailure::DISAGREEMENT:
+                LogPrintf("[snapshot] the evo section differs from the validated state: %s\n", evo_error);
+                handle_invalid_snapshot();
+                return SnapshotCompletionResult::EVO_STATE_MISMATCH;
+            case evo::EvoSectionFailure::MISSING_INPUT:
+                LogPrintf("[snapshot] cannot rebuild the evo section from validated state yet: %s\n", evo_error);
+                return SnapshotCompletionResult::EVO_DATA_UNAVAILABLE;
+            case evo::EvoSectionFailure::LOCAL_CORRUPTION:
+            case evo::EvoSectionFailure::INTERNAL_ERROR:
+                return local_failure(strprintf("%s: %s", evo::EvoSectionFailureName(failure), evo_error));
+            } // no default case, so the compiler can warn about missing cases
+            assert(false);
+        }
     }
 
     const uint256 snapshot_tip = m_snapshot_chainstate->CoinsTip().GetBestBlock();
