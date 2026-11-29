@@ -7,6 +7,9 @@
 
 #include <context.h>
 
+#include <optional>
+#include <string_view>
+
 class AddrMan;
 class ArgsManager;
 class CBlockPolicyEstimator;
@@ -35,6 +38,10 @@ ArgsManager& EnsureArgsman(const node::NodeContext& node);
 ArgsManager& EnsureAnyArgsman(const CoreContext& context);
 ChainstateManager& EnsureChainman(const node::NodeContext& node);
 ChainstateManager& EnsureAnyChainman(const CoreContext& context);
+/** Refuse `what` while an assumeutxo snapshot chainstate is active and not yet validated, unless
+ *  `height` lies above the snapshot base. Without a height the request is refused outright. */
+void EnsureEvoHistoryAvailable(const ChainstateManager& chainman, std::string_view what,
+                               std::optional<int> height = std::nullopt);
 CBlockPolicyEstimator& EnsureFeeEstimator(const node::NodeContext& node);
 CBlockPolicyEstimator& EnsureAnyFeeEstimator(const CoreContext& context);
 LLMQContext& EnsureLLMQContext(const node::NodeContext& node);

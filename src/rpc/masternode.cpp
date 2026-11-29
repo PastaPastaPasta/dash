@@ -321,6 +321,7 @@ static RPCHelpMan masternode_winners()
 
     int nChainTipHeight = pindexTip->nHeight;
     int nStartHeight = std::max(nChainTipHeight - nCount, 1);
+    EnsureEvoHistoryAvailable(chainman, "Masternode winners at or below the snapshot base", nStartHeight);
 
     const auto tip_mn_list = CHECK_NONFATAL(node.dmnman)->GetListAtChainTip();
     for (int h = nStartHeight; h <= nChainTipHeight; h++) {
@@ -388,6 +389,8 @@ static RPCHelpMan masternode_payments()
 {
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
+
+    EnsureEvoHistoryAvailable(chainman, "Masternode payments");
 
     const CBlockIndex* pindex{nullptr};
 

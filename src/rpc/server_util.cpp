@@ -11,8 +11,10 @@
 #include <policy/fees.h>
 #include <rpc/protocol.h>
 #include <rpc/request.h>
+#include <tinyformat.h>
 #include <txmempool.h>
 #include <util/any.h>
+#include <util/check.h>
 #include <validation.h>
 
 #ifdef ENABLE_WALLET
@@ -96,6 +98,15 @@ ChainstateManager& EnsureChainman(const NodeContext& node)
 ChainstateManager& EnsureAnyChainman(const CoreContext& context)
 {
     return EnsureChainman(EnsureAnyNodeContext(context));
+}
+
+void EnsureEvoHistoryAvailable(const ChainstateManager& chainman, std::string_view what, std::optional<int> height)
+{
+    LOCK(::cs_main);
+    if (!chainman.IsSnapshotActiveAndUnvalidated()) return;
+    if (height && *height > *CHECK_NONFATAL(chainman.GetSnapshotBaseHeight())) return;
+    throw JSONRPCError(RPC_MISC_ERROR,
+                       strprintf("%s is unavailable until assumeutxo background validation completes", what));
 }
 
 CBlockPolicyEstimator& EnsureFeeEstimator(const NodeContext& node)

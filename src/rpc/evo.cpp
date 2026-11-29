@@ -1717,6 +1717,9 @@ static RPCHelpMan protx_list()
         if (height < 1 || height > chainman.ActiveChain().Height()) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid height specified");
         }
+        if (!request.params[2].isNull()) {
+            EnsureEvoHistoryAvailable(chainman, "A masternode list at or below the snapshot base", height);
+        }
 
         const auto protx_coins{wallet->ListProTxCoins()};
         if (!protx_coins) {
@@ -1751,6 +1754,9 @@ static RPCHelpMan protx_list()
         int height = !request.params[2].isNull() ? request.params[2].getInt<int>() : chainman.ActiveChain().Height();
         if (height < 1 || height > chainman.ActiveChain().Height()) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid height specified");
+        }
+        if (!request.params[2].isNull()) {
+            EnsureEvoHistoryAvailable(chainman, "A masternode list at or below the snapshot base", height);
         }
 
         CDeterministicMNList mnList = dmnman.GetListForBlock(chainman.ActiveChain()[height]);
@@ -1825,6 +1831,7 @@ static RPCHelpMan protx_info()
         if (!chainman.ActiveChain().Contains(pindex)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Block is not in main chain");
         }
+        EnsureEvoHistoryAvailable(chainman, "Masternode state at or below the snapshot base", pindex->nHeight);
     }
 
     auto mnList = dmnman.GetListForBlock(pindex);
@@ -1896,6 +1903,7 @@ static RPCHelpMan protx_diff()
 
     CDeterministicMNManager& dmnman = *CHECK_NONFATAL(node.dmnman);
     const LLMQContext& llmq_ctx = *CHECK_NONFATAL(node.llmq_ctx);
+    EnsureEvoHistoryAvailable(chainman, "A masternode list diff");
 
     LOCK(::cs_main);
     uint256 baseBlockHash = ParseBlock(request.params[0], chainman.ActiveChain(), "baseBlock");
@@ -1950,6 +1958,7 @@ static RPCHelpMan protx_listdiff()
     const ChainstateManager& chainman = EnsureChainman(node);
 
     CDeterministicMNManager& dmnman = *CHECK_NONFATAL(node.dmnman);
+    EnsureEvoHistoryAvailable(chainman, "A full masternode list diff");
 
     LOCK(::cs_main);
     UniValue ret(UniValue::VOBJ);

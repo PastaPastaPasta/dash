@@ -103,6 +103,9 @@ static RPCHelpMan quorum_list()
     for (const auto& type : llmq::GetEnabledQuorumTypes(chainman, pindexTip)) {
         const auto llmq_params_opt = Params().GetLLMQ(type);
         CHECK_NONFATAL(llmq_params_opt.has_value());
+        if (count > llmq_params_opt->signingActiveQuorumCount) {
+            EnsureEvoHistoryAvailable(chainman, "Listing more than the active quorums");
+        }
         UniValue v(UniValue::VARR);
 
         auto quorums = llmq_ctx.qman->ScanQuorums(type, pindexTip, count > -1 ? count : llmq_params_opt->signingActiveQuorumCount);
@@ -160,6 +163,7 @@ static RPCHelpMan quorum_list_extended()
         if (nHeight < 0 || nHeight > WITH_LOCK(cs_main, return chainman.ActiveChain().Height())) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Block height out of range");
         }
+        EnsureEvoHistoryAvailable(chainman, "Quorums at or below the snapshot base", nHeight);
     }
 
     UniValue ret(UniValue::VOBJ);
@@ -307,6 +311,17 @@ static RPCHelpMan quorum_info()
     bool includeSkShare = false;
     if (!request.params[2].isNull()) {
         includeSkShare = ParseBoolV(request.params[2], "includeSkShare");
+    }
+
+    const ChainstateManager& chainman = EnsureChainman(node);
+    if (chainman.IsSnapshotActiveAndUnvalidated()) {
+        const auto llmq_params_opt = Params().GetLLMQ(llmqType);
+        CHECK_NONFATAL(llmq_params_opt.has_value());
+        const CBlockIndex* pindexTip = WITH_LOCK(cs_main, return chainman.ActiveChain().Tip());
+        const auto active = llmq_ctx.qman->ScanQuorums(llmqType, pindexTip, llmq_params_opt->signingActiveQuorumCount);
+        if (std::ranges::none_of(active, [&](const auto& q) { return q->qc->quorumHash == quorumHash; })) {
+            EnsureEvoHistoryAvailable(chainman, "Information on a quorum outside the active set");
+        }
     }
 
     const auto quorum = llmq_ctx.qman->GetQuorum(llmqType, quorumHash);
@@ -504,6 +519,9 @@ static RPCHelpMan quorum_memberof()
         size_t count = llmq_params_opt->signingActiveQuorumCount;
         if (scanQuorumsCount != -1) {
             count = static_cast<size_t>(scanQuorumsCount);
+        }
+        if (count > static_cast<size_t>(llmq_params_opt->signingActiveQuorumCount)) {
+            EnsureEvoHistoryAvailable(chainman, "Scanning more than the active quorums");
         }
         auto quorums = llmq_ctx.qman->ScanQuorums(llmq_params_opt->type, count);
         for (auto& quorum : quorums) {
@@ -712,6 +730,9 @@ static RPCHelpMan quorum_verify()
         int signHeight{-1};
         if (!request.params[5].isNull()) {
             signHeight = request.params[5].getInt<int>();
+        }
+        if (signHeight >= 0) {
+            EnsureEvoHistoryAvailable(chainman, "Verifying against quorums at or below the snapshot base", signHeight);
         }
         const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
         return VerifyRecoveredSigLatestQuorums(*llmq_params_opt, active_chain, *llmq_ctx.qman, signHeight, id, msgHash, sig);
@@ -973,6 +994,8 @@ static RPCHelpMan quorum_rotationinfo()
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
     const LLMQContext& llmq_ctx = EnsureLLMQContext(node);
+
+    EnsureEvoHistoryAvailable(chainman, "Quorum rotation info");
 
     llmq::CGetQuorumRotationInfo cmd;
     llmq::CQuorumRotationInfo quorumRotationInfoRet;
@@ -1266,6 +1289,7 @@ static RPCHelpMan verifychainlock()
             pIndex = chainman.ActiveChain()[nBlockHeight];
         }
     }
+    EnsureEvoHistoryAvailable(chainman, "Verifying a ChainLock at or below the snapshot base", nBlockHeight);
 
     CBLSSignature sig;
     if (pIndex) {
@@ -1333,6 +1357,9 @@ static RPCHelpMan verifyislock()
         signHeight = maxHeight;
     } else { // pindexMined->nHeight <= maxHeight
         signHeight = pindexMined->nHeight;
+    }
+    if (signHeight >= 0) {
+        EnsureEvoHistoryAvailable(chainman, "Verifying an InstantSend lock at or below the snapshot base", signHeight);
     }
 
     const CBlockIndex* pBlockIndex{nullptr};
@@ -1453,6 +1480,7 @@ static RPCHelpMan getchainlockbyheight()
 
             const NodeContext& node = EnsureAnyNodeContext(request.context);
             const ChainstateManager& chainman = EnsureChainman(node);
+            EnsureEvoHistoryAvailable(chainman, "Historical ChainLock lookup");
             CBlockIndex* tip = WITH_LOCK(cs_main, return chainman.ActiveChain().Tip());
             CHECK_NONFATAL(tip != nullptr);
             try {
@@ -1504,6 +1532,7 @@ static RPCHelpMan getquorumproofchain()
             const auto& node = EnsureAnyNodeContext(request.context);
             const auto& ctx = EnsureLLMQContext(node);
             const auto& chainman = EnsureChainman(node);
+            EnsureEvoHistoryAvailable(chainman, "Quorum proof chain generation");
             const auto anchorHash = ParseHashV(request.params[0], "checkpoint_hash");
             const int32_t minimum = request.params[1].isNull() ? 0 : request.params[1].getInt<int32_t>();
             const auto quorumText = request.params[2].isNull() ? std::string{} : request.params[2].get_str();
