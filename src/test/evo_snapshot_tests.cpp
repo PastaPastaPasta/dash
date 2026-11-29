@@ -2279,7 +2279,7 @@ BOOST_FIXTURE_TEST_CASE(a_cycle_without_a_quarter_makes_the_base_unsupported, Ev
     {
         LOCK(::cs_main);
         const auto normal{ReadIn(*m_node.evodb, Normal())};
-        m_node.llmq_ctx->qsnapman->StoreSnapshotForBlock(m_rotated.type, At(108),
+        m_node.llmq_ctx->qsnapman->StoreSnapshotForBlock(Normal(), m_rotated.type, At(108),
                                                          llmq::CQuorumSnapshot{{}, SnapshotSkipMode::MODE_NO_SKIPPING, {}});
     }
     const auto invented{Build(base)};
