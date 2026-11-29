@@ -561,6 +561,12 @@ class AssumeutxoDashTest(DashTestFramework):
 
         recsig = self.platform_recsig
         refused(importer.quorum, "verify", LLMQ_TEST_PLATFORM, recsig["id"], recsig["msgHash"], recsig["sig"], "", base)
+        refused(importer.quorum, "verify", LLMQ_TEST_PLATFORM, recsig["id"], recsig["msgHash"], recsig["sig"])
+        refused(importer.quorum, "verify", LLMQ_TEST_PLATFORM, recsig["id"], recsig["msgHash"], recsig["sig"],
+                self.platform_quorum)
+        refused(importer.quorum, "getdata", 0, LLMQ_TEST_PLATFORM, self.platform_quorum, 1)
+        refused(importer.getcreditpoolinfo)
+        refused(importer.getcreditpoolinfo, tip)
         refused(importer.verifychainlock, base_hash, recsig["sig"], base)
         refused(importer.verifychainlock, base_hash, recsig["sig"])
         assert not importer.verifychainlock(tip_hash, recsig["sig"], tip)
@@ -743,11 +749,6 @@ class AssumeutxoDashTest(DashTestFramework):
         assert_equal(importer.testmempoolaccept([signed])[0].get("reject-reason"), None)
 
         self.test_evo_history_refused(importer, base)
-
-        self.log.info("The carried platform quorum verifies a withdrawal signature")
-        assert node.quorum("info", LLMQ_TEST_PLATFORM, self.platform_quorum)["height"] < base
-        assert importer.quorum("verify", LLMQ_TEST_PLATFORM, self.platform_recsig["id"], self.platform_recsig["msgHash"],
-                               self.platform_recsig["sig"], self.platform_quorum)
 
         self.log.info("Before background validation completes, an InstantSend lock keeps a block with a conflicting spend")
         conflicting_txid = importer.sendrawtransaction(self.conflicting_spend)

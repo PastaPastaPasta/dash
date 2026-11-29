@@ -711,6 +711,7 @@ static RPCHelpMan quorum_verify()
 {
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
+    EnsureEvoHistoryAvailable(chainman, "Quorum signature verification");
     const LLMQContext& llmq_ctx = EnsureLLMQContext(node);
 
     const Consensus::LLMQType llmqType{ParseLLMQType(request.params[0])};
@@ -730,9 +731,6 @@ static RPCHelpMan quorum_verify()
         int signHeight{-1};
         if (!request.params[5].isNull()) {
             signHeight = request.params[5].getInt<int>();
-        }
-        if (signHeight >= 0) {
-            EnsureEvoHistoryAvailable(chainman, "Verifying against quorums at or below the snapshot base", signHeight);
         }
         const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
         return VerifyRecoveredSigLatestQuorums(*llmq_params_opt, active_chain, *llmq_ctx.qman, signHeight, id, msgHash, sig);
@@ -935,6 +933,7 @@ static RPCHelpMan quorum_getdata()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
 {
     const NodeContext& node = EnsureAnyNodeContext(request.context);
+    EnsureEvoHistoryAvailable(EnsureChainman(node), "Quorum data requests");
     const LLMQContext& llmq_ctx = EnsureLLMQContext(node);
     CConnman& connman = EnsureConnman(node);
 

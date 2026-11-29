@@ -1792,6 +1792,7 @@ static RPCHelpMan getcreditpoolinfo()
 {
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     ChainstateManager& chainman = EnsureChainman(node);
+    EnsureEvoHistoryAvailable(chainman, "Credit pool information");
     CCreditPoolManager& cpoolman = *CHECK_NONFATAL(node.special_tx)->m_cpoolman;
 
     const CBlockIndex* pindex{WITH_LOCK(::cs_main, return request.params[0].isNull()
