@@ -815,7 +815,7 @@ bool CQuorumBlockProcessor::SeedMinedCommitment(const EvoViewToken& view, Consen
                                 quorum_base_index->nHeight)
             : m_evoDb.WriteSeed(BuildInversedHeightKey(llmqType, mined_index->nHeight), quorum_base_index->nHeight)};
     if (!indexed) return false;
-    DropQcHashesCache();
+    DropQcHashesCache(llmqType, quorum_hash);
     WITH_LOCK(minableCommitmentsCs, mapMinedCommitmentBlockCache.For(view).erase(llmqType, quorum_hash));
     return true;
 }
