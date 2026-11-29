@@ -1022,7 +1022,7 @@ CDeterministicMNList CDeterministicMNManager::GetListForBlockInternal(gsl::not_n
         // only. A missing one is outside the carried set: never reconstruct it
         // from diffs that do not exist there, and never guess an empty list.
         if (const EvoViewToken current{m_evoDb.CurrentView()};
-            current.identity == EvoDbIdentity::SNAPSHOT && pindex->nHeight <= current.base_height) {
+            current.AtOrBelowSnapshotBase(pindex->nHeight)) {
             throw BlockDataUnavailableError(strprintf("CDeterministicMNManager::%s -- masternode list for block %s %s",
                                                       __func__, pindex->GetBlockHash().ToString(),
                                                       BLOCK_DATA_UNAVAILABLE_SUFFIX));
