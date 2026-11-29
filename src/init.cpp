@@ -2132,10 +2132,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             std::tie(status, error) = catch_exceptions([&]() -> node::ChainstateLoadResult {
                 node.llmq_ctx = std::make_unique<LLMQContext>(chainman, util::DbWrapperParams{.path = args.GetDataDirNet(), .memory = false, .wipe = node::fReindex || fReindexChainState, .options = dash_db_options},
                                                               llmq::DEFAULT_WORKER_COUNT, max_recsigs_age);
-                chainman.m_make_evo_chainstate = [&node, &chainman, dash_db_options, bls_threads](const fs::path& path, bool from_snapshot, bool wipe) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+                chainman.m_make_evo_chainstate = [&node, &chainman, dash_db_options, bls_threads](const fs::path& path, std::optional<uint256> snapshot_base, bool wipe) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
                     return std::make_unique<EvoChainState>(util::DbWrapperParams{.path = path, .memory = false, .wipe = wipe, .options = dash_db_options},
                                                            *node.mn_metaman, chainman, *node.llmq_ctx->bls_worker, *node.chainlocks,
-                                                           bls_threads, from_snapshot);
+                                                           bls_threads, snapshot_base);
                 };
                 return LoadChainstate(chainman, cache_sizes, options);
             });
