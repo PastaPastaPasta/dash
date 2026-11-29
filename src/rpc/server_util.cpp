@@ -12,7 +12,9 @@
 #include <rpc/protocol.h>
 #include <rpc/request.h>
 #include <txmempool.h>
+#include <tinyformat.h>
 #include <util/any.h>
+#include <util/check.h>
 #include <validation.h>
 
 #ifdef ENABLE_WALLET
@@ -122,6 +124,16 @@ LLMQContext& EnsureLLMQContext(const NodeContext& node)
 EvoChainState& EnsureActiveEvo(const NodeContext& node)
 {
     return EnsureChainman(node).ActiveEvo();
+}
+
+void EnsureEvoHistoryAvailable(const ChainstateManager& chainman, std::string_view what, std::optional<int> height)
+{
+    LOCK(::cs_main);
+    if (!chainman.IsSnapshotActiveAndUnvalidated()) return;
+    const CBlockIndex* base{CHECK_NONFATAL(chainman.m_blockman.LookupBlockIndex(*CHECK_NONFATAL(chainman.SnapshotBlockhash())))};
+    if (height && *height > base->nHeight) return;
+    throw JSONRPCError(RPC_MISC_ERROR,
+                       strprintf("%s is unavailable until assumeutxo background validation completes", what));
 }
 
 LLMQContext& EnsureAnyLLMQContext(const CoreContext& context)
