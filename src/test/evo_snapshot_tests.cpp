@@ -55,6 +55,14 @@
 #include <boost/test/unit_test.hpp>
 
 namespace {
+//! Opening a CEvoDB starts a new view-cache epoch, so every view cache drops
+//! what it derived, such as the active quorum sets computed with the LLMQ
+//! types a fixture has just replaced.
+void DropViewCaches()
+{
+    const CEvoDB epoch{util::DbWrapperParams{.path = {}, .memory = true, .wipe = true}};
+}
+
 //! Serve `view` as the active chainstate's until destroyed: every read
 //! without an open transaction, tip-based ones included, resolves to it.
 class ReadIn
@@ -509,6 +517,7 @@ struct EvoSnapshotChainSetup : public TestChainSetup {
             params->dkgMiningWindowEnd = 6;
         }
         m_restorer.Get().llmqs = {m_plain, m_rotated};
+        DropViewCaches();
     }
 
     const CBlockIndex* At(int height) { return WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain()[height]); }
