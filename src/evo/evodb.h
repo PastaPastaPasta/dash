@@ -690,12 +690,19 @@ public:
         LOCK(cs);
         m_promotion_failpoint = failpoint;
     }
-    //! Make DiscardSnapshotMarkers throw without writing, as a failed LevelDB
-    //! write does.
+    //! Make DiscardSnapshotMarkers and AbandonSnapshotGeneration throw without
+    //! writing, as a failed LevelDB write does.
     void SetRejectionFailpointForTesting(bool fail) EXCLUSIVE_LOCKS_REQUIRED(!cs)
     {
         LOCK(cs);
         m_rejection_failpoint = fail;
+    }
+    //! Make every synced CommitRootTransaction throw without writing, as a
+    //! failed LevelDB write does.
+    void SetSyncFailpointForTesting(bool fail) EXCLUSIVE_LOCKS_REQUIRED(!cs)
+    {
+        LOCK(cs);
+        m_sync_failpoint = fail;
     }
     //! Records merged per batch, so tests can stop a merge part-way.
     void SetMergeBatchSizeForTesting(size_t size) EXCLUSIVE_LOCKS_REQUIRED(!cs)
@@ -747,6 +754,7 @@ private:
     std::optional<EvoGenerationRecord> m_snapshot_generation GUARDED_BY(cs);
     PromotionFailpoint m_promotion_failpoint GUARDED_BY(cs){PromotionFailpoint::NONE};
     bool m_rejection_failpoint GUARDED_BY(cs){false};
+    bool m_sync_failpoint GUARDED_BY(cs){false};
     //! A revoked generation is still live on disk.
     bool m_revoked_generation GUARDED_BY(cs){false};
     MNRecordTranslation m_mn_record_translation GUARDED_BY(cs);

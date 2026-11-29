@@ -4292,6 +4292,46 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_switch_rechecks_the_activ
     BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(), past_base_hash);
 }
 
+//! A refused switch whose generation cannot be rolled back still removes the
+//! snapshot directory, and stops the node. No other generation is created
+//! before a restart collects it.
+BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_cleanup_survives_failed_evo_writes, EvoSnapshotTestSetup)
+{
+    const fs::path snapshot{DumpEvoSnapshot()};
+    ChainstateManager& chainman{*m_node.chainman};
+    CEvoDB& evodb{*m_node.evodb};
+    m_node.notifications->m_shutdown_on_fatal_error = false;
+    CMutableTransaction mtx;
+    mtx.vin.emplace_back(COutPoint{InsecureRand256(), 0});
+    mtx.vout.emplace_back(COIN, CScript{} << OP_TRUE);
+    const CTransactionRef tx{MakeTransactionRef(mtx)};
+    const auto refused_while = [&](const std::function<void(bool)>& fail) {
+        chainman.m_before_snapshot_switch_for_testing = [&] {
+            LOCK2(::cs_main, m_node.mempool->cs);
+            m_node.mempool->addUnchecked(TestMemPoolEntryHelper{}.FromTx(tx));
+            fail(true);
+        };
+        bool loaded{true};
+        BOOST_CHECK_NO_THROW(loaded = LoadEvoSnapshot(snapshot));
+        fail(false);
+        chainman.m_before_snapshot_switch_for_testing = nullptr;
+        WITH_LOCK(m_node.mempool->cs, m_node.mempool->removeRecursive(*tx, MemPoolRemovalReason::MANUAL));
+        BOOST_CHECK(!loaded);
+        LOCK(::cs_main);
+        BOOST_CHECK(!chainman.IsSnapshotActive());
+        BOOST_CHECK(!node::FindSnapshotChainstateDir(chainman.m_options.datadir));
+    };
+
+    refused_while([&](bool fail) { evodb.SetRejectionFailpointForTesting(fail); });
+    BOOST_CHECK_EQUAL(m_node.exit_status.exchange(EXIT_SUCCESS), EXIT_FAILURE);
+    BOOST_CHECK(!LoadEvoSnapshot(snapshot));
+    BOOST_CHECK(!WITH_LOCK(::cs_main, return node::FindSnapshotChainstateDir(chainman.m_options.datadir)));
+
+    Restart();
+    BOOST_CHECK(LoadEvoSnapshot(snapshot));
+    BOOST_CHECK(m_node.chainman->IsSnapshotActive());
+}
+
 //! A reader that the switch to a snapshot overtakes reads the new active view
 //! from then on: at the base it finds the seeded list, nothing throws and
 //! nothing stops the node.

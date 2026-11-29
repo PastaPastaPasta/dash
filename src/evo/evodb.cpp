@@ -253,6 +253,7 @@ bool CEvoDB::CommitRootTransaction(EvoDbIdentity identity, bool sync)
 {
     AssertLockHeld(::cs_main);
     LOCK(cs);
+    if (sync && m_sync_failpoint) throw dbwrapper_error("synced write failed (test failpoint)");
     auto& context = GetContext(identity);
     assert(context.cur_transaction.IsClean());
     context.root_transaction.Commit();
@@ -565,6 +566,7 @@ bool CEvoDB::CollectGeneration(uint32_t generation, bool erase_record)
 
 bool CEvoDB::DiscardBoundGeneration()
 {
+    if (m_rejection_failpoint) throw dbwrapper_error("rejection write failed (test failpoint)");
     CDBBatch batch{*db};
     batch.Erase(EVODB_SNAPSHOT_MNLIST_HASH);
     batch.Erase(EVODB_BACKGROUND_MNLIST_HASH);
@@ -616,7 +618,6 @@ void CEvoDB::ClearSnapshotTransactions()
 bool CEvoDB::DiscardSnapshotMarkers()
 {
     LOCK(cs);
-    if (m_rejection_failpoint) throw dbwrapper_error("rejection write failed (test failpoint)");
     if (!Assume(TransactionsClean())) return false;
     return DiscardBoundGeneration();
 }

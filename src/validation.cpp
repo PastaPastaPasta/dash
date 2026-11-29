@@ -6384,8 +6384,17 @@ bool ChainstateManager::ActivateSnapshot(
         ForgetEvoCaptures();
         this->MaybeRebalanceCaches();
 
-        // Abandoning is a no-op when no generation was created.
-        if (!this->ActiveChainstate().m_evoDb.AbandonSnapshotGeneration()) {
+        // Abandoning is a no-op when no generation was created. A failed
+        // LevelDB write throws: the snapshot directory must still go, and the
+        // generation stays on disk for startup to collect, unused until then.
+        bool abandoned{false};
+        try {
+            abandoned = this->ActiveChainstate().m_evoDb.AbandonSnapshotGeneration();
+        } catch (const std::exception& e) {
+            LogPrintf("[snapshot] failed to roll back the snapshot EvoDB generation: %s\n", e.what());
+            this->ActiveChainstate().m_evoDb.RevokeSnapshotGeneration();
+        }
+        if (!abandoned) {
             GetNotifications().fatalError("Failed to roll back the snapshot EvoDB generation");
         }
 
@@ -6402,7 +6411,13 @@ bool ChainstateManager::ActivateSnapshot(
                     "Manually remove it before restarting.\n", fs::PathToString(*snapshot_datadir)));
             }
         }
-        if (!this->ActiveChainstate().m_evoDb.CollectRejectedGenerations()) {
+        bool collected{false};
+        try {
+            collected = this->ActiveChainstate().m_evoDb.CollectRejectedGenerations();
+        } catch (const std::exception& e) {
+            LogPrintf("[snapshot] %s\n", e.what());
+        }
+        if (!collected) {
             LogPrintf("[snapshot] failed to remove the abandoned snapshot EvoDB generation; retrying at startup\n");
         }
     };
@@ -7120,7 +7135,13 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
     // Completion is serialized by cs_main. Flush each identity in sequence so
     // CEvoDB's single-open-transaction invariant is preserved and marker
     // promotion can atomically operate on fully committed transaction trees.
-    if (!m_ibd_chainstate->FlushCoinsThenSyncEvo() || !m_snapshot_chainstate->FlushCoinsThenSyncEvo()) {
+    bool evodb_synced{false};
+    try {
+        evodb_synced = m_ibd_chainstate->FlushCoinsThenSyncEvo() && m_snapshot_chainstate->FlushCoinsThenSyncEvo();
+    } catch (const std::exception& e) {
+        LogPrintf("[snapshot] %s\n", e.what());
+    }
+    if (!evodb_synced) {
         // A failed sync here is an unrecoverable database write error, and the
         // caller (ConnectTip) discards the result: with the background tip
         // already at the base, nothing would retry completion until restart.
