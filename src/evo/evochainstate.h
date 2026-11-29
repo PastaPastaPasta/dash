@@ -13,6 +13,7 @@
 #include <memory>
 
 class CBLSWorker;
+class CChain;
 class CDeterministicMNManager;
 class CEvoDB;
 class ChainstateManager;
@@ -45,6 +46,9 @@ public:
                   CBLSWorker& bls_worker, const chainlock::Chainlocks& chainlocks, int8_t bls_threads,
                   std::optional<uint256> snapshot_base) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     ~EvoChainState();
+
+    //! Bind the managers that read the chain this state describes to it.
+    void SetChain(const CChain& chain);
 
     evo::StateOrigin origin;
     const std::unique_ptr<CEvoDB> evodb;
