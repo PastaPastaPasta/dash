@@ -2445,6 +2445,7 @@ struct CreditWindowSetup : public SnapshotActivationChainSetup {
         BOOST_REQUIRE_EQUAL(Params().CreditPoolPeriodBlocks(), WINDOW);
         mineBlocks(428);
         m_restorer.Get().llmqs = {evo::SnapshotLLMQParams(Consensus::LLMQType::LLMQ_TEST)};
+        DropViewCaches();
     }
 };
 
@@ -2459,6 +2460,7 @@ struct CreditWindowLateV20Setup : public TestChainSetup {
     {
         mineBlocks(226);
         m_restorer.Get().llmqs = {evo::SnapshotLLMQParams(Consensus::LLMQType::LLMQ_TEST)};
+        DropViewCaches();
     }
 };
 
