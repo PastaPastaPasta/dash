@@ -1269,6 +1269,7 @@ static RPCHelpMan verifychainlock()
 
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     const ChainstateManager& chainman = EnsureChainman(node);
+    EnsureEvoHistoryAvailable(chainman, "ChainLock verification");
 
     int nBlockHeight;
     const CBlockIndex* pIndex{nullptr};
@@ -1288,7 +1289,6 @@ static RPCHelpMan verifychainlock()
             pIndex = chainman.ActiveChain()[nBlockHeight];
         }
     }
-    EnsureEvoHistoryAvailable(chainman, "Verifying a ChainLock at or below the snapshot base", nBlockHeight);
 
     CBLSSignature sig;
     if (pIndex) {

@@ -569,7 +569,7 @@ class AssumeutxoDashTest(DashTestFramework):
         refused(importer.getcreditpoolinfo, tip)
         refused(importer.verifychainlock, base_hash, recsig["sig"], base)
         refused(importer.verifychainlock, base_hash, recsig["sig"])
-        assert not importer.verifychainlock(tip_hash, recsig["sig"], tip)
+        refused(importer.verifychainlock, tip_hash, recsig["sig"], tip)
         refused(importer.verifyislock, recsig["id"], self.is_txid, recsig["sig"], base)
         refused(importer.getassetunlockstatuses, [str(WITHDRAWAL_INDEX)], base)
         assert_equal(importer.getassetunlockstatuses([str(WITHDRAWAL_INDEX)], tip)[0]["status"], "chainlocked")
