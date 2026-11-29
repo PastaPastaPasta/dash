@@ -180,6 +180,10 @@ private:
                                      CAmount blockSubsidy, BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 };
 
+/** Canonical hash of a block's deterministic MN list. An unbound list (none is
+ *  built before DIP3) hashes as the empty list bound to the block. */
+uint256 CanonicalDeterministicMNListHash(gsl::not_null<const CBlockIndex*> pindex, const CDeterministicMNList& list);
+
 /**
  * Builds the masternode list for a block one transaction at a time, with the same result as
  * CSpecialTxProcessor::RebuildListFromBlock() over the same transactions. Block assembly uses it to

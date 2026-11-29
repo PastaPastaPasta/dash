@@ -1119,11 +1119,11 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_snapshot_completion_incorrect_base_mn_
     m_node.notifications->m_shutdown_on_fatal_error = false;
 
     // The snapshot chainstate holds a base list the background chainstate does
-    // not derive.
+    // not derive: the comparison covers the list's height, not its id counter.
     const CBlockIndex* base_index = WITH_LOCK(::cs_main, return validation_chainstate->m_chain.Tip());
     BOOST_REQUIRE(base_index);
     const CDeterministicMNList incorrect_base_list{
-        base_index->GetBlockHash(), base_index->nHeight, /*totalRegisteredCount=*/1};
+        base_index->GetBlockHash(), base_index->nHeight + 1, /*totalRegisteredCount=*/0};
     {
         LOCK(::cs_main);
         CEvoDB& snapshot_evodb{*snapshot_chainstate->Evo().evodb};
