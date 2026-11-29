@@ -4292,9 +4292,10 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_switch_rechecks_the_activ
     BOOST_CHECK_EQUAL(m_node.chainman->ActiveTip()->GetBlockHash(), past_base_hash);
 }
 
-//! A refused switch whose generation cannot be rolled back still removes the
-//! snapshot directory, and stops the node. No other generation is created
-//! before a restart collects it.
+//! A refused switch whose cleanup fails to write to EvoDB still removes the
+//! snapshot directory. Captured evo inputs that cannot be removed only stay
+//! behind. A generation that cannot be rolled back stops the node, and no
+//! other generation is created before a restart collects it.
 BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_cleanup_survives_failed_evo_writes, EvoSnapshotTestSetup)
 {
     const fs::path snapshot{DumpEvoSnapshot()};
@@ -4321,6 +4322,9 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_cleanup_survives_failed_e
         BOOST_CHECK(!chainman.IsSnapshotActive());
         BOOST_CHECK(!node::FindSnapshotChainstateDir(chainman.m_options.datadir));
     };
+
+    refused_while([&](bool fail) { evodb.SetSyncFailpointForTesting(fail); });
+    BOOST_CHECK_EQUAL(m_node.exit_status.load(), EXIT_SUCCESS);
 
     refused_while([&](bool fail) { evodb.SetRejectionFailpointForTesting(fail); });
     BOOST_CHECK_EQUAL(m_node.exit_status.exchange(EXIT_SUCCESS), EXIT_FAILURE);
@@ -4912,8 +4916,10 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evodb_bounds_follow_the_background_cha
 
 //! Completion stops the node without rejecting the snapshot when this node's
 //! own data fails it (an unreadable body or coin, a coins table block that
-//! fails its checksum, a retained section that no longer matches its pin,
-//! inconsistent best-block markers) or its code does (an internal error, no
+//! fails its checksum, a retained section that no longer matches its pin or
+//! that a pinned base lacks, inconsistent best-block markers, which also keep
+//! the Evo state they were read with from rejecting the snapshot) or its code
+//! does (an internal error, no
 //! record of the background chainstate's list at the base). Nothing is
 //! promoted, and startup then fails with the same advice instead of retrying
 //! at every restart.
@@ -4977,10 +4983,19 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_completion_stops_on_local
     stopped_keeping_the_snapshot(SnapshotCompletionResult::EVO_INTERNAL_ERROR, "report");
     m_node.dmnman->SetListSnapshotMissHookForTesting(nullptr);
 
-    // NORMAL's Evo best block is not its coins tip.
-    write_normal([&] { m_node.evodb->WriteBestBlock(EvoDbIdentity::NORMAL, uint256::ONE); });
+    // NORMAL's Evo best block is not its coins tip, and the MN list NORMAL
+    // recorded at the base differs from the snapshot's.
+    std::pair<uint256, uint256> background_list;
+    BOOST_REQUIRE(m_node.evodb->GetRawDB().Read(EVODB_BACKGROUND_MNLIST_HASH, background_list));
+    write_normal([&] {
+        m_node.evodb->WriteBestBlock(EvoDbIdentity::NORMAL, uint256::ONE);
+        m_node.evodb->Write(EVODB_BACKGROUND_MNLIST_HASH, std::make_pair(background_list.first, uint256::ONE));
+    });
     stopped_keeping_the_snapshot(SnapshotCompletionResult::EVO_LOCAL_FAILURE, "-reindex-chainstate");
-    write_normal([&] { m_node.evodb->WriteBestBlock(EvoDbIdentity::NORMAL, base); });
+    write_normal([&] {
+        m_node.evodb->WriteBestBlock(EvoDbIdentity::NORMAL, base);
+        m_node.evodb->Write(EVODB_BACKGROUND_MNLIST_HASH, background_list);
+    });
 
     // The retained section no longer matches its pin.
     const auto retained{m_node.evodb->ReadRetainedEvoSection()};
@@ -4994,9 +5009,29 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_evo_snapshot_completion_stops_on_local
     stopped_keeping_the_snapshot(SnapshotCompletionResult::EVO_LOCAL_FAILURE, "-reindex-chainstate");
     BOOST_REQUIRE(m_node.evodb->GetRawDB().Write(EVODB_SNAPSHOT_EVO_SECTION, Span{*retained}, /*fSync=*/true));
 
+    // A base before DIP3 whose pin is set lacks its retained section.
+    {
+        struct ScopedDIP3Height {
+            Consensus::Params& params{const_cast<Consensus::Params&>(Params().GetConsensus())};
+            const int old_height{params.DIP0003Height};
+            explicit ScopedDIP3Height(int height) { params.DIP0003Height = height; }
+            ~ScopedDIP3Height() { params.DIP0003Height = old_height; }
+        } const pre_dip3{BASE_HEIGHT + 1};
+        BOOST_REQUIRE(m_node.evodb->GetRawDB().Erase(EVODB_SNAPSHOT_EVO_SECTION, /*fSync=*/true));
+        stopped_keeping_the_snapshot(SnapshotCompletionResult::EVO_LOCAL_FAILURE, "-reindex-chainstate");
+    }
+    BOOST_REQUIRE(m_node.evodb->GetRawDB().Write(EVODB_SNAPSHOT_EVO_SECTION, Span{*retained}, /*fSync=*/true));
+
+    // The EvoDB sync completion starts with fails.
+    m_node.evodb->SetSyncFailpointForTesting(true);
+    SnapshotCompletionResult unsynced{SnapshotCompletionResult::SUCCESS};
+    BOOST_CHECK_NO_THROW(unsynced = complete());
+    m_node.evodb->SetSyncFailpointForTesting(false);
+    BOOST_CHECK_EQUAL(unsynced, SnapshotCompletionResult::STATS_FAILED);
+    BOOST_CHECK_EQUAL(m_node.exit_status.exchange(EXIT_SUCCESS), EXIT_FAILURE);
+    BOOST_CHECK(!WITH_LOCK(::cs_main, return m_node.chainman->IsSnapshotValidated()));
+
     // The background chainstate's list at the base was never recorded.
-    std::pair<uint256, uint256> background_list;
-    BOOST_REQUIRE(m_node.evodb->GetRawDB().Read(EVODB_BACKGROUND_MNLIST_HASH, background_list));
     write_normal([&] { m_node.evodb->Erase(EVODB_BACKGROUND_MNLIST_HASH); });
     stopped_keeping_the_snapshot(SnapshotCompletionResult::EVO_INTERNAL_ERROR, "report");
     // Startup repeats completion and fails with the same advice: it neither

@@ -7254,6 +7254,16 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
         return SnapshotCompletionResult::HASH_MISMATCH;
     }
 
+    // Each chainstate's Evo best block follows its own coins tip; a difference
+    // is this node's inconsistency, not the snapshot's. Evo state read from
+    // such an inconsistency must not reject the snapshot.
+    const uint256 snapshot_tip = m_snapshot_chainstate->CoinsTip().GetBestBlock();
+    if (!m_ibd_chainstate->m_evoDb.VerifyBestBlock(EvoDbIdentity::NORMAL, snapshot_blockhash) ||
+        !m_snapshot_chainstate->m_evoDb.VerifyBestBlock(EvoDbIdentity::SNAPSHOT, snapshot_tip)) {
+        return completion_failure(evo::EvoSectionFailure::LOCAL_CORRUPTION,
+                                  "EvoDB best-block markers do not match their chainstate tips");
+    }
+
     // The snapshot marker records the derived deterministic-MN state that was
     // available when the snapshot chainstate began using the base block. Compare
     // it with the state independently derived by background validation.
@@ -7288,17 +7298,25 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
     // derived: it must be the section the snapshot chainstate was seeded from,
     // which must still be the pinned one. Promotion relies on this check for
     // every seeded record, so a base before DIP3 that still retained a
-    // section, which needs no pin, is rebuilt too.
+    // section, which needs no pin, is rebuilt too. A pinned base needs its
+    // section.
     const bool dip3_base{DeploymentActiveAt(index_new, GetConsensus(), Consensus::DEPLOYMENT_DIP0003)};
-    if (dip3_base || m_ibd_chainstate->m_evoDb.ReadRetainedEvoSection()) {
+    const bool pinned{dip3_base || au_data.evo_hash != EvoSnapshotHash{uint256::ZERO}};
+    std::optional<std::vector<uint8_t>> retained_bytes;
+    try {
+        retained_bytes = m_ibd_chainstate->m_evoDb.ReadRetainedEvoSection();
+    } catch (const dbwrapper_error& e) {
+        return completion_failure(evo::EvoSectionFailure::LOCAL_CORRUPTION,
+                                  strprintf("the retained evo section cannot be read: %s", e.what()));
+    }
+    if (pinned || retained_bytes) {
         // Startup decoded the retained section and checked it against the
         // pin, so a change since is this node's own corruption.
+        if (!retained_bytes) {
+            return completion_failure(evo::EvoSectionFailure::LOCAL_CORRUPTION, "the retained evo section is missing");
+        }
         evo::EvoSnapshot retained;
         try {
-            const auto retained_bytes{m_ibd_chainstate->m_evoDb.ReadRetainedEvoSection()};
-            if (!retained_bytes) {
-                return completion_failure(evo::EvoSectionFailure::LOCAL_CORRUPTION, "the retained evo section is missing");
-            }
             DataStream stream{*retained_bytes};
             stream >> retained;
             if (!stream.empty()) {
@@ -7310,8 +7328,7 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
                                       strprintf("the retained evo section does not decode: %s", e.what()));
         }
         const uint256 retained_hash{evo::GetEvoSnapshotHash(retained)};
-        if ((dip3_base || au_data.evo_hash != EvoSnapshotHash{uint256::ZERO}) &&
-            EvoSnapshotHash{retained_hash} != au_data.evo_hash) {
+        if (pinned && EvoSnapshotHash{retained_hash} != au_data.evo_hash) {
             return completion_failure(evo::EvoSectionFailure::LOCAL_CORRUPTION,
                                       "the retained evo section no longer matches its pin");
         }
@@ -7324,8 +7341,8 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
             // is committed.
             const auto normal_reads{m_ibd_chainstate->m_evoDb.BeginTransaction(EvoDbIdentity::NORMAL)};
             auto& special_tx{m_ibd_chainstate->m_special_tx};
-            const evo::EvoSnapshotCapturePlan* plan{EvoCapturePlan()};
             try {
+                const evo::EvoSnapshotCapturePlan* plan{EvoCapturePlan()};
                 const evo::EvoSnapshotCaptures captures{
                     plan ? evo::ReadEvoSnapshotCaptures(m_ibd_chainstate->m_evoDb, *plan, *this)
                          : evo::EvoSnapshotCaptures{}};
@@ -7346,15 +7363,6 @@ SnapshotCompletionResult ChainstateManager::MaybeCompleteSnapshotValidation()
             return completion_failure(evo::EvoSectionFailure::DISAGREEMENT, "the rebuilt section's hash differs");
         }
         if (SetEvoStateWarning(EVO_COMPLETION_WARNING_SOURCE, std::nullopt)) GetNotifications().evoStateWarningChanged();
-    }
-
-    // Each chainstate's Evo best block follows its own coins tip; a difference
-    // is this node's inconsistency, not the snapshot's.
-    const uint256 snapshot_tip = m_snapshot_chainstate->CoinsTip().GetBestBlock();
-    if (!m_ibd_chainstate->m_evoDb.VerifyBestBlock(EvoDbIdentity::NORMAL, snapshot_blockhash) ||
-        !m_snapshot_chainstate->m_evoDb.VerifyBestBlock(EvoDbIdentity::SNAPSHOT, snapshot_tip)) {
-        return completion_failure(evo::EvoSectionFailure::LOCAL_CORRUPTION,
-                                  "EvoDB best-block markers do not match their chainstate tips");
     }
 
     LogPrintf("[snapshot] snapshot beginning at %s has been fully validated\n",
@@ -7535,12 +7543,19 @@ void ChainstateManager::ForgetEvoCaptures()
             m_evo_capture_plan_loaded = false;
             return;
         }
-        {
-            auto db_tx = evodb.BeginTransaction(EvoDbIdentity::NORMAL);
-            evo::EraseEvoSnapshotCaptures(evodb, *m_evo_capture_plan, *this);
-            db_tx->Commit();
+        // Inputs left behind are erased at startup.
+        bool erased{false};
+        try {
+            {
+                auto db_tx = evodb.BeginTransaction(EvoDbIdentity::NORMAL);
+                evo::EraseEvoSnapshotCaptures(evodb, *m_evo_capture_plan, *this);
+                db_tx->Commit();
+            }
+            erased = evodb.CommitRootTransaction(EvoDbIdentity::NORMAL, /*sync=*/true);
+        } catch (const std::exception& e) {
+            LogPrintf("[snapshot] %s\n", e.what());
         }
-        if (!evodb.CommitRootTransaction(EvoDbIdentity::NORMAL, /*sync=*/true)) {
+        if (!erased) {
             LogPrintf("[snapshot] failed to remove the evo inputs captured for the snapshot\n");
         }
     }
