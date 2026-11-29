@@ -1292,9 +1292,8 @@ BOOST_FIXTURE_TEST_CASE(chainstatemanager_missing_body_stalls, EvoStallTestSetup
             base_cbtx.nHeight = snapshot_base_height;
             base_cbtx.bestCLSignature.Set(sig);
             BlockValidationState base_state;
-            BOOST_CHECK(CheckCbTxBestChainlock(base_cbtx, snapshot_base, consensus, m_node.chainman->m_blockman,
-                                               background_chainstate->m_chain, *m_node.llmq_ctx->qman,
-                                               *m_node.chainlocks, base_state));
+            BOOST_CHECK(CheckCbTxBestChainlock(base_cbtx, snapshot_base, consensus, background_chainstate->m_chain,
+                                               *m_node.llmq_ctx->qman, *m_node.chainlocks, *m_node.special_tx, base_state));
             m_node.chainlocks->ResetChainlock();
         }
         snapshot_base->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
