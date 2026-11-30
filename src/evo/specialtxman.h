@@ -137,8 +137,6 @@ public:
                               BlockValidationState& state, CDeterministicMNList& mnListRet,
                               CDeterministicMNCPtr* payeeRet = nullptr);
 
-    /** Return a canonical hash of the deterministic MN list derived at a block. */
-    uint256 GetDeterministicMNListHash(gsl::not_null<const CBlockIndex*> pindex) const;
     /** The ChainLock certified by `pindex`'s coinbase. At the base of a snapshot
      *  chainstate it comes from the carried coinbase. Without the block's data a
      *  snapshot chainstate answers UNAVAILABLE; one validated from genesis keeps
@@ -184,10 +182,6 @@ private:
     bool CheckCreditPoolDiffForBlock(const CBlock& block, const CBlockIndex* pindex, const CCbTx& cbTx,
                                      CAmount blockSubsidy, BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 };
-
-/** Canonical hash of a block's deterministic MN list. An unbound list (none is
- *  built before DIP3) hashes as the empty list bound to the block. */
-uint256 CanonicalDeterministicMNListHash(gsl::not_null<const CBlockIndex*> pindex, const CDeterministicMNList& list);
 
 /**
  * Builds the masternode list for a block one transaction at a time, with the same result as
