@@ -10,6 +10,7 @@
 #include <index/addressindex.h>
 #include <index/spentindex.h>
 #include <index/timestampindex.h>
+#include <llmq/options_args.h>
 #include <logging.h>
 #include <node/coins_view_args.h>
 #include <node/database_args.h>
@@ -51,7 +52,7 @@ std::optional<bilingual_str> ApplyArgsManOptions(const ArgsManager& args, Chains
 
     if (auto value{args.GetIntArg("-maxtipage")}) opts.max_tip_age = std::chrono::seconds{*value};
 
-    opts.masternode = args.IsArgSet("-masternodeblsprivkey");
+    opts.masternode = args.IsArgSet("-masternodeblsprivkey") || args.GetBoolArg("-watchquorums", llmq::DEFAULT_WATCH_QUORUMS);
     opts.legacy_indexes = LegacyIndexesEnabled(args);
 
     ReadDatabaseArgs(args, opts.block_tree_db);
