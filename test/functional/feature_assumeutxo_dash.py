@@ -27,7 +27,10 @@ three positions in the rotation cycle, one of them inside the mining window:
   chainstate is still before v19, stalls on an EHF signal of a quorum the
   snapshot does not carry, completes background validation in the same run,
   refuses to start as a masternode, and connects that block once a restart
-  has promoted the snapshot.
+  has promoted the snapshot. Its snapshot chain applies a masternode update
+  mined above the base; once background validation completes it serves the
+  history it refused, and once promoted it serves masternode list diffs across
+  the old base and follows InstantSend locks and ChainLocks signed live.
 
 Before the first dump, node 0 restarts after a block that registers and
 removes a masternode, so it numbers masternodes differently from every other
@@ -388,7 +391,7 @@ class AssumeutxoDashTest(DashTestFramework):
     def mine_traffic_above_base(self):
         """Mine, above node A's base, what its snapshot chain must process."""
         node = self.nodes[0]
-        self.log.info("Mine InstantSend, withdrawal, conflict and EHF traffic above the last base")
+        self.log.info("Mine a masternode update, InstantSend, withdrawal, conflict and EHF traffic above the last base")
         # V24's EHF signal is mined below every base; this one is signed by a
         # quorum the last base carries.
         ehf, _ = self.create_mnehf(CARRIED_QUORUM_EHF_BIT)
@@ -398,6 +401,12 @@ class AssumeutxoDashTest(DashTestFramework):
         self.generate(node, 1)
         assert carried_ehf_txid in node.getblock(node.getbestblockhash())["tx"]
 
+        # The snapshot chain applies it on top of the masternode list it
+        # carries. Mined after the lock above, whose transaction spends coins
+        # the snapshot holds.
+        self.updated_evo = next(mn for mn in self.mninfo if mn.evo)
+        self.dynamically_evo_update_service(self.updated_evo)
+
         withdrawal, self.platform_recsig, self.platform_quorum = self.create_withdrawal(WITHDRAWAL_INDEX, COIN)
         withdrawal_txid = node.sendrawtransaction(withdrawal.serialize().hex())
         self.generate(node, 1)
@@ -406,9 +415,9 @@ class AssumeutxoDashTest(DashTestFramework):
         # An InstantSend lock signed in the next cycle, delivered to node A
         # only once a later cycle's quorums sign InstantSend.
         self.mine_cycle_quorum()
-        cycle_txid = node.sendtoaddress(node.getnewaddress(), 1)
-        self.wait_for_instantlock(cycle_txid)
-        self.cycle_islock = self.islock_msg(cycle_txid)
+        self.cycle_txid = node.sendtoaddress(node.getnewaddress(), 1)
+        self.wait_for_instantlock(self.cycle_txid)
+        self.cycle_islock = self.islock_msg(self.cycle_txid)
         assert_equal(self.cycle_islock.cycleHash, int(node.getblockhash(self.cycle_of(node.getblockcount())), 16))
         self.generate(node, 1)
 
@@ -737,6 +746,10 @@ class AssumeutxoDashTest(DashTestFramework):
         before_conflict = node.getblockhash(self.conflict_height - 1)
         assert_equal(importer.getbestblockhash(), before_conflict)
         assert_equal(importer.getdeploymentinfo(), node.getdeploymentinfo(before_conflict))
+        protx = self.updated_evo.proTxHash
+        assert_equal(importer.protx("info", protx)["state"], node.protx("info", protx, before_conflict)["state"])
+        assert_equal(importer.protx("list", "registered", False, self.conflict_height - 1),
+                     node.protx("list", "registered", False, self.conflict_height - 1))
         index = str(WITHDRAWAL_INDEX)
         # Mined below a block whose coinbase carries a ChainLock.
         assert_equal(importer.getassetunlockstatuses([index]), [{"index": WITHDRAWAL_INDEX, "status": "chainlocked"}])
@@ -827,6 +840,8 @@ class AssumeutxoDashTest(DashTestFramework):
             relay.announce(self.cycle_islock, 31)
             relay.sync_with_ping()
             importer.syncwithvalidationinterfacequeue()
+        # The lock of a cycle above the old base locks its transaction, mined on the snapshot chain.
+        self.wait_until(lambda: importer.getrawtransaction(self.cycle_txid, True)["instantlock_internal"])
         assert relay.is_connected
         importer.disconnect_p2ps()
 
@@ -854,6 +869,40 @@ class AssumeutxoDashTest(DashTestFramework):
         for start, end in [(base - 1, base + 1), (base - 1, tip_height), (base + 1, tip_height)]:
             assert_equal(listdiff(importer, start, end), listdiff(node, start, end))
             assert_equal(importer.protx("diff", start, end), node.protx("diff", start, end))
+
+        self.log.info("The promoted node serves the Evo history it refused before the snapshot was validated")
+        recsig = self.platform_recsig
+        for call in (("protx", "diff", base - 1, base + 1),
+                     ("protx", "list", "registered", False, base),
+                     ("quorum", "info", LLMQ_TEST, self.old_ehf_quorum),
+                     ("quorum", "listextended", base),
+                     ("quorum", "verify", LLMQ_TEST_PLATFORM, recsig["id"], recsig["msgHash"], recsig["sig"], "", base),
+                     ("getcreditpoolinfo", base),
+                     ("getassetunlockstatuses", [str(WITHDRAWAL_INDEX)], base)):
+            assert_equal(getattr(importer, call[0])(*call[1:]), getattr(node, call[0])(*call[1:]))
+
+        self.log.info("The promoted node serves the masternode list diff across its old base like a node that synced")
+        replies = []
+        for n in (importer, node):
+            peer = n.add_p2p_connection(P2PInterface())
+            peer.send_and_ping(msg_getmnlistd(int(node.getblockhash(base - 1), 16), int(node.getbestblockhash(), 16)))
+            diff = peer.last_message["mnlistdiff"]
+            replies.append((diff.nVersion, diff.baseBlockHash, diff.blockHash, diff.cbTx.hash, diff.deletedMNs,
+                            [e.serialize() for e in diff.mnList], repr(diff.deletedQuorums),
+                            [q.serialize() for q in diff.newQuorums], repr(diff.quorumsCLSigs)))
+            n.disconnect_p2ps()
+        assert_equal(replies[0], replies[1])
+
+        self.log.info("The promoted node follows InstantSend locks and ChainLocks signed live")
+        self.connect_nodes(idx, 0)
+        txid = node.sendtoaddress(node.getnewaddress(), 1)
+        self.wait_for_instantlock(txid, nodes=[node, importer])
+        assert importer.getrawtransaction(txid, True)["instantlock"]
+        tip = self.generate(node, 1, sync_fun=lambda: self.sync_blocks([node, importer]))[0]
+        self.wait_for_chainlocked_block(importer, tip)
+        assert_equal(importer.getbestchainlock(), node.getbestchainlock())
+        assert_equal(importer.quorum("list"), node.quorum("list"))
+        self.disconnect_nodes(idx, 0)
 
 
 if __name__ == "__main__":
