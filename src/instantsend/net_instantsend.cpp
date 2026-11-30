@@ -9,6 +9,7 @@
 #include <chainparams.h>
 #include <consensus/params.h>
 #include <cxxtimer.hpp>
+#include <evo/evochainstate.h>
 #include <instantsend/instantsend.h>
 #include <instantsend/lock.h>
 #include <instantsend/signing.h>
@@ -146,8 +147,9 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
             pindex_start = llmq::SelectQuorumForSigningStartBlock(active_chain, sign_height, signOffset);
         }
         // For RegTest non-rotating quorum cycleHash has directly quorum hash
-        auto quorum = llmq_params.useRotation ? llmq::SelectQuorumForSigning(llmq_params, m_qman, id, pindex_start)
-                                              : m_qman.GetQuorum(llmq_params.type, islock->cycleHash);
+        const llmq::CQuorumManager& qman{*m_chainman.ActiveEvo().qman};
+        auto quorum = llmq_params.useRotation ? llmq::SelectQuorumForSigning(llmq_params, qman, id, pindex_start)
+                                              : qman.GetQuorum(llmq_params.type, islock->cycleHash);
 
         if (!quorum) {
             // Different cycle hashes can select different quorums within the same batch.
