@@ -102,6 +102,19 @@ private:
     const llmq::CQuorumManager& m_qman;
 
 public:
+    //! The coinbase ChainLock CheckCbTxBestChainlock() last established for a
+    //! block of this chainstate, so the next block's check needs no disk read.
+    struct CachedChainlock {
+        const CBlockIndex* pindex{nullptr};
+        CBLSSignature sig;
+        uint32_t height_diff{0};
+        //! Passed VerifyChainLock in this process (or was carried over from such a block) rather than
+        //! merely matched the chainlock handler's best lock, whose verification scheme is unknown here
+        bool verified_here{false};
+    };
+    mutable Mutex m_cached_cl_mutex;
+    mutable std::optional<CachedChainlock> m_cached_cl GUARDED_BY(m_cached_cl_mutex);
+
     explicit CSpecialTxProcessor(CEvoDB& evodb, CDeterministicMNManager& dmnman,
                                  llmq::CQuorumBlockProcessor& qblockman, llmq::CQuorumSnapshotManager& qsnapman,
                                  const ChainstateManager& chainman, const node::BlockManager& blockman,
