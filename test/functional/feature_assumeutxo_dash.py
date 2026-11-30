@@ -580,8 +580,8 @@ class AssumeutxoDashTest(DashTestFramework):
 
         self.log.info("Masternode list and quorum rotation requests from peers are dropped without a penalty")
         peer = importer.add_p2p_connection(P2PInterface())
-        with importer.assert_debug_log(expected_msgs=["getmnlistd not served before snapshot background validation completes",
-                                                      "getqrinfo not served before snapshot background validation completes"],
+        with importer.assert_debug_log(expected_msgs=["getmnlistd not served before the snapshot is promoted",
+                                                      "getqrinfo not served before the snapshot is promoted"],
                                        unexpected_msgs=["Misbehaving"]):
             peer.send_message(msg_getmnlistd(int(base_hash, 16), int(tip_hash, 16)))
             peer.send_message(msg_getqrinfo([int(base_hash, 16)], int(tip_hash, 16)))
@@ -817,6 +817,10 @@ class AssumeutxoDashTest(DashTestFramework):
         for height in (base - 1, base):
             h = node.getblockhash(height)
             assert_equal(importer.getdeploymentinfo(h), node.getdeploymentinfo(h))
+        # The active Evo state still has no history at or below the base: it
+        # stays refused until the restart that promotes the snapshot.
+        assert_raises_rpc_error(-1, UNTIL_VALIDATED, importer.protx, "diff", base - 1, base + 1)
+        assert_raises_rpc_error(-1, UNTIL_VALIDATED, importer.quorum, "info", LLMQ_TEST, self.old_ehf_quorum)
 
         self.log.info("The indexes follow the snapshot chain, and completion announced no historical block to InstantSend")
         self.wait_until(lambda: importer.getindexinfo("txindex")["txindex"]["best_block_height"] == stall_height - 1)

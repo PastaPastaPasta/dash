@@ -1726,7 +1726,9 @@ RPCHelpMan getdeploymentinfo()
                 if (!blockindex) {
                     throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Block not found");
                 }
-                EnsureEvoHistoryAvailable(chainman, "Deployment state at or below the snapshot base", blockindex->nHeight);
+                // EHF signals at or below the base are routed to the background
+                // chainstate, which holds them once it has validated them.
+                EnsureSnapshotValidated(chainman, "Deployment state at or below the snapshot base", blockindex->nHeight);
                 // ConnectBlock skips the genesis block, so it never reaches BLOCK_VALID_SCRIPTS.
                 if (blockindex->pprev && !blockindex->IsValid(BLOCK_VALID_SCRIPTS)) {
                     throw JSONRPCError(RPC_MISC_ERROR, "MNHF signals unavailable for an invalid or unvalidated block");

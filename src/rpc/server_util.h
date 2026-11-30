@@ -44,11 +44,15 @@ CBlockPolicyEstimator& EnsureAnyFeeEstimator(const CoreContext& context);
 LLMQContext& EnsureLLMQContext(const node::NodeContext& node);
 //! The active chainstate's Evo state.
 EvoChainState& EnsureActiveEvo(const node::NodeContext& node);
-//! Refuse `what` while an unvalidated snapshot chainstate is active, unless
-//! it concerns a `height` above the snapshot base: until background
-//! validation completes, this node has no Evo history at or below the base.
+//! Refuse `what` while a snapshot chainstate is active, unless it concerns a
+//! `height` above the snapshot base: the active Evo state has no history at
+//! or below the base until a restart promotes the snapshot, even once
+//! background validation has completed.
 void EnsureEvoHistoryAvailable(const ChainstateManager& chainman, std::string_view what,
                                std::optional<int> height = std::nullopt);
+//! Like EnsureEvoHistoryAvailable(), but only until background validation
+//! completes, for state the validated background chainstate serves.
+void EnsureSnapshotValidated(const ChainstateManager& chainman, std::string_view what, int height);
 LLMQContext& EnsureAnyLLMQContext(const CoreContext& context);
 llmq::CInstantSendManager& EnsureInstantSendManager(const node::NodeContext& node);
 CConnman& EnsureConnman(const node::NodeContext& node);

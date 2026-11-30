@@ -5755,8 +5755,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         CGetSimplifiedMNListDiff cmd;
         vRecv >> cmd;
 
-        if (m_chainman.IsSnapshotActiveAndUnvalidated()) {
-            LogPrint(BCLog::NET, "%s not served before snapshot background validation completes, peer=%d\n", msg_type, pfrom.GetId());
+        if (m_chainman.IsSnapshotActive()) {
+            LogPrint(BCLog::NET, "%s not served before the snapshot is promoted, peer=%d\n", msg_type, pfrom.GetId());
             return;
         }
 
@@ -5822,8 +5822,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             return;
         }
 
-        if (m_chainman.IsSnapshotActiveAndUnvalidated()) {
-            LogPrint(BCLog::NET, "%s not served before snapshot background validation completes, peer=%d\n", msg_type, pfrom.GetId());
+        if (m_chainman.IsSnapshotActive()) {
+            LogPrint(BCLog::NET, "%s not served before the snapshot is promoted, peer=%d\n", msg_type, pfrom.GetId());
             return;
         }
 

@@ -310,7 +310,7 @@ static RPCHelpMan quorum_info()
     }
 
     const ChainstateManager& chainman = EnsureChainman(node);
-    if (chainman.IsSnapshotActiveAndUnvalidated()) {
+    if (chainman.IsSnapshotActive()) {
         const auto llmq_params_opt = Params().GetLLMQ(llmqType);
         CHECK_NONFATAL(llmq_params_opt.has_value());
         const CBlockIndex* pindexTip = WITH_LOCK(cs_main, return chainman.ActiveChain().Tip());

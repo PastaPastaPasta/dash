@@ -129,8 +129,18 @@ EvoChainState& EnsureActiveEvo(const NodeContext& node)
 void EnsureEvoHistoryAvailable(const ChainstateManager& chainman, std::string_view what, std::optional<int> height)
 {
     LOCK(::cs_main);
-    if (!chainman.IsSnapshotActiveAndUnvalidated()) return;
+    if (!chainman.IsSnapshotActive()) return;
     if (height && *height > *CHECK_NONFATAL(chainman.GetSnapshotBaseHeight())) return;
+    throw JSONRPCError(RPC_MISC_ERROR,
+                       strprintf("%s is unavailable until assumeutxo background validation completes and a restart "
+                                 "promotes the snapshot", what));
+}
+
+void EnsureSnapshotValidated(const ChainstateManager& chainman, std::string_view what, int height)
+{
+    LOCK(::cs_main);
+    if (!chainman.IsSnapshotActiveAndUnvalidated()) return;
+    if (height > *CHECK_NONFATAL(chainman.GetSnapshotBaseHeight())) return;
     throw JSONRPCError(RPC_MISC_ERROR,
                        strprintf("%s is unavailable until assumeutxo background validation completes", what));
 }
