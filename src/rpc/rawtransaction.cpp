@@ -863,6 +863,10 @@ static RPCHelpMan getassetunlockstatuses()
             // no CL info, no CbTx CL
             return nullptr;
         }();
+        if (pBlockIndexBestCL) {
+            EnsureEvoHistoryAvailable(chainman, "Asset unlock statuses at a ChainLock at or below the snapshot base",
+                                      pBlockIndexBestCL->nHeight);
+        }
 
         // We need in 2 credit pools: at tip of chain and on best CL to know if tx is mined or chainlocked
         // Sometimes that's two different blocks, sometimes not and we need to initialize 2nd creditPoolManager
