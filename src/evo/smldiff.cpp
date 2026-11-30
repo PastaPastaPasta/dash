@@ -5,6 +5,7 @@
 #include <evo/smldiff.h>
 
 #include <evo/deterministicmns.h>
+#include <evo/snapshot_types.h>
 #include <evo/specialtx.h>
 #include <llmq/blockprocessor.h>
 #include <llmq/commitment.h>
@@ -94,6 +95,13 @@ bool CSimplifiedMNListDiff::BuildQuorumChainlockInfo(const llmq::CQuorumManager&
     for (auto it = workBaseBlockIndexMap.begin(); it != workBaseBlockIndexMap.end();) {
         // Process each key (CBlockIndex containing the expected CL signature in CbTx) of the std::multimap once
         const CBlockIndex* pWorkBaseBlockIndex = it->first;
+        // Without the work block's body a snapshot chainstate cannot tell a
+        // certificate from none: never serve a guessed null signature.
+        if (qman.FromSnapshot() &&
+            WITH_LOCK(::cs_main, return (pWorkBaseBlockIndex->nStatus & BLOCK_HAVE_DATA) == 0)) {
+            throw BlockDataUnavailableError(strprintf("coinbase ChainLock of block %s",
+                                                      pWorkBaseBlockIndex->GetBlockHash().ToString()));
+        }
         const auto cbcl = GetNonNullCoinbaseChainlock(blockman, pWorkBaseBlockIndex);
         CBLSSignature sig;
         if (cbcl.has_value()) {
@@ -218,8 +226,14 @@ bool BuildSimplifiedMNListDiff(CDeterministicMNManager& dmnman, const Chainstate
     }
 
     if (DeploymentActiveAfter(blockIndex, chainman.GetConsensus(), Consensus::DEPLOYMENT_V20)) {
-        if (!mnListDiffRet.BuildQuorumChainlockInfo(qman, chainman.m_blockman, blockIndex)) {
-            errorRet = strprintf("failed to build quorum chainlock info");
+        try {
+            if (!mnListDiffRet.BuildQuorumChainlockInfo(qman, chainman.m_blockman, blockIndex)) {
+                errorRet = strprintf("failed to build quorum chainlock info");
+                return false;
+            }
+        } catch (const BlockDataUnavailableError& e) {
+            // The sentinel keeps the requesting peer from being penalized.
+            errorRet = strprintf("%s %s", e.what(), BLOCK_DATA_UNAVAILABLE_SUFFIX);
             return false;
         }
     }

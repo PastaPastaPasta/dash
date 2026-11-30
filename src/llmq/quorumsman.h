@@ -114,6 +114,9 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     ~CQuorumManager();
 
+    //! Whether this chainstate's Evo state starts at a snapshot base.
+    bool FromSnapshot() const;
+
     void ConnectManagers(gsl::not_null<llmq::QuorumRole*> handler, gsl::not_null<llmq::CDKGSessionManager*> qdkgsman)
     {
         // Prohibit double initialization

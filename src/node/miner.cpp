@@ -34,6 +34,7 @@
 #include <evo/deterministicmns.h>
 #include <evo/evochainstate.h>
 #include <evo/simplifiedmns.h>
+#include <evo/snapshot_types.h>
 #include <evo/specialtxman.h>
 #include <instantsend/instantsend.h>
 #include <llmq/blockprocessor.h>
@@ -106,7 +107,7 @@ void BlockAssembler::resetBlock()
 }
 
 // Helper to calculate best chainlock
-static bool CalcCbTxBestChainlock(const chainlock::Chainlocks& chainlocks, const node::BlockManager& blockman, const CBlockIndex* pindexPrev,
+static bool CalcCbTxBestChainlock(const chainlock::Chainlocks& chainlocks, const CSpecialTxProcessor& special_tx, const CBlockIndex* pindexPrev,
                                   uint32_t& bestCLHeightDiff, CBLSSignature& bestCLSignature)
 {
     auto [best_clsig, pindexCL] = chainlocks.GetBestChainlockWithPindex();
@@ -121,7 +122,17 @@ static bool CalcCbTxBestChainlock(const chainlock::Chainlocks& chainlocks, const
         return true;
     }
 
-    auto prevBlockCoinbaseChainlock = GetNonNullCoinbaseChainlock(blockman, pindexPrev);
+    // The same reader block validation uses, so a snapshot chainstate mining on
+    // its base sees the carried ChainLock rather than "none".
+    const CoinbaseChainlock previous{special_tx.GetCoinbaseChainlock(pindexPrev)};
+    if (previous.status == CoinbaseChainlock::Status::UNAVAILABLE) {
+        throw BlockDataUnavailableError(
+            strprintf("coinbase ChainLock of block %s is not available", pindexPrev->GetBlockHash().ToString()));
+    }
+    std::optional<std::pair<CBLSSignature, uint32_t>> prevBlockCoinbaseChainlock;
+    if (previous.status == CoinbaseChainlock::Status::CERTIFIED) {
+        prevBlockCoinbaseChainlock = std::make_pair(previous.signature, previous.height_diff);
+    }
     if (prevBlockCoinbaseChainlock.has_value()) {
         // Previous block Coinbase contains a non-null CL: We must insert the same sig or a better (newest) one
         if (best_clsig.IsNull()) {
@@ -352,7 +363,7 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
             }
             if (fV20Active_context) {
                 CBLSSignature best_cl_sig;
-                const bool has_best_cl{CalcCbTxBestChainlock(m_chainlocks, m_chainstate.m_blockman, pindexPrev, cbTx.bestCLHeightDiff, best_cl_sig)};
+                const bool has_best_cl{CalcCbTxBestChainlock(m_chainlocks, m_chainstate.m_special_tx, pindexPrev, cbTx.bestCLHeightDiff, best_cl_sig)};
                 cbTx.bestCLSignature.Set(best_cl_sig);
                 if (has_best_cl) {
                     LogPrintf("CreateNewBlock() h[%d] CbTx bestCLHeightDiff[%d] CLSig[%s]\n", nHeight, cbTx.bestCLHeightDiff, cbTx.bestCLSignature.ToString());

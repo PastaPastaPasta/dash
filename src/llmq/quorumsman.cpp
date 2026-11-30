@@ -50,6 +50,8 @@ CQuorumManager::CQuorumManager(CBLSWorker& _blsWorker, CDeterministicMNManager& 
     m_cache_thread = std::thread(&util::TraceThread, "q-cache", [this] { CacheWarmingThreadMain(); });
 }
 
+bool CQuorumManager::FromSnapshot() const { return m_qsnapman.FromSnapshot(); }
+
 CQuorumManager::~CQuorumManager()
 {
     if (m_cache_thread.joinable()) {
