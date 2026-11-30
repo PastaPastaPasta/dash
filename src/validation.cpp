@@ -77,7 +77,6 @@
 #include <instantsend/instantsend.h>
 #include <instantsend/lock.h>
 #include <key_io.h>
-#include <llmq/quorumsman.h>
 #include <masternode/payments.h>
 #include <masternode/sync.h>
 #include <stats/client.h>
@@ -1947,7 +1946,7 @@ Chainstate::Chainstate(CTxMemPool* mempool,
       m_chainlocks{chainlocks},
       m_isman{isman}
 {
-    m_evo->qman->SetChain(&m_chain);
+    m_evo->SetChain(m_chain);
     if (m_mempool) m_mempool->SetDeterministicMNManager(m_evo->dmnman.get());
 }
 
