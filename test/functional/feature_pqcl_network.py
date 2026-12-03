@@ -284,6 +284,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(node0.pqcl("status")["pending"], 1)
 
         self.log.info("A peer keeps two certificates waiting for blocks that may not exist, and not for long")
+
         def offer_waiting(cert):
             peer.send_message(msg_inv([CInv(MSG_PQCL_CERT, cert.inv_id())]))
             peer.wait_until(lambda: cert.inv_id() in peer.requested)
