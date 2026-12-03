@@ -9,12 +9,22 @@ P-384 operator keys, P-384 quorums form next to the BLS ones, and what they
 produce verifies with the independent Python implementation of the scheme.
 """
 
+import copy
 import struct
 from io import BytesIO
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.blocktools import TIME_GENESIS_BLOCK
-from test_framework.messages import CBlock, CMnEhf, CTransaction, hash256, ser_compact_size, ser_string, ser_uint256
+from test_framework.messages import (
+    CBlock,
+    CFinalCommitmentPayload,
+    CMnEhf,
+    CTransaction,
+    hash256,
+    ser_compact_size,
+    ser_string,
+    ser_uint256,
+)
 from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, softfork_active
 from test_framework import p384, tvrf
@@ -83,6 +93,7 @@ class LLMQP384Test(DashTestFramework):
         self.test_shadow_chainlocks(quorum_hash)
         self.test_coinbase_rules()
         self.test_exclusive_chainlocks(quorum_hash)
+        self.test_no_bls_commitment_in_the_exclusive_stage()
         self.test_exclusive_ehf(quorum_hash)
         self.test_last_bls_chainlock_after_restart()
 
@@ -460,6 +471,49 @@ class LLMQP384Test(DashTestFramework):
             return True
         except JSONRPCException:
             return False
+
+    def test_no_bls_commitment_in_the_exclusive_stage(self):
+        node = self.nodes[0]
+        miner = self.mninfo[0].get_node(self)
+        self.log.info("A block of the exclusive stage with a commitment of a BLS quorum type is invalid")
+        # Whoever can forge BLS signatures could have a commitment mined that calls honest masternodes
+        # invalid members. Not even the null commitment of a retired type is allowed.
+        height = node.getblockcount() + 1
+        self.isolate_node(0)
+        self.bump_mocktime(1)
+        tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
+        block = CBlock()
+        block.deserialize(BytesIO(bytes.fromhex(miner.getblock(tip, 0))))
+        # the miner's block has commitments of P-384 types at most (the quorum type follows two versions and the height)
+        assert all(tx.vExtraPayload[8] >= LLMQ_P384_CHAINLOCKS for tx in block.vtx if tx.nType == 6)
+
+        qc = CFinalCommitmentPayload()
+        qc.nVersion = 1
+        qc.nHeight = height
+        qc.commitment.nVersion = 3
+        qc.commitment.llmqType = 100  # llmq_test
+        qc.commitment.quorumHash = int(node.getblockhash(height - 1 - (height - 1) % 24), 16)
+        qc.commitment.signers = [False] * self.llmq_size
+        qc.commitment.validMembers = [False] * self.llmq_size
+        tx = CTransaction()
+        tx.nVersion = 3
+        tx.nType = 6
+        tx.vExtraPayload = qc.serialize()
+        tx.rehash()
+        with_commitment = copy.deepcopy(block)
+        with_commitment.vtx.append(tx)
+        with_commitment.hashMerkleRoot = with_commitment.calc_merkle_root()
+        with_commitment.solve()
+        assert_equal(node.submitblock(with_commitment.serialize().hex()), "bad-qc-retired")
+        assert_equal(node.getblockcount(), height - 1)
+        assert_equal(node.submitblock(block.serialize().hex()), None)
+        assert_equal(node.getbestblockhash(), tip)
+
+        self.reconnect_isolated_node(0, 1)
+        for i in range(2, self.num_nodes):
+            self.connect_nodes(i, 0)
+        self.sync_blocks()
+        self.wait_for_p384_chainlock(tip, deciding='p384tvrf')
 
     def test_exclusive_ehf(self, quorum_hash):
         node = self.nodes[0]

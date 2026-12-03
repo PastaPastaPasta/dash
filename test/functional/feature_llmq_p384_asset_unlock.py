@@ -14,7 +14,17 @@ import struct
 from decimal import Decimal
 
 from test_framework.asset_locks import AssetLocksMixin, tiny_amount
-from test_framework.messages import COIN, CTransaction, CTxOut, hash256, ser_compact_size, ser_uint256
+from test_framework.messages import (
+    COIN,
+    CTransaction,
+    CTxOut,
+    hash256,
+    msg_platformban,
+    ser_compact_size,
+    ser_string,
+    ser_uint256,
+)
+from test_framework.p2p import P2PInterface
 from test_framework.script_util import key_to_p2pk_script
 from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -176,15 +186,39 @@ class LLMQP384AssetUnlockTest(AssetLocksMixin, DashTestFramework):
         bls_v3, _ = self.create_unlock_v3(306, pubkey, SCHEME_BLS, LLMQ_TEST_PLATFORM)
         assert self.accept(bls_v2)['allowed'] and self.accept(bls_v3)['allowed']
         assert 'llmq_test_platform' in node.quorum('list')
+        # ... and two Platform bans, of two evonodes: one is delivered now, one after the switch
+        bans = [self.sign_platform_ban(mn) for mn in self.mninfo[:2]]
+        peer = node.add_p2p_connection(P2PInterface())
+        with node.assert_debug_log([f"PLATFORMBAN -- hash: {bans[0][1]} forward message to other nodes"]):
+            peer.send_and_ping(bans[0][0])
         self.generate(node, 1)
         self.assert_rejected(bls_v2, 'bad-assetunlock-bls-exclusive')
         self.assert_rejected(bls_v3, 'bad-assetunlock-bls-exclusive')
+        self.log.info("A Platform ban, signed by a BLS quorum, is refused in the exclusive stage")
+        with node.assert_debug_log([f"PLATFORMBAN -- hash: {bans[1][1]} protx_hash: {self.mninfo[1].proTxHash} refused: BLS quorums are retired"],
+                                   unexpected_msgs=[f"PLATFORMBAN -- hash: {bans[1][1]} forward message to other nodes"]):
+            peer.send_and_ping(bans[1][0])
         quorum_types = node.quorum('list')
         assert 'llmq_test_platform' not in quorum_types and 'llmq_test' not in quorum_types
         assert 'llmq_p384_platform' in quorum_types
         tx, txid = self.create_unlock_v3(306, pubkey, SCHEME_P384, LLMQ_P384_PLATFORM)
         assert_equal(self.mine_unlock(tx, txid)['scheme'], SCHEME_P384)
         self.sync_all()
+
+
+    def sign_platform_ban(self, mn):
+        """A Platform ban of `mn` at the current height, signed by the BLS Platform quorum, and its hash."""
+        node = self.nodes[0]
+        msg = msg_platformban()
+        msg.protx_hash = int(mn.proTxHash, 16)
+        msg.requested_height = node.getblockcount()
+        request_id = hash256(ser_string(b"PlatformPoSeBan") + ser_uint256(msg.protx_hash) +
+                             msg.requested_height.to_bytes(4, "little"))[::-1].hex()
+        msg.quorum_hash = int(self.mninfo[0].get_node(self).quorum("selectquorum", LLMQ_TEST_PLATFORM, request_id)["quorumHash"], 16)
+        recsig = self.get_recovered_sig(request_id, format(msg.calc_sha256(), '064x'), llmq_type=LLMQ_TEST_PLATFORM,
+                                        use_platformsign=True)
+        msg.sig = bytes.fromhex(recsig["sig"])
+        return msg, hash256(msg.serialize()[:-96])[::-1].hex()
 
 
 if __name__ == '__main__':
