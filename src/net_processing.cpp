@@ -1643,6 +1643,7 @@ std::chrono::microseconds GetObjectInterval(int invType)
         case MSG_QUORUM_RECOVERED_SIG:
             return 15s;
         case MSG_CLSIG:
+        case MSG_P384_CLSIG:
             return 5s;
         case MSG_ISDLOCK:
             return 10s;
@@ -1664,6 +1665,7 @@ bool IsGetDataOnlyObject(int invType)
     // all have a legitimate unsolicited-push path.
     switch (invType) {
         case MSG_CLSIG:
+        case MSG_P384_CLSIG:
         case MSG_QUORUM_FINAL_COMMITMENT:
         case MSG_QUORUM_CONTRIB:
         case MSG_QUORUM_COMPLAINT:
@@ -2233,6 +2235,7 @@ void PeerManagerImpl::BlockConnected(const std::shared_ptr<const CBlock>& pblock
 {
     try {
         PostProcessMessage(m_clhandler.ProcessCoinbaseChainLock(*pblock, pindex, *m_chainman.ActiveEvo().qman), /*node=*/-1);
+        PostProcessMessage(m_clhandler.ProcessCoinbaseP384ChainLock(*pblock, pindex, *m_chainman.ActiveEvo().qman), /*node=*/-1);
     } catch (const evo::LocalStateError& e) {
         // A block connected before a snapshot was loaded is notified after it,
         // and the snapshot chainstate cannot scan for the quorum of its ChainLock.
@@ -2522,6 +2525,7 @@ bool PeerManagerImpl::AlreadyHave(const CInv& inv)
     // TODO: move it to NetSigning
         return m_llmq_ctx.sigman->AlreadyHave(inv);
     case MSG_CLSIG:
+    case MSG_P384_CLSIG:
         return m_clhandler.AlreadyHave(inv);
     // TODO: move it to NetInstantSend
     case MSG_ISDLOCK:
@@ -3088,10 +3092,11 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
             }
         }
 
-        if (!push && (inv.type == MSG_CLSIG)) {
+        if (!push && (inv.type == MSG_CLSIG || inv.type == MSG_P384_CLSIG)) {
             chainlock::ChainLockSig o;
-            if (m_chainlocks.GetChainLockByHash(inv.hash, o)) {
-                MakeAndPushMessage(pfrom, NetMsgType::CLSIG, o);
+            // Each type is answered only with its own kind of ChainLock
+            if (m_chainlocks.GetChainLockByHash(inv.hash, o) && o.IsP384() == (inv.type == MSG_P384_CLSIG)) {
+                MakeAndPushMessage(pfrom, o.IsP384() ? NetMsgType::P384CLSIG : NetMsgType::CLSIG, o);
                 push = true;
             }
         }
@@ -5878,11 +5883,15 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                            pfrom.GetId());
         PostProcessMessage(ProcessPlatformBanMessage(pfrom.GetId(), msg_type, vRecv), pfrom.GetId());
 
-        if (msg_type == NetMsgType::CLSIG) {
+        if (msg_type == NetMsgType::CLSIG || msg_type == NetMsgType::P384CLSIG) {
             if (m_chainlocks.IsEnabled()) {
                 chainlock::ChainLockSig clsig;
-                vRecv >> clsig;
-                const CInv clsig_inv{MSG_CLSIG, ::SerializeHash(clsig)};
+                if (msg_type == NetMsgType::P384CLSIG) {
+                    vRecv >> Using<chainlock::P384ChainLockFormatter>(clsig);
+                } else {
+                    vRecv >> clsig;
+                }
+                const CInv clsig_inv{clsig.IsP384() ? MSG_P384_CLSIG : MSG_CLSIG, clsig.GetHash()};
                 // A CLSIG is only ever sent in reply to a GETDATA (see ProcessGetData), so one we
                 // never asked this peer for was pushed at us. Drop it before ProcessNewChainLock,
                 // which exits without any penalty for a CLSIG at or below our best ChainLock -- and
@@ -6741,9 +6750,16 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 // Send an inv for the best ChainLock we have
                 const auto& clsig = m_chainlocks.GetBestChainLock();
                 if (!clsig.IsNull()) {
-                    uint256 chainlockHash{::SerializeHash(clsig)};
+                    uint256 chainlockHash{clsig.GetHash()};
                     tx_relay->m_tx_inventory_known_filter.insert(chainlockHash);
-                    queueAndMaybePushInv(CInv(MSG_CLSIG, chainlockHash));
+                    queueAndMaybePushInv(CInv(clsig.IsP384() ? MSG_P384_CLSIG : MSG_CLSIG, chainlockHash));
+                }
+                // ... and for the best P-384 ChainLock while it does not decide yet
+                if (const auto p384_clsig{m_chainlocks.GetBestP384Chainlock().first};
+                    !p384_clsig.IsNull() && p384_clsig.GetHash() != clsig.GetHash()) {
+                    const uint256 p384_hash{p384_clsig.GetHash()};
+                    tx_relay->m_tx_inventory_known_filter.insert(p384_hash);
+                    queueAndMaybePushInv(CInv(MSG_P384_CLSIG, p384_hash));
                 }
             }
 

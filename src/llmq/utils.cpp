@@ -30,6 +30,7 @@
  * Forward declarations
  */
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, int32_t height);
+std::optional<std::array<uint8_t, p384::POINT_SIZE>> GetCoinbaseP384Output(const CBlock& block, int32_t height);
 
 namespace {
 using QuorumMembers = std::vector<CDeterministicMNCPtr>;
@@ -89,8 +90,19 @@ arith_uint256 calculateQuorumScore(const CDeterministicMNCPtr& dmn, const uint25
 //! The ChainLock-derived modifier of a v20 work block from its own data.
 uint256 ModifierFromBlock(const Consensus::LLMQParams& llmq_params, const CBlock& block, const CBlockIndex& work_index)
 {
+    // From the shadow stage of the P-384 deployment the coinbase also carries the VRF output of a
+    // P-384 ChainLock. It joins the BLS signature in the modifier: both are fixed by the block
+    // they sign, so the modifier stays unpredictable while either scheme holds, and it keeps
+    // changing when BLS ChainLocks stop and the coinbase repeats the last one.
+    const auto p384_output{GetCoinbaseP384Output(block, work_index.nHeight)};
     if (const auto chainlock{GetNonNullCoinbaseChainlock(block, work_index.nHeight)}) {
+        if (p384_output) {
+            return ::SerializeHash(std::make_tuple(llmq_params.type, work_index.nHeight, chainlock->first, Span{*p384_output}));
+        }
         return ::SerializeHash(std::make_tuple(llmq_params.type, work_index.nHeight, chainlock->first));
+    }
+    if (p384_output) {
+        return ::SerializeHash(std::make_tuple(std::string{"p384"}, llmq_params.type, work_index.nHeight, Span{*p384_output}));
     }
     return ::SerializeHash(std::make_pair(llmq_params.type, work_index.GetBlockHash()));
 }

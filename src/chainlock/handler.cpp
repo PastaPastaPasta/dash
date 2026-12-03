@@ -13,6 +13,7 @@
 #include <evo/cbtx.h>
 #include <evo/specialtx.h>
 #include <instantsend/instantsend.h>
+#include <llmq/p384_stage.h>
 #include <llmq/quorumsman.h>
 #include <masternode/sync.h>
 #include <msg_result.h>
@@ -133,7 +134,31 @@ MessageProcessingResult ChainlockHandler::ProcessCoinbaseChainLock(const CBlock&
         return {};
     }
     const ChainLockSig clsig{height, ancestor->GetBlockHash(), cbtx->bestCLSignature.Get()};
-    return ProcessNewChainLock(/*from=*/-1, clsig, qman, ::SerializeHash(clsig));
+    return ProcessNewChainLock(/*from=*/-1, clsig, qman, clsig.GetHash());
+}
+
+MessageProcessingResult ChainlockHandler::ProcessCoinbaseP384ChainLock(const CBlock& block, const CBlockIndex* pindex,
+                                                                       const llmq::CQuorumManager& qman)
+{
+    if (!m_mn_sync.IsBlockchainSynced() || !m_chainlocks.IsEnabled() || pindex == nullptr || block.vtx.empty()) {
+        return {};
+    }
+    // Only the block that first carries a P-384 ChainLock has its certificate
+    const auto cbtx = GetTxPayload<CCbTx>(*block.vtx.front(), /*assert_type=*/false);
+    if (!cbtx || cbtx->nVersion < CCbTx::Version::P384_CHAINLOCK || cbtx->p384BestCLCert.IsNull() ||
+        pindex->nHeight <= 0 || cbtx->p384BestCLHeightDiff >= static_cast<uint32_t>(pindex->nHeight)) {
+        return {};
+    }
+    const int32_t height = pindex->nHeight - static_cast<int32_t>(cbtx->p384BestCLHeightDiff) - 1;
+    if (height <= m_chainlocks.GetBestP384Chainlock().first.getHeight()) {
+        return {};
+    }
+    const auto* ancestor = pindex->GetAncestor(height);
+    if (ancestor == nullptr) {
+        return {};
+    }
+    const ChainLockSig clsig{height, ancestor->GetBlockHash(), cbtx->p384BestCLCert};
+    return ProcessNewChainLock(/*from=*/-1, clsig, qman, clsig.GetHash());
 }
 
 MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from, const chainlock::ChainLockSig& clsig,
@@ -141,16 +166,32 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
 {
     CheckActiveState();
 
+    // Which scheme decides at the height this ChainLock signs. BLS decides until the P-384
+    // deployment reaches its exclusive stage; from its shadow stage on, P-384 ChainLocks exist
+    // next to the BLS ones without deciding anything.
+    const llmq::P384Stage stage{WITH_LOCK(::cs_main, return llmq::GetP384StageAtHeight(clsig.getHeight(), m_chainman.ActiveTip(), m_chainman))};
+    const bool decides{clsig.IsP384() == (stage >= llmq::P384Stage::EXCLUSIVE)};
+    if (clsig.IsP384() ? stage < llmq::P384Stage::SHADOW : !decides) {
+        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- CLSIG (%s) of a scheme that does not sign at its height, stage=%s peer=%d\n",
+                 __func__, clsig.ToString(), std::string{llmq::ToString(stage)}, from);
+        return {};
+    }
+    const int32_t best_height{decides ? m_chainlocks.GetBestChainLockHeight() : m_chainlocks.GetBestP384Chainlock().first.getHeight()};
+
     {
         LOCK(cs);
         if (seenChainLocks.count(hash) != 0) {
             return {};
         }
-        seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
+        // The hash of a P-384 ChainLock does not cover its certificate, so it is remembered only
+        // once the certificate has verified: a bad one must not hide the good one.
+        if (!clsig.IsP384()) {
+            seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
+        }
 
         // Height is checked twice: preliminary (for optimization) and inside
         // UpdateBestChainlock, as this mutex is not kept during validation.
-        if (clsig.getHeight() <= m_chainlocks.GetBestChainLockHeight()) {
+        if (clsig.getHeight() <= best_height) {
             // Remember the hash so AlreadyHave() suppresses repeated requests
             // for stale CLSIG announcements.
             return {};
@@ -168,8 +209,19 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
         }
         return {};
     }
+    if (clsig.IsP384()) {
+        LOCK(cs);
+        seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
+    }
 
     const CBlockIndex* pindex = WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash()));
+
+    if (!decides) {
+        if (!m_chainlocks.UpdateShadowP384Chainlock(clsig, pindex)) return {};
+        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- processed new shadow CLSIG (%s), peer=%d\n", __func__,
+                 clsig.ToString(), from);
+        return CInv{MSG_P384_CLSIG, hash};
+    }
 
     if (!m_chainlocks.UpdateBestChainlock(hash, clsig, pindex)) return {};
 
@@ -184,7 +236,7 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
         LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- processed new CLSIG (%s), peer=%d\n", __func__,
                  clsig.ToString(), from);
     }
-    const CInv clsig_inv(MSG_CLSIG, hash);
+    const CInv clsig_inv(clsig.IsP384() ? MSG_P384_CLSIG : MSG_CLSIG, hash);
     return clsig_inv;
 }
 

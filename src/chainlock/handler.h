@@ -83,6 +83,11 @@ public:
                                                                    const llmq::CQuorumManager& qman)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
+    //! The same for the P-384 ChainLock a version 5 coinbase carries
+    [[nodiscard]] MessageProcessingResult ProcessCoinbaseP384ChainLock(const CBlock& block, const CBlockIndex* pindex,
+                                                                       const llmq::CQuorumManager& qman)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs);
+
     [[nodiscard]] MessageProcessingResult ProcessNewChainLock(NodeId from, const chainlock::ChainLockSig& clsig,
                                                               const llmq::CQuorumManager& qman,
 

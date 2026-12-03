@@ -151,6 +151,13 @@ UniValue CCbTx::ToJson() const
             if (nVersion >= CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS) {
                 ret.pushKV("merkleRootAssetUnlocks", merkleRootAssetUnlocks.ToString());
             }
+            if (nVersion >= CCbTx::Version::P384_CHAINLOCK) {
+                DataStream cert_bytes{};
+                if (!p384BestCLCert.IsNull()) cert_bytes << p384BestCLCert;
+                ret.pushKV("p384BestCLHeightDiff", p384BestCLHeightDiff);
+                ret.pushKV("p384BestCLOutput", HexStr(p384BestCLOutput));
+                ret.pushKV("p384BestCLCertificate", HexStr(cert_bytes));
+            }
         }
     }
     return ret;

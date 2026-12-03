@@ -292,6 +292,8 @@ inline constexpr const char* QSIGSHARE{"qsigshare"};
 inline constexpr const char* QGETDATA{"qgetdata"};
 inline constexpr const char* QDATA{"qdata"};
 inline constexpr const char* CLSIG{"clsig"};
+/** A ChainLock of the P-384 quorum type: the P-384 form of CLSIG. */
+inline constexpr const char* P384CLSIG{"p384clsig"};
 inline constexpr const char* ISDLOCK{"isdlock"};
 inline constexpr const char* MNAUTH{"mnauth"};
 inline constexpr const char* GETHEADERS2{"getheaders2"};
@@ -373,6 +375,7 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::QGETDATA,
     NetMsgType::QDATA,
     NetMsgType::CLSIG,
+    NetMsgType::P384CLSIG,
     NetMsgType::ISDLOCK,
     NetMsgType::MNAUTH,
     NetMsgType::GETHEADERS2,
@@ -583,6 +586,7 @@ enum GetDataMsg : uint32_t {
     MSG_DSQ = 32,
     MSG_PLATFORM_BAN = 33,                            // Platform service ban (DIP-0031)
     MSG_ASSET_UNLOCK = 34,                            //!< Version 2 asset unlock announced by instance hash; getdata is answered with a `tx` message
+    MSG_P384_CLSIG = 120,                             //!< ChainLock of the P-384 quorum type, announced by the hash of its height and block
 };
 
 /** inv message data */

@@ -157,6 +157,9 @@ RPCResult CCbTx::GetJsonHelp(const std::string& key, bool optional)
         {RPCResult::Type::STR_HEX, "bestCLSignature", /*optional=*/true, "Best ChainLock signature known by the miner"},
         {RPCResult::Type::NUM, "creditPoolBalance", /*optional=*/true, "Balance in the Platform credit pool"},
         {RPCResult::Type::STR_HEX, "merkleRootAssetUnlocks", /*optional=*/true, "Merkle root of the instance hashes of the block's version 2 asset unlock transactions"},
+        {RPCResult::Type::NUM, "p384BestCLHeightDiff", /*optional=*/true, "Blocks between the current block and the last block with a P-384 ChainLock known by the miner"},
+        {RPCResult::Type::STR_HEX, "p384BestCLOutput", /*optional=*/true, "VRF output of that P-384 ChainLock, all zero if there is none"},
+        {RPCResult::Type::STR_HEX, "p384BestCLCertificate", /*optional=*/true, "Its certificate, in the first block that carries this ChainLock; empty otherwise"},
     }};
 }
 

@@ -249,8 +249,13 @@ uint256 GenSigRequestId(const int32_t nHeight)
 llmq::VerifyRecSigStatus VerifyChainLock(const Consensus::Params& params, const CChain& chain,
                                          const llmq::CQuorumManager& qman, const chainlock::ChainLockSig& clsig)
 {
-    const auto llmqType = params.llmqTypeChainLocks;
     const uint256 request_id = GenSigRequestId(clsig.getHeight());
+    if (clsig.IsP384()) {
+        if (params.llmqTypeChainLocksP384 == Consensus::LLMQType::LLMQ_NONE) return llmq::VerifyRecSigStatus::NoQuorum;
+        return llmq::VerifyRecoveredSig(params.llmqTypeChainLocksP384, chain, qman, clsig.getHeight(), request_id,
+                                        clsig.getBlockHash(), clsig.getP384Cert());
+    }
+    const auto llmqType = params.llmqTypeChainLocks;
 
     return llmq::VerifyRecoveredSig(llmqType, chain, qman, clsig.getHeight(), request_id, clsig.getBlockHash(),
                                     clsig.getSig());
@@ -259,8 +264,13 @@ llmq::VerifyRecSigStatus VerifyChainLock(const Consensus::Params& params, const 
 llmq::VerifyRecSigStatus VerifyChainLock(const Consensus::Params& params, const llmq::CQuorumManager& qman,
                                          const chainlock::ChainLockSig& clsig, const CBlockIndex* pindexStart)
 {
-    const auto llmqType = params.llmqTypeChainLocks;
     const uint256 request_id = GenSigRequestId(clsig.getHeight());
+    if (clsig.IsP384()) {
+        if (params.llmqTypeChainLocksP384 == Consensus::LLMQType::LLMQ_NONE) return llmq::VerifyRecSigStatus::NoQuorum;
+        return llmq::VerifyRecoveredSig(params.llmqTypeChainLocksP384, qman, pindexStart, request_id,
+                                        clsig.getBlockHash(), clsig.getP384Cert());
+    }
+    const auto llmqType = params.llmqTypeChainLocks;
 
     return llmq::VerifyRecoveredSig(llmqType, qman, pindexStart, request_id, clsig.getBlockHash(), clsig.getSig());
 }

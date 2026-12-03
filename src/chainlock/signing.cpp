@@ -8,6 +8,7 @@
 #include <chainlock/handler.h>
 #include <chainparams.h>
 #include <instantsend/instantsend.h>
+#include <llmq/p384_stage.h>
 #include <llmq/signing_shares.h>
 #include <masternode/sync.h>
 #include <msg_result.h>
@@ -108,7 +109,18 @@ void ChainLockSigner::TrySignChainTip()
         }
     }
 
-    if (m_chainlocks.GetBestChainLockHeight() >= pindex->nHeight) {
+    // BLS quorums sign until the P-384 deployment's exclusive stage; P-384 quorums sign from its
+    // shadow stage, so in between both sign the same block
+    const llmq::P384Stage stage{llmq::GetP384Stage(pindex->pprev, m_chainman)};
+    const bool sign_bls{stage < llmq::P384Stage::EXCLUSIVE};
+    const bool sign_p384{stage >= llmq::P384Stage::SHADOW};
+    const auto need_signing = [&] {
+        const int best_bls{sign_bls ? m_chainlocks.GetBestChainLockHeight() : pindex->nHeight};
+        const int best_p384{sign_p384 ? m_chainlocks.GetBestP384Chainlock().first.getHeight() : pindex->nHeight};
+        return std::min(best_bls, best_p384) < pindex->nHeight;
+    };
+
+    if (!need_signing()) {
         // already got the same CLSIG or a better one
         return;
     }
@@ -163,7 +175,7 @@ void ChainLockSigner::TrySignChainTip()
     uint256 requestId = GenSigRequestId(pindex->nHeight);
     uint256 msgHash = pindex->GetBlockHash();
 
-    if (m_chainlocks.GetBestChainLockHeight() >= pindex->nHeight) {
+    if (!need_signing()) {
         // might have happened while we didn't hold cs
         return;
     }
@@ -174,7 +186,12 @@ void ChainLockSigner::TrySignChainTip()
         lastSignedMsgHash = msgHash;
     }
 
-    m_shareman.AsyncSignIfMember(Params().GetConsensus().llmqTypeChainLocks, requestId, msgHash);
+    if (sign_bls && m_chainlocks.GetBestChainLockHeight() < pindex->nHeight) {
+        m_shareman.AsyncSignIfMember(Params().GetConsensus().llmqTypeChainLocks, requestId, msgHash);
+    }
+    if (sign_p384 && m_chainlocks.GetBestP384Chainlock().first.getHeight() < pindex->nHeight) {
+        m_shareman.AsyncSignIfMember(Params().GetConsensus().llmqTypeChainLocksP384, requestId, msgHash);
+    }
 }
 
 void ChainLockSigner::BlockDisconnected(const std::shared_ptr<const CBlock>& block, const CBlockIndex* pindex)
@@ -274,16 +291,24 @@ llmq::RecoveredSigResult ChainLockSigner::HandleNewRecoveredSig(const llmq::CRec
             // this is not what we signed, so lets not create a CLSIG for it
             return std::monostate{};
         }
-        if (m_chainlocks.GetBestChainLockHeight() >= lastSignedHeight) {
-            // already got the same or a better CLSIG through the CLSIG message
-            return std::monostate{};
-        }
+        if (recoveredSig.IsP384()) {
+            if (recoveredSig.getLlmqType() != Params().GetConsensus().llmqTypeChainLocksP384 || recoveredSig.p384Cert == nullptr ||
+                m_chainlocks.GetBestP384Chainlock().first.getHeight() >= lastSignedHeight) {
+                return std::monostate{};
+            }
+            clsig = ChainLockSig(lastSignedHeight, lastSignedMsgHash, *recoveredSig.p384Cert);
+        } else {
+            if (m_chainlocks.GetBestChainLockHeight() >= lastSignedHeight) {
+                // already got the same or a better CLSIG through the CLSIG message
+                return std::monostate{};
+            }
 
-        clsig = ChainLockSig(lastSignedHeight, lastSignedMsgHash, recoveredSig.sig.Get());
+            clsig = ChainLockSig(lastSignedHeight, lastSignedMsgHash, recoveredSig.sig.Get());
+        }
     }
     // TODO: split ProcessNewChainLock into network and non-network variants; when no peer
     // is specified (node == -1), only m_inventory is ever populated
-    auto clresult = m_clhandler.ProcessNewChainLock(-1, clsig, m_qman, ::SerializeHash(clsig));
+    auto clresult = m_clhandler.ProcessNewChainLock(-1, clsig, m_qman, clsig.GetHash());
     if (!clresult.m_inventory.empty()) {
         return clresult.m_inventory.front();
     }

@@ -9,7 +9,9 @@ P-384 operator keys, P-384 quorums form next to the BLS ones, and what they
 produce verifies with the independent Python implementation of the scheme.
 """
 
-from test_framework.messages import hash256, ser_compact_size, ser_uint256
+import struct
+
+from test_framework.messages import hash256, ser_compact_size, ser_string, ser_uint256
 from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, softfork_active
 from test_framework import p384, tvrf
@@ -17,6 +19,9 @@ from test_framework import p384, tvrf
 ACTIVATION_HEIGHT = 300
 DKG_DELAY = 20
 SIGNING_DELAY = 68
+EXCLUSIVE_DELAY = 92
+SHADOW_HEIGHT = ACTIVATION_HEIGHT + SIGNING_DELAY
+EXCLUSIVE_HEIGHT = ACTIVATION_HEIGHT + EXCLUSIVE_DELAY
 LLMQ_P384_CHAINLOCKS = 120
 
 
@@ -48,7 +53,9 @@ class LLMQP384Test(DashTestFramework):
         self.p384_keys = True
         for args in self.extra_args:
             args.append(f"-vbparams=p384tvrf:0:999999999999:{ACTIVATION_HEIGHT}:10:8:6:5:0")
-            args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:-1")
+            args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}")
+            # a new ChainLock in the coinbase every second block, so that both a new and a repeated one are seen
+            args.append("-p384clcoinbaseinterval=2")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -66,6 +73,8 @@ class LLMQP384Test(DashTestFramework):
         self.test_key_registration()
         quorum_hash = self.test_quorum_formation()
         self.test_signing(quorum_hash)
+        self.test_shadow_chainlocks(quorum_hash)
+        self.test_exclusive_chainlocks(quorum_hash)
 
     def test_before_activation(self):
         node = self.nodes[0]
@@ -210,6 +219,122 @@ class LLMQP384Test(DashTestFramework):
         [commitment] = [tx['qcTx']['commitment'] for tx in node.getblock(info['minedBlock'], 2)['tx']
                         if tx['type'] == 6 and tx['qcTx']['commitment']['llmqType'] == LLMQ_P384_CHAINLOCKS]
         return [p384.point_from_bytes(bytes.fromhex(point)) for point in commitment['verificationVector']]
+
+
+    def mine_without_dkg(self, count):
+        """Mine blocks one by one with DKGs off, so that no session starts and fails for lack of time."""
+        node = self.nodes[0]
+        node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
+        self.wait_for_sporks_same()
+        for _ in range(count):
+            self.bump_mocktime(1)
+            self.generate(node, 1)
+
+    def chainlock_sign_hash(self, llmq_type, quorum_hash, height, block_hash):
+        request_id = hash256(ser_string(b"clsig") + struct.pack("<i", height))
+        return hash256(bytes([llmq_type]) + ser_uint256(int(quorum_hash, 16)) + request_id + ser_uint256(int(block_hash, 16)))
+
+    def wait_for_p384_chainlock(self, block_hash, nodes=None, deciding=None):
+        def check():
+            for node in nodes or self.nodes:
+                best = node.getbestchainlock() if node.getblockcount() else {}
+                if best.get('p384', {}).get('blockhash') != block_hash:
+                    return False
+                if deciding is not None and best['deciding'] != deciding:
+                    return False
+            return True
+        self.wait_until(check, timeout=30)
+
+    def test_shadow_chainlocks(self, quorum_hash):
+        node = self.nodes[0]
+        self.log.info("Before the shadow stage no P-384 ChainLock exists and the coinbase has no P-384 fields")
+        self.mine_without_dkg(SHADOW_HEIGHT - 1 - node.getblockcount())
+        tip = node.getbestblockhash()
+        self.wait_for_chainlocked_block_all_nodes(tip)
+        assert 'p384' not in node.getbestchainlock()
+        assert 'p384BestCLOutput' not in node.getblock(tip, 2)['tx'][0]['cbTx']
+
+        self.log.info("In the shadow stage both quorums lock each block, and the BLS ChainLock decides")
+        vvec = self.p384_verification_vector(quorum_hash)
+        seen_new, seen_repeat = False, False
+        previous_cbtx = None
+        for _ in range(6):
+            self.mine_without_dkg(1)
+            tip = node.getbestblockhash()
+            height = node.getblockcount()
+            self.wait_for_chainlocked_block_all_nodes(tip)
+            self.wait_for_p384_chainlock(tip, deciding='bls')
+            best = node.getbestchainlock()
+            assert_equal(best['blockhash'], tip)
+            assert_equal(best['p384']['height'], height)
+            proof = bytes.fromhex(best['p384']['proof'])
+            sign_hash = self.chainlock_sign_hash(LLMQ_P384_CHAINLOCKS, quorum_hash, height, tip)
+            assert tvrf.verify_certificate(vvec, self.llmq_size, sign_hash, proof)
+            assert_equal(tvrf.combine(proof).hex(), best['p384']['vrfoutput'])
+            for other in self.nodes:
+                assert_equal(other.getbestchainlock()['p384']['vrfoutput'], best['p384']['vrfoutput'])
+
+            cbtx = node.getblock(tip, 2)['tx'][0]['cbTx']
+            assert_equal(cbtx['version'], 5)
+            if previous_cbtx is not None and int(previous_cbtx['p384BestCLOutput'], 16) != 0:
+                if cbtx['p384BestCLCertificate']:
+                    seen_new = True
+                    locked_height = height - cbtx['p384BestCLHeightDiff'] - 1
+                    locked_hash = node.getblockhash(locked_height)
+                    cert = bytes.fromhex(cbtx['p384BestCLCertificate'])
+                    assert tvrf.verify_certificate(vvec, self.llmq_size, self.chainlock_sign_hash(
+                        LLMQ_P384_CHAINLOCKS, quorum_hash, locked_height, locked_hash), cert)
+                    assert_equal(tvrf.combine(cert).hex(), cbtx['p384BestCLOutput'])
+                else:
+                    seen_repeat = True
+                    assert_equal(cbtx['p384BestCLHeightDiff'], previous_cbtx['p384BestCLHeightDiff'] + 1)
+                    assert_equal(cbtx['p384BestCLOutput'], previous_cbtx['p384BestCLOutput'])
+            previous_cbtx = cbtx
+        assert seen_new and seen_repeat
+
+        self.log.info("ChainLock RPCs take the P-384 proof")
+        best = node.getbestchainlock()
+        proof = best['p384']['proof']
+        assert node.verifychainlock(best['p384']['blockhash'], proof)
+        assert node.verifychainlock(best['p384']['blockhash'], proof, best['p384']['height'])
+        assert node.verifychainlock(best['blockhash'], best['signature'])
+        assert not node.verifychainlock(node.getblockhash(best['p384']['height'] - 1), proof)
+        bad_proof = proof[:-2] + ('00' if proof[-2:] != '00' else '01')
+        assert not node.verifychainlock(best['p384']['blockhash'], bad_proof)
+        assert_raises_rpc_error(-8, "invalid signature", node.submitchainlock, best['p384']['blockhash'], bad_proof, best['p384']['height'] + 1)
+        assert_equal(node.submitchainlock(best['p384']['blockhash'], proof, best['p384']['height']), best['p384']['height'])
+
+    def test_exclusive_chainlocks(self, quorum_hash):
+        node = self.nodes[0]
+        self.log.info("From the exclusive stage only the P-384 ChainLock is made, and it decides")
+        self.mine_without_dkg(EXCLUSIVE_HEIGHT - 1 - node.getblockcount())
+        self.wait_for_chainlocked_block_all_nodes(node.getbestblockhash())
+        self.wait_until(lambda: node.getbestchainlock()['height'] == EXCLUSIVE_HEIGHT - 1)
+        last_bls = node.getbestchainlock()
+        assert_equal(last_bls['height'], EXCLUSIVE_HEIGHT - 1)
+        assert_equal(last_bls['deciding'], 'bls')
+        for _ in range(4):
+            self.mine_without_dkg(1)
+            tip = node.getbestblockhash()
+            self.wait_for_p384_chainlock(tip, deciding='p384tvrf')
+            self.wait_for_chainlocked_block_all_nodes(tip)
+            best = node.getbestchainlock()
+            # the BLS fields stay at the last BLS ChainLock
+            assert_equal(best['height'], EXCLUSIVE_HEIGHT - 1)
+            assert_equal(best['signature'], last_bls['signature'])
+            cbtx = node.getblock(tip, 2)['tx'][0]['cbTx']
+            assert_equal(cbtx['bestCLSignature'], last_bls['signature'])
+            assert_equal(cbtx['bestCLHeightDiff'], node.getblockcount() - EXCLUSIVE_HEIGHT)
+
+        self.log.info("The P-384 ChainLock is enforced: a node that invalidates the locked block returns to it")
+        locked = node.getbestblockhash()
+        other = self.nodes[1]
+        other.invalidateblock(locked)
+
+        def back_on_locked_block():
+            self.bump_mocktime(5, nodes=[other])
+            return other.getbestblockhash() == locked
+        self.wait_until(back_on_locked_block, timeout=30)
 
 
 if __name__ == '__main__':

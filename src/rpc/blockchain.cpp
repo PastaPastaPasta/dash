@@ -250,16 +250,30 @@ static RPCHelpMan getbestblockhash()
 static RPCHelpMan getbestchainlock()
 {
     return RPCHelpMan{"getbestchainlock",
-        "\nReturns information about the best ChainLock. Throws an error if there is no known ChainLock yet.",
+        "\nReturns information about the best ChainLock. Throws an error if there is no known ChainLock yet.\n"
+        "The top-level fields describe the best BLS ChainLock. Once the p384tvrf deployment has P-384 quorums\n"
+        "signing, \"p384\" describes the best P-384 ChainLock and \"deciding\" says which of the two schemes\n"
+        "the node follows.",
         {},
         RPCResult{
             RPCResult::Type::OBJ, "", "",
             {
-                {RPCResult::Type::STR_HEX, "blockhash", "The block hash hex-encoded"},
-                {RPCResult::Type::NUM, "height", "The block height or index"},
-                {RPCResult::Type::STR_HEX, "signature", "The ChainLock's BLS signature"},
-                {RPCResult::Type::BOOL, "known_block", "True if the block is known by our node"},
-                {RPCResult::Type::STR_HEX, "hex", "The serialized, hex-encoded data for best ChainLock"},
+                {RPCResult::Type::STR_HEX, "blockhash", /*optional=*/true, "The block hash hex-encoded. Absent only if no BLS ChainLock is known."},
+                {RPCResult::Type::NUM, "height", /*optional=*/true, "The block height or index"},
+                {RPCResult::Type::STR_HEX, "signature", /*optional=*/true, "The ChainLock's BLS signature"},
+                {RPCResult::Type::BOOL, "known_block", /*optional=*/true, "True if the block is known by our node"},
+                {RPCResult::Type::STR_HEX, "hex", /*optional=*/true, "The serialized, hex-encoded data for best ChainLock"},
+                {RPCResult::Type::STR, "deciding", /*optional=*/true, "The scheme whose ChainLocks the node enforces: \"bls\" or \"p384tvrf\". Present once a P-384 ChainLock is known."},
+                {RPCResult::Type::OBJ, "p384", /*optional=*/true, "The best ChainLock of the P-384 quorum type",
+                {
+                    {RPCResult::Type::STR_HEX, "blockhash", "The block hash hex-encoded"},
+                    {RPCResult::Type::NUM, "height", "The block height or index"},
+                    {RPCResult::Type::STR, "scheme", "\"p384tvrf\""},
+                    {RPCResult::Type::STR_HEX, "proof", "The certificate: the partial evaluations of a threshold of quorum members"},
+                    {RPCResult::Type::STR_HEX, "proofhash", "Hash of the certificate. Another node may hold a different valid certificate for the same block."},
+                    {RPCResult::Type::STR_HEX, "vrfoutput", "The value every certificate for this block combines to"},
+                    {RPCResult::Type::BOOL, "known_block", "True if the block is known by our node"},
+                }},
             }},
         RPCExamples{
             HelpExampleCli("getbestchainlock", "")
@@ -270,26 +284,43 @@ static RPCHelpMan getbestchainlock()
     const NodeContext& node = EnsureAnyNodeContext(request.context);
 
     CHECK_NONFATAL(node.chainlocks);
-    const chainlock::ChainLockSig clsig = node.chainlocks->GetBestChainLock();
-    if (clsig.IsNull()) {
+    const chainlock::ChainLockSig clsig = node.chainlocks->GetBestBLSChainlock();
+    const chainlock::ChainLockSig p384_clsig = node.chainlocks->GetBestP384Chainlock().first;
+    if (clsig.IsNull() && p384_clsig.IsNull()) {
         throw JSONRPCError(RPC_INTERNAL_ERROR, "Unable to find any ChainLock");
     }
+    const ChainstateManager& chainman = EnsureChainman(node);
+    const auto known_block = [&](const uint256& hash) {
+        return WITH_LOCK(cs_main, return chainman.m_blockman.LookupBlockIndex(hash) != nullptr);
+    };
 
     UniValue result(UniValue::VOBJ);
 
-    result.pushKV("blockhash", clsig.getBlockHash().GetHex());
-    result.pushKV("height", clsig.getHeight());
-    result.pushKV("signature", clsig.getSig().ToString());
+    if (!clsig.IsNull()) {
+        result.pushKV("blockhash", clsig.getBlockHash().GetHex());
+        result.pushKV("height", clsig.getHeight());
+        result.pushKV("signature", clsig.getSig().ToString());
+        result.pushKV("known_block", known_block(clsig.getBlockHash()));
 
-    {
-        const ChainstateManager& chainman = EnsureChainman(node);
-        LOCK(cs_main);
-        result.pushKV("known_block", chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash()) != nullptr);
+        DataStream ssTx{};
+        ssTx << clsig;
+        result.pushKV("hex", HexStr(ssTx));
     }
-
-    DataStream ssTx{};
-    ssTx << clsig;
-    result.pushKV("hex", HexStr(ssTx));
+    if (!p384_clsig.IsNull()) {
+        DataStream cert_bytes{};
+        cert_bytes << p384_clsig.getP384Cert();
+        const auto vrf_output{tvrf::Combine(p384_clsig.getP384Cert())};
+        UniValue p384(UniValue::VOBJ);
+        p384.pushKV("blockhash", p384_clsig.getBlockHash().GetHex());
+        p384.pushKV("height", p384_clsig.getHeight());
+        p384.pushKV("scheme", "p384tvrf");
+        p384.pushKV("proof", HexStr(cert_bytes));
+        p384.pushKV("proofhash", Hash(cert_bytes).ToString());
+        p384.pushKV("vrfoutput", vrf_output ? vrf_output->ToString() : "");
+        p384.pushKV("known_block", known_block(p384_clsig.getBlockHash()));
+        result.pushKV("deciding", node.chainlocks->GetBestChainLock().IsP384() ? "p384tvrf" : "bls");
+        result.pushKV("p384", p384);
+    }
 
     return result;
 },

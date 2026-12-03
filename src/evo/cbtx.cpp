@@ -20,7 +20,7 @@
 #include <util/time.h>
 
 
-bool CheckCbTx(const CCbTx& cbTx, const CBlockIndex* pindexPrev, bool is_v24_active, TxValidationState& state)
+bool CheckCbTx(const CCbTx& cbTx, const CBlockIndex* pindexPrev, bool is_v24_active, bool is_p384_shadow, TxValidationState& state)
 {
     if (cbTx.nVersion == CCbTx::Version::INVALID || cbTx.nVersion >= CCbTx::Version::UNKNOWN) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
@@ -41,9 +41,17 @@ bool CheckCbTx(const CCbTx& cbTx, const CBlockIndex* pindexPrev, bool is_v24_act
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
         }
 
+        // The P-384 ChainLock fields extend the version 4 fields. From the shadow stage of the
+        // P-384 deployment every coinbase has them, whether or not v24 is active: without v24
+        // there is no version 2 asset unlock and the asset unlock root is null.
+        const bool requires_p384{is_p384_shadow && isV20};
+        if (requires_p384 != (cbTx.nVersion >= CCbTx::Version::P384_CHAINLOCK)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
+        }
+
         // The asset unlock commitment extends the version 3 fields, so it is only required once
         // both forks are active (tests may activate v24 on a chain where v20 never activates).
-        const bool requires_unlock_root{is_v24_active && isV20};
+        const bool requires_unlock_root{(is_v24_active && isV20) || requires_p384};
         if ((requires_unlock_root && cbTx.nVersion < CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS) ||
             (!requires_unlock_root && cbTx.nVersion >= CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
@@ -188,9 +196,9 @@ uint256 CalcCbTxMerkleRootAssetUnlocks(const CBlock& block)
 
 std::string CCbTx::ToString() const
 {
-    return strprintf("CCbTx(nVersion=%d, nHeight=%d, merkleRootMNList=%s, merkleRootQuorums=%s, bestCLHeightDiff=%d, bestCLSig=%s, creditPoolBalance=%d.%08d, merkleRootAssetUnlocks=%s)",
+    return strprintf("CCbTx(nVersion=%d, nHeight=%d, merkleRootMNList=%s, merkleRootQuorums=%s, bestCLHeightDiff=%d, bestCLSig=%s, creditPoolBalance=%d.%08d, merkleRootAssetUnlocks=%s, p384BestCLHeightDiff=%d, p384BestCLOutput=%s)",
         static_cast<uint16_t>(nVersion), nHeight, merkleRootMNList.ToString(), merkleRootQuorums.ToString(), bestCLHeightDiff, bestCLSignature.ToString(),
-        creditPoolBalance / COIN, creditPoolBalance % COIN, merkleRootAssetUnlocks.ToString());
+        creditPoolBalance / COIN, creditPoolBalance % COIN, merkleRootAssetUnlocks.ToString(), p384BestCLHeightDiff, HexStr(p384BestCLOutput));
 }
 
 std::optional<CCbTx> DecodeCbTxPayload(const CTransaction& tx)
@@ -229,4 +237,17 @@ std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(co
         return std::nullopt;
     }
     return std::make_pair(payload->bestCLSignature.Get(), payload->bestCLHeightDiff);
+}
+
+std::optional<std::array<uint8_t, p384::POINT_SIZE>> GetCoinbaseP384Output(const CBlock& block, int32_t height)
+{
+    if (block.vtx.empty() || !block.vtx[0]->IsCoinBase() || block.vtx[0]->nType != TRANSACTION_COINBASE) {
+        return std::nullopt;
+    }
+    const auto payload = GetTxPayload<CCbTx>(*block.vtx[0]);
+    if (!payload || payload->nHeight != height || !payload->HasP384ChainLock() ||
+        payload->p384BestCLHeightDiff >= static_cast<uint32_t>(height)) {
+        return std::nullopt;
+    }
+    return payload->p384BestCLOutput;
 }

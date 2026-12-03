@@ -10,10 +10,12 @@
 #include <consensus/amount.h>
 #include <evo/deterministicmns.h>
 #include <gsl/pointers.h>
+#include <p384/p384.h>
 #include <kernel/cs_main.h> // IWYU pragma: export
 #include <sync.h>
 #include <threadsafety.h>
 
+#include <array>
 #include <memory>
 #include <optional>
 
@@ -62,6 +64,10 @@ struct SpecialTxRules {
     bool ipv4_optional{false};
     //! Masternodes may register P-384 operator keys (DEPLOYMENT_P384TVRF is active)
     bool p384_keys{false};
+    //! P-384 quorums sign: every coinbase has the P-384 ChainLock fields
+    bool p384_shadow{false};
+    //! Only P-384 quorum signatures are accepted
+    bool p384_exclusive{false};
     //! Scheme for operator signatures in provider transactions. Commitment signatures are derived
     //! by the quorum block processor from BLSSchemeAfter.
     BLSScheme bls_scheme{BLSScheme::Basic};
@@ -80,6 +86,11 @@ struct CoinbaseChainlock {
     Status status{Status::NONE};
     CBLSSignature signature{};
     uint32_t height_diff{0};
+    //! The P-384 ChainLock of a version 5 coinbase, which is there or not whatever the BLS one is.
+    //! Meaningless when the status is UNAVAILABLE.
+    bool has_p384{false};
+    uint32_t p384_height_diff{0};
+    std::array<uint8_t, p384::POINT_SIZE> p384_output{};
 };
 
 class CSpecialTxProcessor
@@ -101,6 +112,26 @@ public:
     };
     mutable Mutex m_checked_cbtx_chainlock_mutex;
     mutable std::optional<CheckedCbTxChainlock> m_checked_cbtx_chainlock GUARDED_BY(m_checked_cbtx_chainlock_mutex);
+    //! The P-384 ChainLock fields of the coinbase CheckCbTxBestP384Chainlock() last accepted
+    struct CheckedCbTxP384Chainlock {
+        const CBlockIndex* pindex{nullptr};
+        bool has_chainlock{false};
+        uint32_t height_diff{0};
+        std::array<uint8_t, p384::POINT_SIZE> output{};
+    };
+    mutable std::optional<CheckedCbTxP384Chainlock> m_checked_cbtx_p384_chainlock GUARDED_BY(m_checked_cbtx_chainlock_mutex);
+
+    /**
+     * The rules for the P-384 ChainLock fields of a version 5 coinbase. With the previous block's
+     * coinbase carrying the ChainLock of height P (or none):
+     *  - no ChainLock is allowed only if the previous block has none either;
+     *  - the same height P must repeat the previous output and carry no certificate;
+     *  - a height above P must carry a certificate that verifies for that block of this chain
+     *    and combines to the output given;
+     *  - a height below P is invalid.
+     */
+    bool CheckCbTxBestP384Chainlock(const CCbTx& cbTx, const CBlockIndex* pindex, const CChain& chain,
+                                    BlockValidationState& state) const;
 
 private:
     CEvoDB& m_evodb;

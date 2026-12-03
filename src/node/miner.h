@@ -44,6 +44,8 @@ namespace node {
 struct NodeContext;
 
 static const bool DEFAULT_PRINT_MODIFIED_FEE = false;
+//! Default for -p384clcoinbaseinterval
+static constexpr int DEFAULT_P384_CHAINLOCK_COINBASE_INTERVAL{12};
 
 struct CBlockTemplate
 {
@@ -181,6 +183,9 @@ public:
         // Whether to call TestBlockValidity() at the end of CreateNewBlock().
         bool test_block_validity{true};
         bool print_modified_fee{DEFAULT_PRINT_MODIFIED_FEE};
+        //! Put a newer P-384 ChainLock into the coinbase only when it is this many blocks above the one the
+        //! previous block carries. Each new one costs the coinbase a whole certificate.
+        int p384_chainlock_interval{DEFAULT_P384_CHAINLOCK_COINBASE_INTERVAL};
     };
 
     explicit BlockAssembler(Chainstate& chainstate, const node::NodeContext& node, const CTxMemPool* mempool, const Options& options);

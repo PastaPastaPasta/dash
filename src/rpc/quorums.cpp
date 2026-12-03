@@ -691,6 +691,12 @@ static std::optional<tvrf::Certificate> ParseP384Certificate(const std::string& 
     }
 }
 
+//! Whether the "signature" of a ChainLock RPC is a P-384 certificate: anything but the 96 bytes of a BLS signature
+static bool IsP384ChainLockProof(const std::string& hex)
+{
+    return hex.size() != 2 * CBLSSignature::SerSize;
+}
+
 template <typename Sig>
 static bool VerifyRecoveredSigLatestQuorums(const Consensus::LLMQParams& llmq_params, const CChain& active_chain, const llmq::CQuorumManager& qman,
                                             int signHeight, const uint256& id, const uint256& msgHash, const Sig& sig)
@@ -1276,7 +1282,7 @@ static RPCHelpMan verifychainlock()
         "Test if a quorum signature is valid for a ChainLock.\n",
         {
             {"blockHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The block hash of the ChainLock."},
-            {"signature", RPCArg::Type::STR, RPCArg::Optional::NO, "The signature of the ChainLock."},
+            {"signature", RPCArg::Type::STR, RPCArg::Optional::NO, "The signature of the ChainLock: a 96-byte BLS signature, or the certificate (\"proof\") of a P-384 ChainLock."},
             {"blockHeight", RPCArg::Type::NUM, RPCArg::DefaultHint{"There will be an internal lookup of \"blockHash\" if this is not provided."}, "The height of the ChainLock."},
         },
         RPCResult{RPCResult::Type::BOOL, "", "Returns true if the chainlock is valid"},
@@ -1305,6 +1311,17 @@ static RPCHelpMan verifychainlock()
         if (nBlockHeight <= chainman.ActiveChain().Height()) {
             pIndex = chainman.ActiveChain()[nBlockHeight];
         }
+    }
+
+    if (IsP384ChainLockProof(request.params[1].get_str())) {
+        const auto cert{ParseP384Certificate(request.params[1].get_str())};
+        if (!cert) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid signature format");
+        }
+        const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
+        return chainlock::VerifyChainLock(Params().GetConsensus(), active_chain, *EnsureActiveEvo(node).qman,
+                                          chainlock::ChainLockSig{nBlockHeight, nBlockHash, *cert}) ==
+               llmq::VerifyRecSigStatus::Valid;
     }
 
     CBLSSignature sig;
@@ -1411,11 +1428,11 @@ static RPCHelpMan submitchainlock()
                "Submit a ChainLock signature if needed\n",
                {
                        {"blockHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The block hash of the ChainLock."},
-                       {"signature", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The signature of the ChainLock."},
+                       {"signature", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The signature of the ChainLock: a 96-byte BLS signature, or the certificate (\"proof\") of a P-384 ChainLock."},
                        {"blockHeight", RPCArg::Type::NUM, RPCArg::Optional::NO, "The height of the ChainLock."},
                },
                RPCResult{
-                    RPCResult::Type::NUM, "", "The height of the current best ChainLock"},
+                    RPCResult::Type::NUM, "", "The height of the current best ChainLock of the scheme submitted"},
                RPCExamples{""},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
 {
@@ -1427,17 +1444,30 @@ static RPCHelpMan submitchainlock()
     }
     const NodeContext& node = EnsureAnyNodeContext(request.context);
     CHECK_NONFATAL(node.chainlocks);
-    const int32_t bestCLHeight = node.chainlocks->GetBestChainLock().getHeight();
+    const bool is_p384{IsP384ChainLockProof(request.params[1].get_str())};
+    const auto best_height = [&] {
+        return is_p384 ? node.chainlocks->GetBestP384Chainlock().first.getHeight() : node.chainlocks->GetBestChainLock().getHeight();
+    };
+    const int32_t bestCLHeight = best_height();
     if (nBlockHeight <= bestCLHeight) return bestCLHeight;
 
-    CBLSSignature sig;
-    if (!sig.SetHexStr(request.params[1].get_str(), BLSScheme::Basic) &&
-        !sig.SetHexStr(request.params[1].get_str(), BLSScheme::Legacy)) { // NOLINT(bls-legacy-scheme)
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid signature format");
+    chainlock::ChainLockSig clsig;
+    if (is_p384) {
+        const auto cert{ParseP384Certificate(request.params[1].get_str())};
+        if (!cert) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid signature format");
+        }
+        clsig = chainlock::ChainLockSig(nBlockHeight, nBlockHash, *cert);
+    } else {
+        CBLSSignature sig;
+        if (!sig.SetHexStr(request.params[1].get_str(), BLSScheme::Basic) &&
+            !sig.SetHexStr(request.params[1].get_str(), BLSScheme::Legacy)) { // NOLINT(bls-legacy-scheme)
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid signature format");
+        }
+        clsig = chainlock::ChainLockSig(nBlockHeight, nBlockHash, sig);
     }
 
     const ChainstateManager& chainman = EnsureChainman(node);
-    const auto clsig{chainlock::ChainLockSig(nBlockHeight, nBlockHash, sig)};
     const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
     const llmq::VerifyRecSigStatus ret{
         chainlock::VerifyChainLock(Params().GetConsensus(), active_chain, *EnsureActiveEvo(node).qman, clsig)};
@@ -1452,8 +1482,8 @@ static RPCHelpMan submitchainlock()
 
     PeerManager& peerman = EnsurePeerman(node);
     CHECK_NONFATAL(node.clhandler);
-    peerman.PostProcessMessage(node.clhandler->ProcessNewChainLock(-1, clsig, *EnsureActiveEvo(node).qman, ::SerializeHash(clsig)));
-    return node.chainlocks->GetBestChainLock().getHeight();
+    peerman.PostProcessMessage(node.clhandler->ProcessNewChainLock(-1, clsig, *EnsureActiveEvo(node).qman, clsig.GetHash()));
+    return best_height();
 },
     };
 }
@@ -1588,7 +1618,7 @@ static RPCHelpMan getquorumproofchain()
                     // block embeds it. The existing manager supplies the same final
                     // certificate; historical handoffs still come from disk.
                     if (minimum == 0 || !target_chainlock) {
-                        const auto live = CHECK_NONFATAL(node.chainlocks)->GetBestChainLock();
+                        const auto live = CHECK_NONFATAL(node.chainlocks)->GetBestBLSChainlock();
                         const auto* live_index = tip->GetAncestor(live.getHeight());
                         if (live_index && live_index->GetBlockHash() == live.getBlockHash() &&
                             live.getHeight() >= next && live.getHeight() > target_signature.getHeight() &&

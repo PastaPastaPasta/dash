@@ -38,6 +38,7 @@
 #include <instantsend/instantsend.h>
 #include <llmq/blockprocessor.h>
 #include <llmq/context.h>
+#include <llmq/p384_stage.h>
 #include <llmq/snapshot.h>
 #include <llmq/utils.h>
 #include <masternode/payments.h>
@@ -90,6 +91,7 @@ void ApplyArgsManOptions(const ArgsManager& args, BlockAssembler::Options& optio
         if (const auto parsed{ParseMoney(*blockmintxfee)}) options.blockMinFeeRate = CFeeRate{*parsed};
     }
     options.print_modified_fee = args.GetBoolArg("-printpriority", options.print_modified_fee);
+    options.p384_chainlock_interval = std::max<int>(1, args.GetIntArg("-p384clcoinbaseinterval", options.p384_chainlock_interval));
 }
 
 void BlockAssembler::resetBlock()
@@ -109,7 +111,7 @@ void BlockAssembler::resetBlock()
 static bool CalcCbTxBestChainlock(const chainlock::Chainlocks& chainlocks, const CSpecialTxProcessor& special_tx,
                                   const CBlockIndex* pindexPrev, uint32_t& bestCLHeightDiff, CBLSSignature& bestCLSignature)
 {
-    auto [best_clsig, pindexCL] = chainlocks.GetBestChainlockWithPindex();
+    auto [best_clsig, pindexCL] = chainlocks.GetBestBLSChainlockWithPindex();
     if (best_clsig.getHeight() < Params().GetConsensus().DeploymentHeight(Consensus::DEPLOYMENT_V19) ||
         pindexPrev->GetAncestor(best_clsig.getHeight()) != pindexCL) {
         best_clsig = chainlock::ChainLockSig{};
@@ -170,6 +172,32 @@ static bool CalcCbTxBestChainlock(const chainlock::Chainlocks& chainlocks, const
     }
 }
 
+
+// The P-384 ChainLock fields of the coinbase of the block after pindexPrev: a ChainLock at least
+// `interval` blocks above the one the previous block carries (or any, if it carries none), else
+// the previous block's again, else none.
+static void CalcCbTxBestP384Chainlock(const chainlock::Chainlocks& chainlocks, const CSpecialTxProcessor& special_tx,
+                                      const CBlockIndex* pindexPrev, int interval, CCbTx& cbTx)
+{
+    const CoinbaseChainlock previous{special_tx.GetCoinbaseChainlock(pindexPrev)};
+    const bool has_previous{previous.status != CoinbaseChainlock::Status::UNAVAILABLE && previous.has_p384};
+    const int previous_height{has_previous ? pindexPrev->nHeight - static_cast<int>(previous.p384_height_diff) - 1 : -1};
+
+    const auto [best, best_index] = chainlocks.GetBestP384Chainlock();
+    if (!best.IsNull() && best_index != nullptr && pindexPrev->GetAncestor(best.getHeight()) == best_index &&
+        best.getHeight() >= (has_previous ? previous_height + interval : 0)) {
+        if (const auto output{tvrf::Combine(best.getP384Cert())}) {
+            cbTx.p384BestCLHeightDiff = pindexPrev->nHeight - best.getHeight();
+            cbTx.p384BestCLOutput = output->ToCompressed();
+            cbTx.p384BestCLCert = best.getP384Cert();
+            return;
+        }
+    }
+    if (has_previous) {
+        cbTx.p384BestCLHeightDiff = previous.p384_height_diff + 1;
+        cbTx.p384BestCLOutput = previous.p384_output;
+    }
+}
 
 void BlockAssembler::FillBlockPayments(CMutableTransaction& txNew, const CBlockIndex* pindexPrev, const CAmount blockSubsidy, const CAmount feeReward)
 {
@@ -249,6 +277,14 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     const bool fDIP0008Active_context{DeploymentActiveAfter(pindexPrev, chainparams.GetConsensus(), Consensus::DEPLOYMENT_DIP0008)};
     const bool fV20Active_context{DeploymentActiveAfter(pindexPrev, chainparams.GetConsensus(), Consensus::DEPLOYMENT_V20)};
     const bool fV24Active_context{DeploymentActiveAfter(pindexPrev, m_chainstate.m_chainman, Consensus::DEPLOYMENT_V24)};
+    const bool p384_shadow_context{llmq::GetP384Stage(pindexPrev, m_chainstate.m_chainman) >= llmq::P384Stage::SHADOW};
+
+    // A coinbase with a P-384 ChainLock certificate is far above the room left for the coinbase
+    if (p384_shadow_context) {
+        if (const auto p384_params{chainparams.GetLLMQ(chainparams.GetConsensus().llmqTypeChainLocksP384)}) {
+            nBlockSize += p384::POINT_SIZE + tvrf::CertificateSize(p384_params->size, p384_params->threshold);
+        }
+    }
 
     // Limit size to between 1K and MaxBlockSize()-1K for sanity:
     m_options.nBlockMaxSize = std::max<unsigned int>(1000, std::min<unsigned int>(MaxBlockSize(fDIP0001Active_context) - 1000, m_options.nBlockMaxSize));
@@ -332,7 +368,9 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
 
         CCbTx cbTx;
 
-        if (fV24Active_context && fV20Active_context) {
+        if (p384_shadow_context && fV20Active_context) {
+            cbTx.nVersion = CCbTx::Version::P384_CHAINLOCK;
+        } else if (fV24Active_context && fV20Active_context) {
             cbTx.nVersion = CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS;
         } else if (fV20Active_context) {
             cbTx.nVersion = CCbTx::Version::CLSIG_AND_BALANCE;
@@ -377,6 +415,10 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
 
                 if (cbTx.nVersion >= CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS) {
                     cbTx.merkleRootAssetUnlocks = CalcCbTxMerkleRootAssetUnlocks(*pblock);
+                }
+                if (cbTx.nVersion >= CCbTx::Version::P384_CHAINLOCK) {
+                    CalcCbTxBestP384Chainlock(m_chainlocks, m_chainstate.m_special_tx, pindexPrev,
+                                              m_options.p384_chainlock_interval, cbTx);
                 }
             }
         }

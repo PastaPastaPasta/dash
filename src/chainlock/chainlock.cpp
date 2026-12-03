@@ -5,6 +5,7 @@
 #include <chainlock/chainlock.h>
 
 #include <chain.h>
+#include <hash.h>
 #include <logging.h>
 #include <spork.h>
 
@@ -20,9 +21,24 @@ ChainLockSig::ChainLockSig(int32_t nHeight, const uint256& blockHash, const CBLS
 {
 }
 
+ChainLockSig::ChainLockSig(int32_t nHeight, const uint256& blockHash, const tvrf::Certificate& cert) :
+    nHeight{nHeight},
+    blockHash{blockHash},
+    m_p384_cert{std::make_shared<const tvrf::Certificate>(cert)}
+{
+}
+
 std::string ChainLockSig::ToString() const
 {
-    return strprintf("ChainLockSig(nHeight=%d, blockHash=%s)", nHeight, blockHash.ToString());
+    return strprintf("ChainLockSig(nHeight=%d, blockHash=%s%s)", nHeight, blockHash.ToString(), IsP384() ? ", p384" : "");
+}
+
+uint256 ChainLockSig::GetHash() const
+{
+    if (IsP384()) {
+        return (HashWriter{} << std::string{"p384-clsig"} << nHeight << blockHash).GetHash();
+    }
+    return ::SerializeHash(*this);
 }
 
 Chainlocks::Chainlocks(const CSporkManager& sporkman) :
@@ -118,6 +134,8 @@ void Chainlocks::ResetChainlock()
     bestChainLockHash = uint256{};
     bestChainLock = bestChainLockWithKnownBlock = chainlock::ChainLockSig{};
     bestChainLockBlockIndex = nullptr;
+    m_shadow_p384_chainlock = m_last_bls_chainlock = m_last_bls_chainlock_with_known_block = chainlock::ChainLockSig{};
+    m_shadow_p384_chainlock_index = m_last_bls_chainlock_index = nullptr;
 }
 
 bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex)
@@ -129,6 +147,14 @@ bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::Chain
         return false;
     }
 
+    if (clsig.IsP384() && !bestChainLock.IsNull() && !bestChainLock.IsP384()) {
+        m_last_bls_chainlock = bestChainLock;
+    }
+    if (clsig.IsP384() && pindex != nullptr && pindex->nHeight == clsig.getHeight() &&
+        !bestChainLockWithKnownBlock.IsNull() && !bestChainLockWithKnownBlock.IsP384()) {
+        m_last_bls_chainlock_with_known_block = bestChainLockWithKnownBlock;
+        m_last_bls_chainlock_index = bestChainLockBlockIndex;
+    }
     bestChainLockHash = hash;
     bestChainLock = clsig;
 
@@ -154,16 +180,60 @@ std::pair<chainlock::ChainLockSig, const CBlockIndex*> Chainlocks::GetBestChainl
     return {bestChainLockWithKnownBlock, bestChainLockBlockIndex};
 }
 
+bool Chainlocks::UpdateShadowP384Chainlock(const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex)
+{
+    LOCK(cs);
+    if (!clsig.IsP384() || clsig.getHeight() <= m_shadow_p384_chainlock.getHeight()) {
+        return false;
+    }
+    if (pindex != nullptr && pindex->nHeight != clsig.getHeight()) {
+        LogPrintf("Chainlocks::%s -- height of CLSIG (%s) does not match the specified block's height (%d)\n",
+                  __func__, clsig.ToString(), pindex->nHeight);
+        return false;
+    }
+    m_shadow_p384_chainlock = clsig;
+    m_shadow_p384_chainlock_index = pindex;
+    return true;
+}
+
+std::pair<chainlock::ChainLockSig, const CBlockIndex*> Chainlocks::GetBestP384Chainlock() const
+{
+    LOCK(cs);
+    if (bestChainLock.IsP384() && bestChainLock.getHeight() >= m_shadow_p384_chainlock.getHeight()) {
+        return {bestChainLock, bestChainLock.getBlockHash() == bestChainLockWithKnownBlock.getBlockHash() ? bestChainLockBlockIndex : nullptr};
+    }
+    return {m_shadow_p384_chainlock, m_shadow_p384_chainlock_index};
+}
+
+chainlock::ChainLockSig Chainlocks::GetBestBLSChainlock() const
+{
+    LOCK(cs);
+    return bestChainLock.IsP384() ? m_last_bls_chainlock : bestChainLock;
+}
+
+std::pair<chainlock::ChainLockSig, const CBlockIndex*> Chainlocks::GetBestBLSChainlockWithPindex() const
+{
+    LOCK(cs);
+    if (bestChainLockWithKnownBlock.IsP384()) {
+        return {m_last_bls_chainlock_with_known_block, m_last_bls_chainlock_index};
+    }
+    return {bestChainLockWithKnownBlock, bestChainLockBlockIndex};
+}
+
 bool Chainlocks::GetChainLockByHash(const uint256& hash, chainlock::ChainLockSig& ret) const
 {
     LOCK(cs);
 
-    if (bestChainLockHash != hash) {
-        // we only propagate the best one and ditch all the old ones
-        return false;
+    if (bestChainLockHash == hash) {
+        ret = bestChainLock;
+        return true;
     }
-    ret = bestChainLock;
-    return true;
+    if (!m_shadow_p384_chainlock.IsNull() && m_shadow_p384_chainlock.GetHash() == hash) {
+        ret = m_shadow_p384_chainlock;
+        return true;
+    }
+    // we only propagate the best one and ditch all the old ones
+    return false;
 }
 
 void Chainlocks::AcceptedBlockHeader(gsl::not_null<const CBlockIndex*> pindexNew)
@@ -184,8 +254,16 @@ void Chainlocks::AcceptedBlockHeader(gsl::not_null<const CBlockIndex*> pindexNew
         // when EnforceBestChainLock is called later, it might end up invalidating other chains but not activating the
         // CLSIG locked chain. This happens when only the header is known but the block is still missing yet. The usual
         // block processing logic will handle this when the block arrives
+        if (bestChainLock.IsP384() && !bestChainLockWithKnownBlock.IsNull() && !bestChainLockWithKnownBlock.IsP384()) {
+            m_last_bls_chainlock_with_known_block = bestChainLockWithKnownBlock;
+            m_last_bls_chainlock_index = bestChainLockBlockIndex;
+        }
         bestChainLockWithKnownBlock = bestChainLock;
         bestChainLockBlockIndex = pindexNew;
+    }
+    if (pindexNew->GetBlockHash() == m_shadow_p384_chainlock.getBlockHash() &&
+        pindexNew->nHeight == m_shadow_p384_chainlock.getHeight()) {
+        m_shadow_p384_chainlock_index = pindexNew;
     }
 }
 } // namespace chainlock

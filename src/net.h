@@ -2078,6 +2078,7 @@ inline bool IsQuorumPriorityMessage(const std::string& msg_type)
     }
     // High-level lock messages (ChainLocks, InstantSend locks)
     if (msg_type == NetMsgType::CLSIG ||
+        msg_type == NetMsgType::P384CLSIG ||
         msg_type == NetMsgType::ISDLOCK) {
         return true;
     }

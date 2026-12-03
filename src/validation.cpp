@@ -7074,11 +7074,14 @@ bool IsBIP30Unspendable(const CBlockIndex& block_index)
 
 SpecialTxRules GetSpecialTxRules(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
 {
+    const llmq::P384Stage p384_stage{llmq::GetP384Stage(pindexPrev, chainman)};
     return SpecialTxRules{
         .v24 = DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_V24),
         .evo_shares = DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_EVO_SHARES),
         .ipv4_optional = DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_IPV4_OPTIONAL),
-        .p384_keys = llmq::GetP384Stage(pindexPrev, chainman) >= llmq::P384Stage::KEYS,
+        .p384_keys = p384_stage >= llmq::P384Stage::KEYS,
+        .p384_shadow = p384_stage >= llmq::P384Stage::SHADOW,
+        .p384_exclusive = p384_stage >= llmq::P384Stage::EXCLUSIVE,
         .bls_scheme = BLSSchemeAfter(pindexPrev, chainman.GetConsensus()),
     };
 }

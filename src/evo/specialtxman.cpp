@@ -17,6 +17,7 @@
 #include <evo/simplifiedmns.h>
 #include <llmq/blockprocessor.h>
 #include <llmq/commitment.h>
+#include <llmq/p384_stage.h>
 #include <llmq/quorumsman.h>
 #include <llmq/utils.h>
 #include <messagesigner.h>
@@ -71,6 +72,12 @@ CoinbaseChainlock CSpecialTxProcessor::GetCoinbaseChainlock(const CBlockIndex* p
         if (cbtx && cbtx->nVersion >= CCbTx::Version::CLSIG_AND_BALANCE && cbtx->nHeight == pindex->nHeight &&
             cbtx->bestCLSignature.Get().IsValid() && cbtx->bestCLHeightDiff < static_cast<uint32_t>(pindex->nHeight)) {
             result = {CoinbaseChainlock::Status::CERTIFIED, cbtx->bestCLSignature.Get(), cbtx->bestCLHeightDiff};
+        }
+        if (cbtx && cbtx->nHeight == pindex->nHeight && cbtx->HasP384ChainLock() &&
+            cbtx->p384BestCLHeightDiff < static_cast<uint32_t>(pindex->nHeight)) {
+            result.has_p384 = true;
+            result.p384_height_diff = cbtx->p384BestCLHeightDiff;
+            result.p384_output = cbtx->p384BestCLOutput;
         }
         return result;
     };
@@ -209,7 +216,8 @@ bool CheckCbTxBestChainlock(const CCbTx& cbTx, const CBlockIndex* pindex, const 
         special_tx.m_checked_cbtx_chainlock.emplace(pindex, cbtx_sig, cbTx.bestCLHeightDiff, verified_here);
     };
 
-    auto best_clsig = chainlocks.GetBestChainLock();
+    // The fields checked here are the BLS ones, whichever scheme's ChainLock the node follows
+    auto best_clsig = chainlocks.GetBestBLSChainlock();
     if (best_clsig.getHeight() == pindex->nHeight - 1 && cbTx.bestCLHeightDiff == 0 &&
         cbtx_sig == best_clsig.getSig()) {
         // matches our best clsig which still hold values for the previous block
@@ -288,6 +296,91 @@ bool CheckCbTxBestChainlock(const CCbTx& cbTx, const CBlockIndex* pindex, const 
     return true;
 }
 
+bool CSpecialTxProcessor::CheckCbTxBestP384Chainlock(const CCbTx& cbTx, const CBlockIndex* pindex, const CChain& chain,
+                                                     BlockValidationState& state) const
+{
+    if (cbTx.nVersion < CCbTx::Version::P384_CHAINLOCK) {
+        return true;
+    }
+
+    // BLS quorums do not make ChainLocks from the exclusive stage on, so the BLS fields of the
+    // coinbase can only go on carrying one from before it
+    if (cbTx.bestCLSignature.Get().IsValid() && cbTx.bestCLHeightDiff < static_cast<uint32_t>(pindex->nHeight)) {
+        const CBlockIndex* bls_signed{pindex->GetAncestor(pindex->nHeight - static_cast<int>(cbTx.bestCLHeightDiff) - 1)};
+        if (bls_signed != nullptr && bls_signed->pprev != nullptr &&
+            llmq::GetP384Stage(bls_signed->pprev, m_chainman) >= llmq::P384Stage::EXCLUSIVE) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-bls-clsig-exclusive");
+        }
+    }
+
+    CheckedCbTxP384Chainlock previous;
+    bool have_previous{false};
+    if (LOCK(m_checked_cbtx_chainlock_mutex);
+        m_checked_cbtx_p384_chainlock && m_checked_cbtx_p384_chainlock->pindex == pindex->pprev) {
+        previous = *m_checked_cbtx_p384_chainlock;
+        have_previous = true;
+    }
+    if (!have_previous) {
+        const CoinbaseChainlock read{GetCoinbaseChainlock(pindex->pprev)};
+        if (read.status == CoinbaseChainlock::Status::UNAVAILABLE) {
+            throw BlockDataUnavailableError(
+                strprintf("coinbase ChainLock of block %s is not available", pindex->pprev->GetBlockHash().ToString()));
+        }
+        previous = {pindex->pprev, read.has_p384, read.p384_height_diff, read.p384_output};
+    }
+    const auto remember = [&] {
+        LOCK(m_checked_cbtx_chainlock_mutex);
+        m_checked_cbtx_p384_chainlock = {pindex, cbTx.HasP384ChainLock(), cbTx.p384BestCLHeightDiff, cbTx.p384BestCLOutput};
+    };
+
+    if (!cbTx.HasP384ChainLock()) {
+        if (previous.has_chainlock) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-null-clsig");
+        }
+        if (cbTx.p384BestCLHeightDiff != 0 || !cbTx.p384BestCLCert.IsNull()) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-cldiff");
+        }
+        remember();
+        return true;
+    }
+
+    if (cbTx.p384BestCLHeightDiff >= static_cast<uint32_t>(pindex->nHeight)) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-cldiff");
+    }
+    if (previous.has_chainlock && cbTx.p384BestCLHeightDiff > previous.height_diff + 1) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-older-clsig");
+    }
+    if (previous.has_chainlock && cbTx.p384BestCLHeightDiff == previous.height_diff + 1) {
+        // The previous block's ChainLock again: the same output, and the certificate stays where it was
+        if (cbTx.p384BestCLOutput != previous.output || !cbTx.p384BestCLCert.IsNull()) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-repeat");
+        }
+        remember();
+        return true;
+    }
+
+    // A ChainLock this chain has not carried yet
+    const int signed_height{pindex->nHeight - static_cast<int>(cbTx.p384BestCLHeightDiff) - 1};
+    const CBlockIndex* signed_block{pindex->GetAncestor(signed_height)};
+    if (signed_block == nullptr || signed_block->pprev == nullptr ||
+        llmq::GetP384Stage(signed_block->pprev, m_chainman) < llmq::P384Stage::SHADOW) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-early-clsig");
+    }
+    if (cbTx.p384BestCLCert.IsNull()) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-no-cert");
+    }
+    const chainlock::ChainLockSig clsig{signed_height, signed_block->GetBlockHash(), cbTx.p384BestCLCert};
+    if (chainlock::VerifyChainLock(m_consensus_params, chain, m_qman, clsig) != llmq::VerifyRecSigStatus::Valid) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-invalid-clsig");
+    }
+    const auto output{tvrf::Combine(cbTx.p384BestCLCert)};
+    if (!output || output->ToCompressed() != cbTx.p384BestCLOutput) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-output");
+    }
+    remember();
+    return true;
+}
+
 bool CSpecialTxProcessor::CheckSpecialTxInner(const CChain* chain, const CTransaction& tx,
                                               const CBlockIndex* pindexPrev, SpecialTxRules rules,
                                               const CCoinsViewCache& view, const std::optional<CRangesSet>& indexes,
@@ -325,7 +418,7 @@ bool CSpecialTxProcessor::CheckSpecialTxInner(const CChain* chain, const CTransa
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-invalid");
             }
             if (const auto opt_cbTx = GetTxPayload<CCbTx>(tx)) {
-                return CheckCbTx(*opt_cbTx, pindexPrev, rules.v24, state);
+                return CheckCbTx(*opt_cbTx, pindexPrev, rules.v24, rules.p384_shadow, state);
             } else {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-payload");
             }
@@ -994,7 +1087,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
             }
             if (opt_cbTx = GetTxPayload<CCbTx>(*tx); opt_cbTx) {
                 TxValidationState tx_state;
-                if (!CheckCbTx(*opt_cbTx, pindex->pprev, rules.v24, tx_state)) {
+                if (!CheckCbTx(*opt_cbTx, pindex->pprev, rules.v24, rules.p384_shadow, tx_state)) {
                     assert(tx_state.GetResult() == TxValidationResult::TX_CONSENSUS ||
                            tx_state.GetResult() == TxValidationResult::TX_BAD_SPECIAL);
                     return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, tx_state.GetRejectReason(),
@@ -1141,6 +1234,9 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
 
             if (!CheckCbTxBestChainlock(*opt_cbTx, pindex, m_consensus_params, chain, m_qman, m_chainlocks, *this, state)) {
                 // pass the state returned by the function above
+                return false;
+            }
+            if (!CheckCbTxBestP384Chainlock(*opt_cbTx, pindex, chain, state)) {
                 return false;
             }
 

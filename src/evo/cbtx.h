@@ -8,9 +8,12 @@
 #include <bls/bls.h>
 
 #include <primitives/transaction.h>
+#include <tvrf/tvrf.h>
 
 #include <univalue.h>
 
+#include <algorithm>
+#include <array>
 #include <optional>
 #include <string>
 
@@ -39,6 +42,7 @@ public:
         MERKLE_ROOT_QUORUMS = 2,
         CLSIG_AND_BALANCE = 3,
         MERKLE_ROOT_ASSETUNLOCKS = 4,
+        P384_CHAINLOCK = 5,
         UNKNOWN,
     };
 
@@ -54,6 +58,21 @@ public:
      *  (block order; null when there are none). Their txids exclude the quorum signing info, so
      *  the block's merkle root does not commit to it; this root restores that commitment. */
     uint256 merkleRootAssetUnlocks;
+    /**
+     * The best ChainLock of the P-384 quorum type known to the miner, appended to the payload
+     * so that nothing before it moves. p384BestCLOutput is the VRF output its certificates
+     * combine to, as a compressed point, or all zero when there is none. The certificate itself
+     * is in the first block that carries a ChainLock; a block that repeats the previous block's
+     * ChainLock repeats the output and has a null certificate.
+     */
+    uint32_t p384BestCLHeightDiff{0};
+    std::array<uint8_t, p384::POINT_SIZE> p384BestCLOutput{};
+    tvrf::Certificate p384BestCLCert;
+
+    [[nodiscard]] bool HasP384ChainLock() const
+    {
+        return nVersion >= Version::P384_CHAINLOCK && std::ranges::any_of(p384BestCLOutput, [](uint8_t b) { return b != 0; });
+    }
 
     SERIALIZE_METHODS(CCbTx, obj)
     {
@@ -67,6 +86,9 @@ public:
                 READWRITE(obj.creditPoolBalance);
                 if (obj.nVersion >= Version::MERKLE_ROOT_ASSETUNLOCKS) {
                     READWRITE(obj.merkleRootAssetUnlocks);
+                    if (obj.nVersion >= Version::P384_CHAINLOCK) {
+                        READWRITE(COMPACTSIZE(obj.p384BestCLHeightDiff), Span{obj.p384BestCLOutput}, obj.p384BestCLCert);
+                    }
                 }
             }
         }
@@ -80,7 +102,7 @@ public:
 };
 template<> struct is_serializable_enum<CCbTx::Version> : std::true_type {};
 
-bool CheckCbTx(const CCbTx& cbTx, const CBlockIndex* pindexPrev, bool is_v24_active, TxValidationState& state);
+bool CheckCbTx(const CCbTx& cbTx, const CBlockIndex* pindexPrev, bool is_v24_active, bool is_p384_shadow, TxValidationState& state);
 
 bool CalcCbTxMerkleRootQuorums(const CBlock& block, const CBlockIndex* pindexPrev,
                                const llmq::CQuorumBlockProcessor& quorum_block_processor, uint256& merkleRootRet,
@@ -92,5 +114,7 @@ uint256 CalcCbTxMerkleRootAssetUnlocks(const CBlock& block);
 std::optional<CCbTx> DecodeCbTxPayload(const CTransaction& tx);
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const node::BlockManager& blockman, const CBlockIndex* pindex);
 std::optional<std::pair<CBLSSignature, uint32_t>> GetNonNullCoinbaseChainlock(const CBlock& block, int32_t height);
+//! The VRF output of the P-384 ChainLock a version 5 coinbase carries, if it carries one
+std::optional<std::array<uint8_t, p384::POINT_SIZE>> GetCoinbaseP384Output(const CBlock& block, int32_t height);
 
 #endif // BITCOIN_EVO_CBTX_H
