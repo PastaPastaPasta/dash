@@ -9,6 +9,7 @@
 #include <evo/dmn_types.h>
 #include <evo/netinfo.h>
 #include <evo/providertx.h>
+#include <pqattest/attkey.h>
 #include <util/helpers.h>
 
 #include <merkleblock.h>
@@ -48,6 +49,12 @@ public:
     CScript scriptOperatorPayout; // mem-only
     uint16_t nVersion{ProTxVersion::LegacyBLS};
     MnType nType{MnType::Regular};
+    //! Post-quantum attestation keys. The entry hash commits to their ids; the network
+    //! encoding carries the keys.
+    pqattest::CAttestationKeySet attKeys;
+
+    //! Set in the network-encoded nVersion when attestation keys follow the other fields
+    static constexpr uint16_t NET_ATTESTATION_KEYS_FLAG{0x8000};
 
     CSimplifiedMNListEntry() = default;
     CSimplifiedMNListEntry(const uint256& proreg_tx_hash, const uint256& confirmed_hash,
@@ -68,7 +75,8 @@ public:
                nVersion == rhs.nVersion &&
                nType == rhs.nType &&
                platformHTTPPort == rhs.platformHTTPPort &&
-               platformNodeID == rhs.platformNodeID;
+               platformNodeID == rhs.platformNodeID &&
+               attKeys == rhs.attKeys;
     }
 
     bool operator!=(const CSimplifiedMNListEntry& rhs) const
@@ -80,9 +88,13 @@ public:
     {
         const ProtocolSerParams& params = s.template GetParams<ProtocolSerParams>();
         const bool network{params.fmt == ProtocolSerParams::Format::Network};
+        bool net_attestation_keys{false};
         if (network && params.nVersion >= SMNLE_VERSIONED_PROTO_VERSION) {
-            READWRITE(
-                obj.nVersion);
+            uint16_t net_version{0};
+            SER_WRITE(obj, net_version = obj.nVersion | (obj.attKeys.empty() ? 0 : NET_ATTESTATION_KEYS_FLAG));
+            READWRITE(net_version);
+            SER_READ(obj, obj.nVersion = net_version & ~NET_ATTESTATION_KEYS_FLAG);
+            net_attestation_keys = (net_version & NET_ATTESTATION_KEYS_FLAG) != 0;
         }
         READWRITE(obj.proRegTxHash, obj.confirmedHash,
                   NetInfoSerWrapper(const_cast<std::shared_ptr<NetInfoInterface>&>(obj.netInfo),
@@ -103,6 +115,29 @@ public:
                 READWRITE(
                 obj.platformNodeID);
             }
+        }
+        if (network) {
+            if (net_attestation_keys) {
+                READWRITE(obj.attKeys);
+                if (obj.attKeys.empty()) {
+                    throw std::ios_base::failure("attestation key flag set without keys");
+                }
+            }
+        } else {
+            // The form that is hashed into merkleRootMNList. It commits to each key by its id, so
+            // that a kilobyte-sized key is hashed once and not with every recomputation of the root.
+            // An entry without keys hashes as it did before attestation keys existed.
+            SER_WRITE(obj, obj.SerializeAttestationKeyIds(s));
+        }
+    }
+
+    template <typename Stream>
+    void SerializeAttestationKeyIds(Stream& s) const
+    {
+        if (attKeys.empty()) return;
+        WriteCompactSize(s, attKeys.size());
+        for (const auto& key : attKeys.Keys()) {
+            s << key->SchemeByte() << key->StartHeight() << key->GetId();
         }
     }
 

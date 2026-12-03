@@ -22,6 +22,7 @@
 #include <masternode/meta.h>
 #include <node/context.h>
 #include <node/transaction.h>
+#include <pqattest/registration.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
@@ -1242,6 +1243,68 @@ static RPCHelpMan protx_revoke()
     };
 }
 
+static RPCHelpMan protx_pqcl_register()
+{
+    return RPCHelpMan{"protx pqcl_register",
+        "\nCreates and sends a ProUpAttTx to the network. It registers a post-quantum attestation key for a\n"
+        "masternode, or replaces the key the masternode has for the same signature scheme. The key and its\n"
+        "proof of possession come from \"pqcl registration\" on the node that holds the key.\n"
+        "Until registration is frozen the update is authorised by the masternode's operator key. From then on\n"
+        "only an existing key can be replaced, authorised by that key (\"pqcl authorize\").\n"
+        + HELP_REQUIRING_PASSPHRASE,
+        {
+            GetRpcArg("proTxHash"),
+            {"registration", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The registration, from \"pqcl registration\"."},
+            {"authorization", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The operator BLS private key, or the signature returned by \"pqcl authorize\"."},
+            GetRpcArg("feeSourceAddress"),
+            GetRpcArg("submit"),
+        },
+        {
+            RPCResult{"if \"submit\" is not set or set to true",
+                      RPCResult::Type::STR_HEX, "txid", "The transaction id"},
+            RPCResult{"if \"submit\" is set to false",
+                      RPCResult::Type::STR_HEX, "hex",
+                      "The serialized signed ProTx in hex format"},
+        },
+        RPCExamples{HelpExampleCli("protx", "pqcl_register \"proTxHash\" \"registration\" \"operatorKey\"")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            NodeContext& node{EnsureAnyNodeContext(request.context)};
+            std::shared_ptr<CWallet> const pwallet{GetWalletForJSONRPCRequest(request)};
+            if (!pwallet) return UniValue::VNULL;
+            EnsureWalletIsUnlocked(*pwallet);
+
+            interfaces::ProviderAttestationRequest typed_request;
+            typed_request.pro_tx_hash = ParseHashV(request.params[0], "proTxHash");
+            pqattest::Registration registration;
+            try {
+                DataStream stream{ParseHexV(request.params[1], "registration")};
+                stream >> registration;
+                if (!stream.empty()) throw std::ios_base::failure("trailing data");
+            } catch (const std::ios_base::failure&) {
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "registration does not decode");
+            }
+            if (registration.proTxHash != typed_request.pro_tx_hash) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "the registration was made for another masternode");
+            }
+            typed_request.key = registration.key;
+            typed_request.pop_sig = registration.vchPopSig;
+            const std::vector<unsigned char> authorization{ParseHexV(request.params[2], "authorization")};
+            if (authorization.size() == CBLSSecretKey::SerSize) {
+                typed_request.operator_key = ParseBLSSecretKey(request.params[2].get_str(), "authorization");
+            } else {
+                typed_request.rotate_sig = authorization;
+            }
+            typed_request.fee_source = ParseFeeSource(request.params[3]);
+            if (!request.params[4].isNull()) {
+                typed_request.submit = ParseBoolV(request.params[4], "submit");
+            }
+
+            auto wallet_interface{MakeWalletInterface(node, pwallet)};
+            return SubmissionToString(UnwrapOrThrow(evo::provider::UpdateAttestationKey(node, *wallet_interface, typed_request)));
+        },
+    };
+}
+
 static RPCHelpMan protx_shared_sign()
 {
     return RPCHelpMan{"protx shared_sign",
@@ -2390,6 +2453,7 @@ static RPCHelpMan protx_help()
         "  update_registrar         - Create and send ProUpRegTx to network\n"
         "  update_registrar_legacy  - (DEPRECATED) Create ProUpRegTx by parsing BLS using the legacy scheme, then send it to network\n"
         "  revoke                   - Create and send ProUpRevTx to network\n"
+        "  pqcl_register            - Create and send ProUpAttTx (attestation key) to network\n"
         "  shared_register_prepare         - Create an unsigned shared masternode ProTx\n"
         "  shared_register_prepare_evo     - Create an unsigned shared masternode ProTx for an EvoNode\n"
         "  shared_sign                     - Sign a shared masternode transaction with this wallet's share owner keys\n"
@@ -2667,6 +2731,7 @@ Span<const CRPCCommand> GetWalletEvoRPCCommands()
         {"evo", &protx_register_submit},
         {"evo", &protx_update_registrar},
         {"evo", &protx_revoke},
+        {"evo", &protx_pqcl_register},
         {"evo", &protx_shared_register_prepare},
         {"evo", &protx_shared_register_prepare_evo},
         {"evo", &protx_shared_sign},

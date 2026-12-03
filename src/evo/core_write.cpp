@@ -197,6 +197,9 @@ UniValue CDeterministicMNState::ToJson(MnType nType) const
     if (ExtractDestination(scriptOperatorPayout, dest)) {
         obj.pushKV("operatorPayoutAddress", EncodeDestination(dest));
     }
+    if (!attKeys.empty()) {
+        obj.pushKV("attestationKeys", attKeys.ToJson());
+    }
     return obj;
 }
 
@@ -255,6 +258,9 @@ UniValue CDeterministicMNStateDiff::ToJson(MnType nType) const
     }
     if (fields & Field_nEarlyPenalty) {
         obj.pushKV("earlyPenalty", state.nEarlyPenalty);
+    }
+    if (fields & Field_attKeys) {
+        obj.pushKV("attestationKeys", state.attKeys.ToJson());
     }
     if (fields & Field_scriptOperatorPayout) {
         CTxDestination dest;
@@ -541,6 +547,9 @@ UniValue CSimplifiedMNListEntry::ToJson(bool extended) const
         if (ExtractDestination(scriptOperatorPayout, dest)) {
             obj.pushKV("operatorPayoutAddress", EncodeDestination(dest));
         }
+    }
+    if (!attKeys.empty()) {
+        obj.pushKV("attestationKeys", attKeys.ToJson());
     }
     return obj;
 }

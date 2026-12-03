@@ -11,6 +11,7 @@
 
 #include <array>
 #include <cstdint>
+#include <limits>
 #include <map>
 #include <optional>
 
@@ -53,10 +54,16 @@ class CoinbaseChainLockReader
 {
     const CBlockIndex* m_tip;
     const node::BlockManager& m_blockman;
+    //! Coinbases from this height on carry no ChainLock (DEPLOYMENT_PQCL enforcement)
+    const int m_end_height;
     std::map<int, std::optional<CoinbaseChainLock>> m_cache;
 
 public:
-    CoinbaseChainLockReader(const CBlockIndex* tip, const node::BlockManager& blockman) : m_tip(tip), m_blockman(blockman) {}
+    CoinbaseChainLockReader(const CBlockIndex* tip, const node::BlockManager& blockman,
+                            int end_height = std::numeric_limits<int>::max()) :
+        m_tip(tip), m_blockman(blockman), m_end_height(end_height)
+    {
+    }
     std::optional<CoinbaseChainLock> Read(int carrier_height);
     /** First certificate at or above minimum_height, limited by maximum_height. */
     std::optional<CoinbaseChainLock> Find(int minimum_height, int maximum_height);

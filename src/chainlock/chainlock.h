@@ -11,6 +11,8 @@
 #include <sync.h>
 #include <uint256.h>
 
+#include <atomic>
+
 class CBlockIndex;
 class CSporkManager;
 class uint256;
@@ -57,8 +59,16 @@ private:
 
     chainlock::ChainLockSig bestChainLockWithKnownBlock GUARDED_BY(cs);
 
+    //! ChainLocks at the tip are certificates of masternode attestations (DEPLOYMENT_PQCL).
+    //! A spork is a message signed with a key certificates exist to do without, so it
+    //! cannot switch them off.
+    std::atomic<bool> m_certificates_enforced{false};
+
 public:
     explicit Chainlocks(const CSporkManager& sporkman);
+
+    void SetCertificatesEnforced(bool enforced) { m_certificates_enforced = enforced; }
+    [[nodiscard]] bool CertificatesEnforced() const { return m_certificates_enforced; }
 
     [[nodiscard]] bool IsEnabled() const;
     [[nodiscard]] bool IsSigningEnabled() const;

@@ -164,6 +164,50 @@ std::optional<Consensus::LLMQParams> CChainParams::GetLLMQ(Consensus::LLMQType l
     return std::nullopt;
 }
 
+static void ApplyVersionBitsParameters(
+    Consensus::Params& consensus,
+    const std::unordered_map<Consensus::DeploymentPos, CChainParams::VersionBitsParameters>& parameters)
+{
+    for (const auto& [deployment_pos, version_bits_params] : parameters) {
+        consensus.vDeployments[deployment_pos].nStartTime = version_bits_params.start_time;
+        consensus.vDeployments[deployment_pos].nTimeout = version_bits_params.timeout;
+        consensus.vDeployments[deployment_pos].min_activation_height = version_bits_params.min_activation_height;
+        if (version_bits_params.window_size != -1) {
+            consensus.vDeployments[deployment_pos].nWindowSize = version_bits_params.window_size;
+        }
+        if (version_bits_params.threshold_start != -1) {
+            consensus.vDeployments[deployment_pos].nThresholdStart = version_bits_params.threshold_start;
+        }
+        if (version_bits_params.threshold_min != -1) {
+            consensus.vDeployments[deployment_pos].nThresholdMin = version_bits_params.threshold_min;
+        }
+        if (version_bits_params.falloff_coeff != -1) {
+            consensus.vDeployments[deployment_pos].nFalloffCoeff = version_bits_params.falloff_coeff;
+        }
+        if (version_bits_params.use_ehf != -1) {
+            consensus.vDeployments[deployment_pos].useEHF = version_bits_params.use_ehf > 0;
+        }
+    }
+}
+
+static void ApplyPQCLOptions(Consensus::PQCLParams& pqcl, const CChainParams::PQCLOptions& opts)
+{
+    const auto apply_quorum = [](Consensus::PQQuorumParams& quorum, const CChainParams::PQCLOptions::Quorum& shape) {
+        if (shape.size < 1 || shape.size > Consensus::MAX_PQ_QUORUM_SIZE || shape.threshold < 1 ||
+            shape.threshold > shape.size || shape.cycle_length < 1) {
+            throw std::runtime_error(strprintf("Invalid attestation quorum parameters for %s", quorum.name));
+        }
+        quorum.size = shape.size;
+        quorum.threshold = shape.threshold;
+        quorum.cycleLength = shape.cycle_length;
+    };
+    if (opts.scheme) pqcl.scheme = *opts.scheme;
+    if (opts.chainlocks) apply_quorum(pqcl.chainlocks, *opts.chainlocks);
+    if (opts.platform) apply_quorum(pqcl.platform, *opts.platform);
+    if (opts.enforce_delay) pqcl.enforceDelay = *opts.enforce_delay;
+    if (opts.freeze_delay) pqcl.freezeDelay = *opts.freeze_delay;
+}
+
 /**
  * Main network on which people trade goods and services.
  */
@@ -239,6 +283,12 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nThresholdMin = 2420;       // 60% of 4032
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
+
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.chainlocks = Consensus::PQ_100_75;
+        consensus.pqcl.platform = Consensus::PQ_100_67_EVO;
 
         consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000c15981a81af44a6abe1a"); // 2563000
         consensus.defaultAssumeValid = uint256S("0x000000000000000346a1804da4832b0b69dd9a7f96b14c7cb54585a9ac6ae98f"); // 2563000
@@ -451,6 +501,12 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.chainlocks = Consensus::PQ_50_38;
+        consensus.pqcl.platform = Consensus::PQ_25_17_EVO;
+
         consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000000003ed573a939487fc"); // 1550000
         consensus.defaultAssumeValid = uint256S("0x000000116cd3c11d44c88cbc0a26804bd277a5d790f684ec3a8aaa820690318c"); // 1550000
 
@@ -635,6 +691,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.chainlocks = Consensus::PQ_DEVNET;
+        consensus.pqcl.platform = Consensus::PQ_DEVNET_EVO;
+        consensus.pqcl.minXmssHeight = 10; // keys that take a second to generate
+
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
 
@@ -700,6 +763,8 @@ public:
         UpdateDevnetLLMQMnhf(opts);
         UpdateLLMQDevnetParameters(opts);
         UpdateDevnetPowTargetSpacing(opts);
+        ApplyVersionBitsParameters(consensus, opts.version_bits_parameters);
+        ApplyPQCLOptions(consensus.pqcl, opts.pqcl);
 
         fDefaultConsistencyChecks = false;
         fRequireRoutableExternalIP = true;
@@ -931,6 +996,13 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;                 // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.chainlocks = Consensus::PQ_TEST;
+        consensus.pqcl.platform = Consensus::PQ_TEST_EVO;
+        consensus.pqcl.minXmssHeight = 10; // keys that take a second to generate
+
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
 
@@ -1098,26 +1170,8 @@ private:
             } // no default case, so the compiler can warn about missing cases
         }
 
-        for (const auto& [deployment_pos, version_bits_params] : opts.version_bits_parameters) {
-            consensus.vDeployments[deployment_pos].nStartTime = version_bits_params.start_time;
-            consensus.vDeployments[deployment_pos].nTimeout = version_bits_params.timeout;
-            consensus.vDeployments[deployment_pos].min_activation_height = version_bits_params.min_activation_height;
-            if (version_bits_params.window_size != -1) {
-                consensus.vDeployments[deployment_pos].nWindowSize = version_bits_params.window_size;
-            }
-            if (version_bits_params.threshold_start != -1) {
-                consensus.vDeployments[deployment_pos].nThresholdStart = version_bits_params.threshold_start;
-            }
-            if (version_bits_params.threshold_min != -1) {
-                consensus.vDeployments[deployment_pos].nThresholdMin = version_bits_params.threshold_min;
-            }
-            if (version_bits_params.falloff_coeff != -1) {
-                consensus.vDeployments[deployment_pos].nFalloffCoeff = version_bits_params.falloff_coeff;
-            }
-            if (version_bits_params.use_ehf != -1) {
-                consensus.vDeployments[deployment_pos].useEHF = version_bits_params.use_ehf > 0;
-            }
-        }
+        ApplyVersionBitsParameters(consensus, opts.version_bits_parameters);
+        ApplyPQCLOptions(consensus.pqcl, opts.pqcl);
     }
 
     /**

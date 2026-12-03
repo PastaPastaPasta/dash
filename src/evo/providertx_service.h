@@ -47,6 +47,9 @@ interfaces::ProviderTxResult<interfaces::ProviderTxSubmission> UpdateRegistrar(
 
 interfaces::ProviderTxResult<interfaces::ProviderTxSubmission> Revoke(node::NodeContext& node, interfaces::Wallet& wallet,
                                                                       const interfaces::ProviderRevokeRequest& request);
+//! Registers or replaces a masternode's attestation key (ProUpAttTx, DEPLOYMENT_PQCL)
+interfaces::ProviderTxResult<interfaces::ProviderTxSubmission> UpdateAttestationKey(
+    node::NodeContext& node, interfaces::Wallet& wallet, const interfaces::ProviderAttestationRequest& request);
 
 interfaces::ProviderTxResult<interfaces::PreparedSharedRegistration> PrepareSharedRegistration(
     node::NodeContext& node, const interfaces::SharedRegistrationRequest& request);

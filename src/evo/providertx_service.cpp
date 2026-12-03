@@ -13,6 +13,7 @@
 #include <evo/evochainstate.h>
 #include <evo/netinfo.h>
 #include <evo/providertx.h>
+#include <pqattest/protx.h>
 #include <evo/sharedcollateral.h>
 #include <evo/specialtx.h>
 #include <evo/specialtxman.h>
@@ -52,6 +53,7 @@ using interfaces::ProviderNetInfo;
 using interfaces::ProviderPayout;
 using interfaces::ProviderPlatformEndpoints;
 using interfaces::ProviderRegistrationRequest;
+using interfaces::ProviderAttestationRequest;
 using interfaces::ProviderRevokeRequest;
 using interfaces::ProviderTxError;
 using interfaces::ProviderTxErrorCode;
@@ -1124,6 +1126,62 @@ ProviderTxResult<ProviderTxSubmission> Revoke(node::NodeContext& node, Wallet& w
     if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
     tx = std::get<CMutableTransaction>(std::move(funded_result));
     SignPayload(tx, payload, request.operator_key);
+    SetTxPayload(tx, payload);
+    return Finish(node, wallet, tx, request.submit);
+}
+
+ProviderTxResult<ProviderTxSubmission> UpdateAttestationKey(node::NodeContext& node, Wallet& wallet,
+                                                            const ProviderAttestationRequest& request)
+{
+    if (auto error{CheckDestination(request.fee_source, "fee source")}) return *error;
+
+    const ChainSnapshot chain_snapshot{SnapshotChain(node, request.pro_tx_hash, std::nullopt)};
+    if (auto error{CheckWallet(wallet)}) return *error;
+    const auto& dmn{chain_snapshot.dmn};
+    if (!dmn) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
+    }
+
+    CProUpAttTx payload;
+    payload.proTxHash = request.pro_tx_hash;
+    payload.key = request.key;
+    payload.vchPopSig = request.pop_sig;
+    if (request.operator_key.IsValid()) {
+        if (request.operator_key.GetPublicKey() != dmn->pdmnState->pubKeyOperator.Get()) {
+            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                         "the operator key does not belong to the registered public key");
+        }
+        if (auto error{RequireV19ForOperatorSignature(chain_snapshot)}) return *error;
+        payload.authType = CProUpAttTx::AUTH_OPERATOR;
+        // Sized now so that the fee covers the signature added after funding
+        payload.vchAuthSig.assign(CBLSSignature::SerSize, 0);
+    } else {
+        if (request.rotate_sig.empty()) {
+            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                         "an operator key or an authorisation by the replaced attestation key is required");
+        }
+        payload.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+        payload.vchAuthSig = request.rotate_sig;
+    }
+
+    CTxDestination fund_destination;
+    if (auto error{ResolveFeeSource(request.fee_source, dmn->pdmnState->scriptOperatorPayout, *dmn->pdmnState,
+                                    "No payout or fee source addresses found, can't register an attestation key",
+                                    fund_destination)}) {
+        return *error;
+    }
+
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = TRANSACTION_PROVIDER_UPDATE_ATTESTATION;
+    auto funded_result{Fund(wallet, std::move(tx), payload, fund_destination)};
+    if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
+    tx = std::get<CMutableTransaction>(std::move(funded_result));
+    UpdateInputsHash(tx, payload);
+    if (payload.authType == CProUpAttTx::AUTH_OPERATOR) {
+        payload.vchAuthSig = request.operator_key.Sign(::SerializeSigHash(payload)).ToByteVector(BLSScheme::Basic);
+    }
     SetTxPayload(tx, payload);
     return Finish(node, wallet, tx, request.submit);
 }

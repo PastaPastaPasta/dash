@@ -1,0 +1,60 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_PQATTEST_SIGNER_H
+#define BITCOIN_PQATTEST_SIGNER_H
+
+#include <sync.h>
+#include <uint256.h>
+
+#include <functional>
+#include <string>
+
+class CActiveMasternodeManager;
+class CBlockIndex;
+class ChainstateManager;
+struct MessageProcessingResult;
+
+namespace pqattest {
+class KeyStore;
+class Manager;
+
+/** The masternode's side of ChainLock certificates: attests the blocks the
+ *  ChainLock signer found safe, if this masternode is a member of the block's
+ *  attestation quorum and holds the key the masternode list names for it. */
+class Signer
+{
+    const ChainstateManager& m_chainman;
+    const CActiveMasternodeManager& m_nodeman;
+    Manager& m_manager;
+    KeyStore& m_keystore;
+    //! Relays what the manager accepted (set once the peer manager exists)
+    std::function<void(MessageProcessingResult&&)> m_relay;
+
+    Mutex m_mutex;
+    int m_last_height GUARDED_BY(m_mutex){-1};
+    uint256 m_last_hash GUARDED_BY(m_mutex);
+    std::string m_last_status GUARDED_BY(m_mutex){"idle"};
+
+public:
+    Signer(const ChainstateManager& chainman, const CActiveMasternodeManager& nodeman, Manager& manager,
+           KeyStore& keystore) :
+        m_chainman{chainman}, m_nodeman{nodeman}, m_manager{manager}, m_keystore{keystore}
+    {
+    }
+
+    void SetRelay(std::function<void(MessageProcessingResult&&)> relay) { m_relay = std::move(relay); }
+
+    /** Attests `tip`. The caller has established that the block is safe to
+     *  lock. Does nothing if this masternode is not in the quorum, has no key
+     *  for it, or already attested this block. */
+    void Attest(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /** Why the last attestation attempt ended as it did, for RPC. */
+    [[nodiscard]] std::string LastStatus() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+};
+
+} // namespace pqattest
+
+#endif // BITCOIN_PQATTEST_SIGNER_H

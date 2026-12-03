@@ -11,6 +11,7 @@
 #include <evo/providertx.h>
 #include <evo/types.h>
 #include <netaddress.h>
+#include <pqattest/attkey.h>
 #include <pubkey.h>
 #include <script/script.h>
 #include <util/helpers.h>
@@ -78,6 +79,13 @@ public:
     uint16_t platformP2PPort{0};
     uint16_t platformHTTPPort{0};
 
+    //! Post-quantum attestation keys, at most one per scheme (ProUpAttTx)
+    pqattest::CAttestationKeySet attKeys;
+
+    //! Set in the serialized nVersion when attestation keys follow the other fields. States
+    //! without attestation keys keep the encoding they had before the keys existed.
+    static constexpr int SER_ATTESTATION_KEYS_FLAG{0x10000};
+
 public:
     CDeterministicMNState() = default;
     explicit CDeterministicMNState(const CProRegTx& proTx) :
@@ -101,8 +109,11 @@ public:
 
     SERIALIZE_METHODS(CDeterministicMNState, obj)
     {
+        int ser_version{0};
+        SER_WRITE(obj, ser_version = obj.nVersion | (obj.attKeys.empty() ? 0 : SER_ATTESTATION_KEYS_FLAG));
+        READWRITE(ser_version);
+        SER_READ(obj, obj.nVersion = ser_version & ~SER_ATTESTATION_KEYS_FLAG);
         READWRITE(
-            obj.nVersion,
             obj.nRegisteredHeight,
             obj.nLastPaidHeight,
             obj.nConsecutivePayments,
@@ -130,6 +141,14 @@ public:
             READWRITE(
             obj.platformP2PPort,
             obj.platformHTTPPort);
+        }
+        if (ser_version & SER_ATTESTATION_KEYS_FLAG) {
+            READWRITE(obj.attKeys);
+            if (obj.attKeys.empty()) {
+                throw std::ios_base::failure("attestation key flag set without keys");
+            }
+        } else {
+            SER_READ(obj, obj.attKeys.Clear());
         }
     }
 
@@ -210,6 +229,7 @@ public:
         Field_shares = 0x100000,
         Field_nEarlyPeriodBlocks = 0x200000,
         Field_nEarlyPenalty = 0x400000,
+        Field_attKeys = 0x800000,
     };
 
 private:
@@ -245,7 +265,8 @@ private:
         DMN_STATE_MEMBER(nConsecutivePayments),
         DMN_STATE_MEMBER(platformNodeID),
         DMN_STATE_MEMBER(platformP2PPort),
-        DMN_STATE_MEMBER(platformHTTPPort)
+        DMN_STATE_MEMBER(platformHTTPPort),
+        DMN_STATE_MEMBER(attKeys)
     );
 #undef DMN_STATE_MEMBER
 

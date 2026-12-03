@@ -19,6 +19,7 @@
 #include <llmq/debug.h>
 #include <llmq/signing.h>
 #include <llmq/snapshot.h>
+#include <pqattest/protx.h>
 #include <rpc/util.h>
 #include <tinyformat.h>
 #include <util/check.h>
@@ -39,6 +40,9 @@ const std::map<std::string, RPCResult> RPCRESULT_MAP{{
         {RPCResult::Type::ARR, "platform_https", /*optional=*/true, "Addresses used for Platform HTTPS API",
             {{RPCResult::Type::STR, "address", ""}}},
     }}},
+    {"attestationKeys",
+        {RPCResult::Type::ARR, "attestationKeys", "Post-quantum attestation keys, one per signature scheme",
+            {pqattest::AttestationKeyJsonHelp("")}}},
     RESULT_MAP_ENTRY("collateralAddress", RPCResult::Type::STR, "Dash address used for collateral"),
     RESULT_MAP_ENTRY("collateralHash", RPCResult::Type::STR_HEX, "Collateral transaction hash"),
     RESULT_MAP_ENTRY("collateralIndex", RPCResult::Type::NUM, "Collateral transaction output index"),
@@ -200,6 +204,7 @@ RPCResult CDeterministicMNState::GetJsonHelp(const std::string& key, bool option
         GetRpcResult("earlyPenalty", /*optional=*/true),
         GetRpcResult("pubKeyOperator"),
         GetRpcResult("operatorPayoutAddress", /*optional=*/true),
+        GetRpcResult("attestationKeys", /*optional=*/true),
     }};
 }
 
@@ -231,6 +236,7 @@ RPCResult CDeterministicMNStateDiff::GetJsonHelp(const std::string& key, bool op
         GetRpcResult("platformP2PPort", /*optional=*/true),
         GetRpcResult("platformHTTPPort", /*optional=*/true),
         GetRpcResult("addresses", /*optional=*/true),
+        GetRpcResult("attestationKeys", /*optional=*/true),
     }};
 }
 
@@ -307,6 +313,34 @@ RPCResult CProUpShareTx::GetJsonHelp(const std::string& key, bool optional)
         GetRpcResult("inputsHash"),
     }};
 }
+
+RPCResult CProUpAttTx::GetJsonHelp(const std::string& key, bool optional)
+{
+    return {RPCResult::Type::OBJ, key, optional, key.empty() ? "" : "The masternode attestation key update special transaction",
+    {
+        GetRpcResult("version"),
+        GetRpcResult("proTxHash"),
+        pqattest::AttestationKeyJsonHelp("attestationKey"),
+        GetRpcResult("inputsHash"),
+        {RPCResult::Type::NUM, "authType", "How the update is authorised: 0 by the operator key, 1 by the attestation key it replaces"},
+    }};
+}
+
+namespace pqattest {
+RPCResult AttestationKeyJsonHelp(const std::string& key)
+{
+    return {RPCResult::Type::OBJ, key, key.empty() ? "" : "The attestation key",
+    {
+        {RPCResult::Type::STR, "scheme", "Signature scheme: mldsa65 or xmss"},
+        {RPCResult::Type::NUM, "schemeId", "Scheme byte"},
+        {RPCResult::Type::STR_HEX, "keyId", "Hash identifying the public key"},
+        {RPCResult::Type::NUM, "startHeight", "First block height the key attests (0 for stateless schemes)"},
+        {RPCResult::Type::NUM, "xmssHeight", /*optional=*/true, "XMSS tree height"},
+        {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last block height an XMSS key can attest"},
+        {RPCResult::Type::STR_HEX, "pubKey", "The public key"},
+    }};
+}
+} // namespace pqattest
 
 RPCResult CProUpSharedRegTx::GetJsonHelp(const std::string& key, bool optional)
 {
@@ -387,6 +421,7 @@ RPCResult CSimplifiedMNListEntry::GetJsonHelp(const std::string& key, bool optio
         GetRpcResult("payouts", /*optional=*/true),
         GetRpcResult("shares", /*optional=*/true),
         GetRpcResult("operatorPayoutAddress", /*optional=*/true),
+        GetRpcResult("attestationKeys", /*optional=*/true),
     }};
 }
 

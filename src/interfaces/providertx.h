@@ -5,6 +5,7 @@
 #ifndef BITCOIN_INTERFACES_PROVIDERTX_H
 #define BITCOIN_INTERFACES_PROVIDERTX_H
 
+#include <pqattest/attkey.h>
 #include <addresstype.h>
 #include <bls/bls.h>
 #include <consensus/amount.h>
@@ -139,6 +140,20 @@ struct ProviderRevokeRequest {
     uint256 pro_tx_hash;
     CBLSSecretKey operator_key;
     uint16_t reason{0};
+    std::optional<CTxDestination> fee_source;
+    bool submit{true};
+};
+
+//! Registers or replaces a masternode's post-quantum attestation key (ProUpAttTx)
+struct ProviderAttestationRequest {
+    uint256 pro_tx_hash;
+    pqattest::CAttestationKey key;
+    //! The key's proof of possession for this masternode
+    std::vector<uint8_t> pop_sig;
+    //! Authorises the update until registration by operator key is frozen
+    CBLSSecretKey operator_key;
+    //! Authorises the update from then on: the replaced key's signature (used when operator_key is invalid)
+    std::vector<uint8_t> rotate_sig;
     std::optional<CTxDestination> fee_source;
     bool submit{true};
 };

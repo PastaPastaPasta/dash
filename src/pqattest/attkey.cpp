@@ -1,0 +1,209 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <pqattest/attkey.h>
+
+#include <consensus/params.h>
+#include <hash.h>
+#include <tinyformat.h>
+#include <util/strencodings.h>
+
+#include <univalue.h>
+
+#include <algorithm>
+
+namespace pqattest {
+namespace {
+Span<const uint8_t> ContextBytes()
+{
+    return {reinterpret_cast<const uint8_t*>(MLDSA_CONTEXT.data()), MLDSA_CONTEXT.size()};
+}
+
+Span<const uint8_t> HashBytes(const uint256& hash) { return {hash.begin(), hash.size()}; }
+} // namespace
+
+CAttestationKey::CAttestationKey(uint8_t scheme, int32_t start_height, std::vector<uint8_t> pubkey) :
+    m_scheme{scheme},
+    m_start_height{start_height},
+    m_pubkey{std::move(pubkey)}
+{
+    UpdateId();
+}
+
+void CAttestationKey::UpdateId()
+{
+    m_id = (HashWriter{} << m_scheme << m_pubkey).GetHash();
+}
+
+bool CAttestationKey::IsWellFormed() const
+{
+    if (!IsValidScheme(m_scheme) || !IsWellFormedPubKey(GetScheme(), m_pubkey)) return false;
+    switch (GetScheme()) {
+    case Scheme::MLDSA65:
+        return m_start_height == 0;
+    case Scheme::XMSS:
+        return m_start_height >= 0;
+    }
+    return false;
+}
+
+std::optional<int> CAttestationKey::XmssHeight() const
+{
+    if (m_scheme != static_cast<uint8_t>(Scheme::XMSS)) return std::nullopt;
+    return xmss::HeightFromPubKey(m_pubkey);
+}
+
+size_t CAttestationKey::SignatureSize() const
+{
+    if (!IsValidScheme(m_scheme)) return 0;
+    return pqattest::SignatureSize(GetScheme(), m_pubkey);
+}
+
+int64_t CAttestationKey::LastHeight() const
+{
+    if (const auto height{XmssHeight()}) {
+        return int64_t{m_start_height} + xmss::LeafCount(*height) - XMSS_MANAGEMENT_LEAVES - 1;
+    }
+    return std::numeric_limits<int64_t>::max();
+}
+
+bool CAttestationKey::CoversHeights(int first, int last) const
+{
+    return IsWellFormed() && first <= last && first >= m_start_height && int64_t{last} <= LastHeight();
+}
+
+std::optional<uint32_t> CAttestationKey::LeafForHeight(int height) const
+{
+    if (!XmssHeight() || !CoversHeights(height, height)) return std::nullopt;
+    return XMSS_MANAGEMENT_LEAVES + static_cast<uint32_t>(height - m_start_height);
+}
+
+std::string CAttestationKey::ToString() const
+{
+    return strprintf("CAttestationKey(scheme=%d, startHeight=%d, id=%s)", m_scheme, m_start_height, m_id.ToString());
+}
+
+UniValue CAttestationKey::ToJson() const
+{
+    UniValue obj{UniValue::VOBJ};
+    obj.pushKV("scheme", IsValidScheme(m_scheme) ? std::string{SchemeName(GetScheme())} : strprintf("unknown-%d", m_scheme));
+    obj.pushKV("schemeId", m_scheme);
+    obj.pushKV("keyId", m_id.ToString());
+    obj.pushKV("startHeight", m_start_height);
+    if (const auto height{XmssHeight()}) {
+        obj.pushKV("xmssHeight", *height);
+        obj.pushKV("lastHeight", LastHeight());
+    }
+    obj.pushKV("pubKey", HexStr(m_pubkey));
+    return obj;
+}
+
+const CAttestationKey* CAttestationKeySet::Get(uint8_t scheme) const
+{
+    for (const auto& key : m_keys) {
+        if (key->SchemeByte() == scheme) return key.get();
+    }
+    return nullptr;
+}
+
+void CAttestationKeySet::Set(CAttestationKey key)
+{
+    auto shared{std::make_shared<const CAttestationKey>(std::move(key))};
+    const auto pos{std::ranges::lower_bound(m_keys, shared->SchemeByte(), {},
+                                            [](const auto& existing) { return existing->SchemeByte(); })};
+    if (pos != m_keys.end() && (*pos)->SchemeByte() == shared->SchemeByte()) {
+        *pos = std::move(shared);
+    } else {
+        m_keys.insert(pos, std::move(shared));
+    }
+}
+
+bool operator==(const CAttestationKeySet& a, const CAttestationKeySet& b)
+{
+    return std::ranges::equal(a.m_keys, b.m_keys, [](const auto& x, const auto& y) { return x == y || *x == *y; });
+}
+
+std::string CAttestationKeySet::ToString() const
+{
+    std::string out{"["};
+    for (const auto& key : m_keys) {
+        if (out.size() > 1) out += ", ";
+        out += key->ToString();
+    }
+    return out + "]";
+}
+
+UniValue CAttestationKeySet::ToJson() const
+{
+    UniValue arr{UniValue::VARR};
+    for (const auto& key : m_keys) arr.push_back(key->ToJson());
+    return arr;
+}
+
+uint256 ChainId(const Consensus::Params& params)
+{
+    return params.hashDevnetGenesisBlock.IsNull() ? params.hashGenesisBlock : params.hashDevnetGenesisBlock;
+}
+
+uint256 AttestationHash(const uint256& chain_id, int32_t height, const uint256& block_hash)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/attest/v1"} << chain_id << height << block_hash).GetHash();
+}
+
+uint256 PopHash(const uint256& chain_id, const uint256& pro_tx_hash, const CAttestationKey& key)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/pop/v1"} << chain_id << pro_tx_hash << key).GetHash();
+}
+
+uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& old_key_id,
+                   const CAttestationKey& new_key)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/rotate/v1"} << chain_id << pro_tx_hash << old_key_id
+                         << new_key.GetId() << new_key.StartHeight())
+        .GetHash();
+}
+
+uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const uint256& request_id,
+                       const uint256& msg_hash)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/sign/v1"} << chain_id << domain << request_id << msg_hash).GetHash();
+}
+
+bool VerifyAttestation(const CAttestationKey& key, const uint256& chain_id, int32_t height, const uint256& block_hash,
+                       Span<const uint8_t> sig)
+{
+    if (!key.CoversHeights(height, height)) return false;
+    const uint256 msg{AttestationHash(chain_id, height, block_hash)};
+    switch (key.GetScheme()) {
+    case Scheme::MLDSA65:
+        return mldsa65::Verify(key.PubKey(), HashBytes(msg), ContextBytes(), sig);
+    case Scheme::XMSS: {
+        const auto leaf{key.LeafForHeight(height)};
+        return leaf && xmss::LeafIndex(sig) == *leaf && xmss::Verify(key.PubKey(), HashBytes(msg), sig);
+    }
+    }
+    return false;
+}
+
+bool VerifyManagement(const CAttestationKey& key, const uint256& msg_hash, Span<const uint8_t> sig)
+{
+    if (!key.IsWellFormed()) return false;
+    switch (key.GetScheme()) {
+    case Scheme::MLDSA65:
+        return mldsa65::Verify(key.PubKey(), HashBytes(msg_hash), ContextBytes(), sig);
+    case Scheme::XMSS: {
+        const auto leaf{xmss::LeafIndex(sig)};
+        return leaf && *leaf < XMSS_MANAGEMENT_LEAVES && xmss::Verify(key.PubKey(), HashBytes(msg_hash), sig);
+    }
+    }
+    return false;
+}
+
+bool VerifyDomainSignature(const CAttestationKey& key, const uint256& sign_hash, Span<const uint8_t> sig)
+{
+    if (!key.IsWellFormed() || key.GetScheme() != Scheme::MLDSA65) return false;
+    return mldsa65::Verify(key.PubKey(), HashBytes(sign_hash), ContextBytes(), sig);
+}
+
+} // namespace pqattest

@@ -17,6 +17,7 @@
 #include <masternode/sync.h>
 #include <msg_result.h>
 #include <node/interface_ui.h>
+#include <pqattest/deployment.h>
 #include <scheduler.h>
 #include <stats/client.h>
 #include <txmempool.h>
@@ -136,10 +137,35 @@ MessageProcessingResult ChainlockHandler::ProcessCoinbaseChainLock(const CBlock&
     return ProcessNewChainLock(/*from=*/-1, clsig, qman, ::SerializeHash(clsig));
 }
 
+bool ChainlockHandler::IsCertificateHeight(int height) const
+{
+    const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip())};
+    return pqattest::GetStages(tip, m_chainman).Enforced(height);
+}
+
+void ChainlockHandler::ProcessCertificateLock(const chainlock::ChainLockSig& lock, const uint256& lock_id,
+                                              const CBlockIndex* pindex)
+{
+    CheckActiveState();
+    if (!m_chainlocks.UpdateBestChainlock(lock_id, lock, pindex)) return;
+    if (pindex == nullptr) return;
+    scheduler->scheduleFromNow(
+        [&]() {
+            CheckActiveState();
+            EnforceBestChainLock();
+        },
+        std::chrono::seconds{0});
+    LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- processed new certificate lock (%s)\n", __func__,
+             lock.ToString());
+}
+
 MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from, const chainlock::ChainLockSig& clsig,
                                                               const llmq::CQuorumManager& qman, const uint256& hash)
 {
     CheckActiveState();
+
+    // Once certificates are enforced, a BLS signature is not a ChainLock for these heights.
+    if (IsCertificateHeight(clsig.getHeight())) return {};
 
     {
         LOCK(cs);

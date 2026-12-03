@@ -29,6 +29,7 @@
 #include <evo/specialtx.h>
 #include <evo/assetlocktx.h>
 #include <evo/providertx.h>
+#include <pqattest/protx.h>
 #include <evo/deterministicmns.h>
 #include <instantsend/instantsend.h>
 
@@ -719,6 +720,14 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
         if (dmn->pdmnState->pubKeyOperator != proTx.pubKeyOperator) {
             newit->isKeyChangeProTx = true;
         }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
+        auto proTx = *Assert(GetTxPayload<CProUpAttTx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+        // An update the operator authorised is evicted when the operator key changes
+        if (auto dmn = DMNManager().GetListAtChainTip().GetMN(proTx.proTxHash);
+            dmn && proTx.authType == CProUpAttTx::AUTH_OPERATOR) {
+            newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
+        }
     }
 }
 
@@ -850,6 +859,9 @@ void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
         auto proTx = *Assert(GetTxPayload<CProUpSharedRegTx>(tx));
         eraseProTxRef(proTx.proTxHash, tx_hash);
         mapProTxBlsPubKeyHashes.erase(proTx.OperatorKey().GetHash());
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
+        auto proTx = *Assert(GetTxPayload<CProUpAttTx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
     }
 }
 
@@ -1336,6 +1348,27 @@ void CTxMemPool::removeProTxConflicts(const CTransaction& tx, const CDeterminist
         removeProTxPubKeyConflicts(tx, operator_key_hash);
         removeProTxKeyChangedConflicts(tx, opt_proTx->proTxHash, operator_key_hash);
         removeProTxVotingPayeeConflicts(opt_proTx->proTxHash, opt_proTx->keyIDVoting, TRANSACTION_PROVIDER_UPDATE_SHARE);
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
+        const auto opt_proTx = GetTxPayload<CProUpAttTx>(tx);
+        if (!opt_proTx) {
+            LogPrint(BCLog::MEMPOOL, "%s: ERROR: Invalid transaction payload, tx: %s\n", __func__, tx_hash.ToString());
+            return;
+        }
+        // Another pending attestation key update of this masternode was authorised against
+        // the state this one just changed
+        std::set<uint256> conflicting;
+        for (auto its = mapProTxRefs.equal_range(opt_proTx->proTxHash); its.first != its.second; ++its.first) {
+            const auto txit = mapTx.find(its.first->second);
+            if (txit != mapTx.end() && txit->GetTx().nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION &&
+                txit->GetTx().GetHash() != tx_hash) {
+                conflicting.emplace(txit->GetTx().GetHash());
+            }
+        }
+        for (const auto& hash : conflicting) {
+            if (const auto txit = mapTx.find(hash); txit != mapTx.end()) {
+                removeRecursive(txit->GetTx(), MemPoolRemovalReason::CONFLICT);
+            }
+        }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
         const auto opt_proTx = GetTxPayload<CProUpShareTx>(tx);
         if (!opt_proTx) {
@@ -1941,6 +1974,21 @@ bool CTxMemPool::existsProviderTxConflict(const CTransaction &tx) const {
                     other && dest == CTxDestination(PKHash(other->keyIDVoting))) {
                     return true;
                 }
+            }
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
+        const auto opt_proTx = GetTxPayload<CProUpAttTx>(tx);
+        if (!opt_proTx) {
+            LogPrint(BCLog::MEMPOOL, "%s: ERROR: Invalid transaction payload, tx: %s\n", __func__, tx_hash.ToString());
+            return true; // i.e. can't decode payload == conflict
+        }
+        // One pending attestation key update per masternode: a second one would be ignored
+        // by whichever block mines both
+        for (auto its = mapProTxRefs.equal_range(opt_proTx->proTxHash); its.first != its.second; ++its.first) {
+            const auto txit = mapTx.find(its.first->second);
+            if (txit != mapTx.end() && txit->GetTx().nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION &&
+                txit->GetTx().GetHash() != tx_hash) {
+                return true;
             }
         }
     }

@@ -28,6 +28,56 @@
 #include <stdexcept>
 #include <vector>
 
+static void ReadVersionBitsArgs(
+    const ArgsManager& args,
+    std::unordered_map<Consensus::DeploymentPos, CChainParams::VersionBitsParameters>& version_bits_parameters);
+
+static int ParsePQCLInt(const std::string& value, const std::string& what)
+{
+    int32_t parsed;
+    if (!ParseInt32(value, &parsed)) {
+        throw std::runtime_error(strprintf("Invalid %s (%s)", what, value));
+    }
+    return parsed;
+}
+
+static void ReadPQCLArgs(const ArgsManager& args, CChainParams::PQCLOptions& options)
+{
+    if (args.IsArgSet("-pqclparams")) {
+        const std::vector<std::string> params{SplitString(args.GetArg("-pqclparams", ""), ':')};
+        if (params.size() < 4 || params.size() > 6) {
+            throw std::runtime_error("-pqclparams malformed, expecting "
+                                     "<scheme>:<size>:<threshold>:<cycle>(:<enforce_delay>(:<freeze_delay>))");
+        }
+        if (params[0] == "mldsa65") {
+            options.scheme = 1;
+        } else if (params[0] == "xmss") {
+            options.scheme = 2;
+        } else {
+            throw std::runtime_error(strprintf("Invalid -pqclparams scheme (%s), expecting mldsa65 or xmss", params[0]));
+        }
+        options.chainlocks = CChainParams::PQCLOptions::Quorum{ParsePQCLInt(params[1], "-pqclparams size"),
+                                                               ParsePQCLInt(params[2], "-pqclparams threshold"),
+                                                               ParsePQCLInt(params[3], "-pqclparams cycle")};
+        if (params.size() > 4) options.enforce_delay = ParsePQCLInt(params[4], "-pqclparams enforce_delay");
+        if (params.size() > 5) options.freeze_delay = ParsePQCLInt(params[5], "-pqclparams freeze_delay");
+        if ((options.enforce_delay && *options.enforce_delay < -1) || (options.freeze_delay && *options.freeze_delay < -1)) {
+            throw std::runtime_error("-pqclparams delays must be -1 (never) or a number of blocks");
+        }
+        LogPrintf("Setting pqcl parameters to %s\n", args.GetArg("-pqclparams", ""));
+    }
+    if (args.IsArgSet("-pqclplatformparams")) {
+        const std::vector<std::string> params{SplitString(args.GetArg("-pqclplatformparams", ""), ':')};
+        if (params.size() != 3) {
+            throw std::runtime_error("-pqclplatformparams malformed, expecting <size>:<threshold>:<cycle>");
+        }
+        options.platform = CChainParams::PQCLOptions::Quorum{ParsePQCLInt(params[0], "-pqclplatformparams size"),
+                                                             ParsePQCLInt(params[1], "-pqclplatformparams threshold"),
+                                                             ParsePQCLInt(params[2], "-pqclplatformparams cycle")};
+        LogPrintf("Setting pqcl platform quorum parameters to %s\n", args.GetArg("-pqclplatformparams", ""));
+    }
+}
+
 static void ReadRegTestActivationArgs(const ArgsManager& args, CChainParams::RegTestOptions& options)
 {
     for (const std::string& arg : args.GetArgs("-testactivationheight")) {
@@ -50,6 +100,13 @@ static void ReadRegTestActivationArgs(const ArgsManager& args, CChainParams::Reg
         }
     }
 
+    ReadVersionBitsArgs(args, options.version_bits_parameters);
+}
+
+static void ReadVersionBitsArgs(
+    const ArgsManager& args,
+    std::unordered_map<Consensus::DeploymentPos, CChainParams::VersionBitsParameters>& version_bits_parameters)
+{
     if (!args.IsArgSet("-vbparams")) return;
 
     for (const std::string& strDeployment : args.GetArgs("-vbparams")) {
@@ -99,7 +156,7 @@ static void ReadRegTestActivationArgs(const ArgsManager& args, CChainParams::Reg
             if (vDeploymentParams[0] == VersionBitsDeploymentInfo[j].name) {
                 // Optional Dash fields left at -1 keep any value set by an earlier -vbparams
                 // for the same deployment, as UpdateVersionBitsParameters() did before.
-                auto& entry = options.version_bits_parameters[Consensus::DeploymentPos(j)];
+                auto& entry = version_bits_parameters[Consensus::DeploymentPos(j)];
                 if (vbparams.window_size == -1) vbparams.window_size = entry.window_size;
                 if (vbparams.threshold_start == -1) vbparams.threshold_start = entry.threshold_start;
                 if (vbparams.threshold_min == -1) vbparams.threshold_min = entry.threshold_min;
@@ -215,6 +272,7 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     ReadRegTestLLMQTestArgs(args, options, Consensus::LLMQType::LLMQ_TEST_INSTANTSEND);
     ReadRegTestLLMQTestArgs(args, options, Consensus::LLMQType::LLMQ_TEST_PLATFORM);
     ReadRegTestLLMQInstantSendDIP0024Args(args, options);
+    ReadPQCLArgs(args, options.pqcl);
 }
 
 static void ReadDevNetSubsidyAndDiffArgs(const ArgsManager& args, CChainParams::DevNetOptions& options)
@@ -295,6 +353,8 @@ void ReadDevNetArgs(const ArgsManager& args, CChainParams::DevNetOptions& option
     }
     ReadDevNetLLMQDevnetParamsArgs(args, options);
     ReadDevNetPowTargetSpacingArgs(args, options);
+    ReadVersionBitsArgs(args, options.version_bits_parameters);
+    ReadPQCLArgs(args, options.pqcl);
 }
 
 static std::unique_ptr<const CChainParams> globalChainParams;
@@ -349,9 +409,11 @@ void SetupChainParamsOptions(ArgsManager& argsman)
     argsman.AddArg("-llmqtestparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_TEST quorum (default: 3:2, regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqtestplatformparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_TEST_PLATFORM quorum (default: 3:2, regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-minimumdifficultyblocks=<n>", "The number of blocks that can be mined with the minimum difficulty at the start of a chain (default: 0, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-pqclparams=<scheme>:<size>:<threshold>:<cycle>(:<enforce_delay>(:<freeze_delay>))", "Set the signature scheme (mldsa65 or xmss) and the quorum of ChainLock certificates, and how many blocks after activation of the pqcl deployment certificates are enforced and attestation key registration is frozen (-1: never, the default). (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-pqclplatformparams=<size>:<threshold>:<cycle>", "Set the attestation quorum of the Platform type. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-powtargetspacing=<n>", "Override the default PowTargetSpacing value in seconds (default: 2.5 minutes, devnet-only)", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-testactivationheight=name@height.", "Set the activation height of 'name' (bip147, bip34, dersig, cltv, csv, brr, dip0001, dip0008, dip0024, v19, v20, mn_rr, ipv4_optional). (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-vbparams=<deployment>:<start>:<end>(:min_activation_height(:<window>:<threshold/thresholdstart>(:<thresholdmin>:<falloffcoeff>:<mnactivation>)))",
-                 "Use given start/end times and min_activation_height for specified version bits deployment (regtest-only). "
+                 "Use given start/end times and min_activation_height for specified version bits deployment (devnet and regtest only). "
                  "Specifying window, threshold/thresholdstart, thresholdmin, falloffcoeff and mnactivation is optional.", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
 }

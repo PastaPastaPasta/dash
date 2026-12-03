@@ -1643,6 +1643,8 @@ std::chrono::microseconds GetObjectInterval(int invType)
         case MSG_QUORUM_RECOVERED_SIG:
             return 15s;
         case MSG_CLSIG:
+        case MSG_PQCL_ATT:
+        case MSG_PQCL_CERT:
             return 5s;
         case MSG_ISDLOCK:
             return 10s;
@@ -1664,6 +1666,8 @@ bool IsGetDataOnlyObject(int invType)
     // all have a legitimate unsolicited-push path.
     switch (invType) {
         case MSG_CLSIG:
+        case MSG_PQCL_ATT:
+        case MSG_PQCL_CERT:
         case MSG_QUORUM_FINAL_COMMITMENT:
         case MSG_QUORUM_CONTRIB:
         case MSG_QUORUM_COMPLAINT:
@@ -2511,6 +2515,8 @@ bool PeerManagerImpl::AlreadyHave(const CInv& inv)
 
     case MSG_GOVERNANCE_OBJECT:
     case MSG_GOVERNANCE_OBJECT_VOTE:
+    case MSG_PQCL_ATT:
+    case MSG_PQCL_CERT:
         for (const auto& handler : m_handlers) {
             if (handler->AlreadyHave(inv)) return true;
         }
@@ -3090,7 +3096,8 @@ void PeerManagerImpl::ProcessGetData(CNode& pfrom, Peer& peer, const std::atomic
 
         if (!push && (inv.type == MSG_CLSIG)) {
             chainlock::ChainLockSig o;
-            if (m_chainlocks.GetChainLockByHash(inv.hash, o)) {
+            // A lock established by a certificate has no signature to send (see MSG_PQCL_CERT)
+            if (m_chainlocks.GetChainLockByHash(inv.hash, o) && o.getSig().IsValid()) {
                 MakeAndPushMessage(pfrom, NetMsgType::CLSIG, o);
                 push = true;
             }
@@ -6740,10 +6747,16 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
 
                 // Send an inv for the best ChainLock we have
                 const auto& clsig = m_chainlocks.GetBestChainLock();
-                if (!clsig.IsNull()) {
+                if (!clsig.IsNull() && clsig.getSig().IsValid()) {
                     uint256 chainlockHash{::SerializeHash(clsig)};
                     tx_relay->m_tx_inventory_known_filter.insert(chainlockHash);
                     queueAndMaybePushInv(CInv(MSG_CLSIG, chainlockHash));
+                }
+                for (const auto& handler : m_handlers) {
+                    for (const CInv& best : handler->BestObjects()) {
+                        tx_relay->m_tx_inventory_known_filter.insert(best.hash);
+                        queueAndMaybePushInv(best);
+                    }
                 }
             }
 

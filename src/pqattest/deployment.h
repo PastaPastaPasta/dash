@@ -1,0 +1,47 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_PQATTEST_DEPLOYMENT_H
+#define BITCOIN_PQATTEST_DEPLOYMENT_H
+
+#include <limits>
+
+class CBlockIndex;
+class ChainstateManager;
+class VersionBitsCache;
+namespace Consensus {
+struct Params;
+} // namespace Consensus
+
+namespace pqattest {
+
+/** The three stages of DEPLOYMENT_PQCL as block heights on one chain.
+ *
+ *  activation:  attestation keys can be registered; certificates are produced
+ *               and relayed but nothing depends on them.
+ *  enforcement: a ChainLock of a block at or above this height is a
+ *               certificate; the coinbase carries no ChainLock.
+ *  freeze:      attestation keys are no longer authorised by the operator BLS
+ *               key, only by the key they replace.
+ *
+ *  A stage that is not reached on the chain, or never will be, is NEVER. */
+struct Stages {
+    static constexpr int NEVER{std::numeric_limits<int>::max()};
+    int activation{NEVER};
+    int enforcement{NEVER};
+    int freeze{NEVER};
+
+    [[nodiscard]] bool Active(int height) const { return height >= activation; }
+    [[nodiscard]] bool Enforced(int height) const { return height >= enforcement; }
+    [[nodiscard]] bool Frozen(int height) const { return height >= freeze; }
+};
+
+/** Stage heights as seen by the block after pindexPrev. All NEVER until that
+ *  block is one for which the deployment is active. */
+[[nodiscard]] Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params, VersionBitsCache& cache);
+[[nodiscard]] Stages GetStages(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
+
+} // namespace pqattest
+
+#endif // BITCOIN_PQATTEST_DEPLOYMENT_H

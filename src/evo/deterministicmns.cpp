@@ -46,10 +46,12 @@ uint64_t CDeterministicMN::GetInternalId() const
 CSimplifiedMNListEntry CDeterministicMN::to_sml_entry() const
 {
     const CDeterministicMNState& state{*pdmnState};
-    return CSimplifiedMNListEntry(proTxHash, state.confirmedHash, state.netInfo, state.pubKeyOperator,
-                                  state.keyIDVoting, !state.IsBanned(), state.platformHTTPPort, state.platformNodeID,
-                                  state.scriptPayout, GetOwnerPayouts(state), state.shares,
-                                  state.scriptOperatorPayout, state.nVersion, nType);
+    CSimplifiedMNListEntry entry(proTxHash, state.confirmedHash, state.netInfo, state.pubKeyOperator,
+                                 state.keyIDVoting, !state.IsBanned(), state.platformHTTPPort, state.platformNodeID,
+                                 state.scriptPayout, GetOwnerPayouts(state), state.shares,
+                                 state.scriptOperatorPayout, state.nVersion, nType);
+    entry.attKeys = state.attKeys;
+    return entry;
 }
 
 std::string CDeterministicMN::ToString() const

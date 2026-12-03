@@ -177,6 +177,23 @@ public:
     };
 
     /**
+     * PQCLOptions holds the overrides of -pqclparams and -pqclplatformparams
+     * for the attestation quorums and stages of DEPLOYMENT_PQCL
+     */
+    struct PQCLOptions {
+        struct Quorum {
+            int size;
+            int threshold;
+            int cycle_length;
+        };
+        std::optional<uint8_t> scheme{};
+        std::optional<Quorum> chainlocks{};
+        std::optional<int> enforce_delay{};
+        std::optional<int> freeze_delay{};
+        std::optional<Quorum> platform{};
+    };
+
+    /**
      * LLMQParameters holds the tweakable size and threshold of a test/devnet LLMQ
      */
     struct LLMQParameters {
@@ -218,6 +235,8 @@ public:
         std::optional<std::string> llmq_platform{};
         std::optional<std::string> llmq_mnhf{};
         std::optional<LLMQParameters> llmq_devnet_parameters{};
+        std::unordered_map<Consensus::DeploymentPos, VersionBitsParameters> version_bits_parameters{};
+        PQCLOptions pqcl{};
     };
 
     /**
@@ -233,6 +252,7 @@ public:
         std::unordered_map<Consensus::LLMQType, LLMQParameters> llmq_test_parameters{};
         //! Name of the LLMQ to use for InstantSend (DIP0024)
         std::optional<std::string> llmq_dip0024_instantsend{};
+        PQCLOptions pqcl{};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

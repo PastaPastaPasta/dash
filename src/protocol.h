@@ -298,6 +298,10 @@ inline constexpr const char* HEADERS2{"headers2"};
 inline constexpr const char* GETQUORUMROTATIONINFO{"getqrinfo"};
 inline constexpr const char* QUORUMROTATIONINFO{"qrinfo"};
 inline constexpr const char* PLATFORMBAN{"platformban"};
+/** One masternode's post-quantum attestation of a block (DEPLOYMENT_PQCL) */
+inline constexpr const char* PQCLATT{"pqclatt"};
+/** A ChainLock certificate: threshold-many attestations of one block (DEPLOYMENT_PQCL) */
+inline constexpr const char* PQCLCERT{"pqclcert"};
 }; // namespace NetMsgType
 
 /** All known message types (see above). Keep this in the same order as the list of messages above. */
@@ -378,6 +382,8 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::GETQUORUMROTATIONINFO,
     NetMsgType::QUORUMROTATIONINFO,
     NetMsgType::PLATFORMBAN,
+    NetMsgType::PQCLATT,
+    NetMsgType::PQCLCERT,
 })};
 
 /* Whether the message type violates blocks-relay-only policy */
@@ -580,6 +586,8 @@ enum GetDataMsg : uint32_t {
     MSG_DSQ = 32,
     MSG_PLATFORM_BAN = 33,                            // Platform service ban (DIP-0031)
     MSG_ASSET_UNLOCK = 34,                            //!< Version 2 asset unlock announced by instance hash; getdata is answered with a `tx` message
+    MSG_PQCL_ATT = 130,                               //!< Masternode attestation of a block (DEPLOYMENT_PQCL)
+    MSG_PQCL_CERT = 131,                              //!< ChainLock certificate (DEPLOYMENT_PQCL)
 };
 
 /** inv message data */

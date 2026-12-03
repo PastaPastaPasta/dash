@@ -236,6 +236,8 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   outputtype.cpp
   policy/feerate.cpp
   policy/policy.cpp
+  pqattest/attkey.cpp
+  pqattest/protx.cpp
   protocol.cpp
   psbt.cpp
   rpc/external_signer.cpp
@@ -257,6 +259,7 @@ target_link_libraries(bitcoin_common
     bitcoin_consensus
     bitcoin_util
     univalue
+    dash_pqattest
     blst
     secp256k1
     $<TARGET_NAME_IF_EXISTS:Boost::headers>
@@ -432,6 +435,14 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   policy/packages.cpp
   policy/settings.cpp
   pow.cpp
+  pqattest/certificate.cpp
+  pqattest/deployment.cpp
+  pqattest/keystore.cpp
+  pqattest/manager.cpp
+  pqattest/net.cpp
+  pqattest/protx_check.cpp
+  pqattest/quorum.cpp
+  pqattest/signer.cpp
   rest.cpp
   rpc/blockchain.cpp
   rpc/coinjoin.cpp
@@ -445,6 +456,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   rpc/net.cpp
   rpc/node.cpp
   rpc/output_script.cpp
+  rpc/pqcl.cpp
   rpc/quorums.cpp
   rpc/rawtransaction.cpp
   rpc/server.cpp
@@ -472,6 +484,7 @@ target_link_libraries(bitcoin_node
     core_interface
     bitcoin_common
     bitcoin_util
+    dash_pqattest
     $<TARGET_NAME_IF_EXISTS:bitcoin_zmq>
     blst
     leveldb

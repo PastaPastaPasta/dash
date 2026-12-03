@@ -12,6 +12,8 @@
 #include <masternode/sync.h>
 #include <msg_result.h>
 #include <node/blockstorage.h>
+#include <pqattest/deployment.h>
+#include <pqattest/signer.h>
 #include <scheduler.h>
 #include <util/thread.h>
 #include <validation.h>
@@ -84,14 +86,30 @@ void ChainLockSigner::TrySignChainTip()
         return;
     }
 
-    if (!m_chainlocks.IsEnabled() || !m_chainlocks.IsSigningEnabled()) {
-        return;
-    }
-
     const CBlockIndex* pindex = WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip());
 
     if (!pindex || !pindex->pprev) {
         return;
+    }
+
+    // Under DEPLOYMENT_PQCL every tip that is safe to sign is also attested with this
+    // masternode's attestation key. Before certificates are enforced that changes nothing
+    // (the attestations are collected into certificates nobody depends on); from then on the
+    // attestation is the ChainLock vote and there is no BLS share.
+    const pqattest::Stages pqcl_stages{pqattest::GetStages(pindex, m_chainman)};
+    const bool attest{m_attestation_signer != nullptr && pqcl_stages.Active(pindex->nHeight)};
+    const bool certificates{pqcl_stages.Enforced(pindex->nHeight)};
+
+    if (!certificates && (!m_chainlocks.IsEnabled() || !m_chainlocks.IsSigningEnabled())) {
+        // Sporks govern BLS ChainLocks only. Without them, a block the quorum has not locked is
+        // still attested once its transactions are safe, which the checks below establish.
+        if (!attest) return;
+    }
+    const bool bls_signing{!certificates && m_chainlocks.IsEnabled() && m_chainlocks.IsSigningEnabled()};
+
+    if (attest && m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash())) {
+        // Locked already (by the BLS quorum while certificates are not enforced): safe by definition.
+        m_attestation_signer->Attest(*pindex);
     }
 
     // DIP8 defines a process called "Signing attempts" which should run before the CLSIG is finalized
@@ -173,6 +191,9 @@ void ChainLockSigner::TrySignChainTip()
         lastSignedRequestId = requestId;
         lastSignedMsgHash = msgHash;
     }
+
+    if (attest) m_attestation_signer->Attest(*pindex);
+    if (!bls_signing) return;
 
     m_shareman.AsyncSignIfMember(Params().GetConsensus().llmqTypeChainLocks, requestId, msgHash);
 }

@@ -1,0 +1,77 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_PQATTEST_PARAMS_H
+#define BITCOIN_PQATTEST_PARAMS_H
+
+#include <llmq/params.h>
+
+#include <cstdint>
+#include <string_view>
+
+namespace Consensus {
+
+/** A quorum of masternode attestation keys. Its members are computed from the
+ *  masternode list; there is no DKG and no quorum commitment. */
+struct PQQuorumParams {
+    LLMQType type{LLMQType::LLMQ_NONE};
+    std::string_view name;
+    //! Number of members. A cycle with fewer eligible masternodes has no quorum.
+    int size{0};
+    //! Signatures a certificate needs
+    int threshold{0};
+    //! Blocks one quorum serves. The quorum of height h is that of h - (h % cycleLength).
+    int cycleLength{0};
+    //! How many recent cycles RPC reports as active
+    int activeCount{0};
+    //! Only EvoNodes are eligible
+    bool evoOnly{false};
+};
+
+/** Parameters of ChainLock certificates (DEPLOYMENT_PQCL). */
+struct PQCLParams {
+    //! No delay configured: the stage is never reached.
+    static constexpr int NEVER{-1};
+
+    //! Scheme byte of ChainLock certificates. Masternodes need a key of this scheme to be eligible.
+    uint8_t scheme{2};
+    //! Schemes a ProUpAttTx may register, as a bitmask with bit (scheme - 1)
+    uint8_t registrationSchemes{0x03};
+    //! Smallest XMSS tree height a ProUpAttTx may register
+    int minXmssHeight{16};
+    //! Blocks from activation until ChainLocks are certificates, or NEVER
+    int enforceDelay{NEVER};
+    //! Blocks from activation until operator-BLS authorisation of attestation keys ends, or NEVER
+    int freezeDelay{NEVER};
+    PQQuorumParams chainlocks;
+    PQQuorumParams platform;
+
+    [[nodiscard]] bool IsRegistrationScheme(uint8_t value) const
+    {
+        return value >= 1 && value <= 8 && ((registrationSchemes >> (value - 1)) & 1) != 0;
+    }
+    [[nodiscard]] const PQQuorumParams* GetQuorum(LLMQType type) const
+    {
+        if (type == LLMQType::LLMQ_NONE) return nullptr;
+        if (type == chainlocks.type) return &chainlocks;
+        if (type == platform.type) return &platform;
+        return nullptr;
+    }
+};
+
+inline constexpr PQQuorumParams PQ_100_75{LLMQType::LLMQ_PQ_100_75, "pq_100_75", 100, 75, 24, 24, false};
+inline constexpr PQQuorumParams PQ_100_67_EVO{LLMQType::LLMQ_PQ_100_67_EVO, "pq_100_67_evo", 100, 67, 24, 24, true};
+inline constexpr PQQuorumParams PQ_50_38{LLMQType::LLMQ_PQ_50_38, "pq_50_38", 50, 38, 24, 24, false};
+inline constexpr PQQuorumParams PQ_25_17_EVO{LLMQType::LLMQ_PQ_25_17_EVO, "pq_25_17_evo", 25, 17, 24, 24, true};
+inline constexpr PQQuorumParams PQ_TEST{LLMQType::LLMQ_PQ_TEST, "pq_test", 4, 3, 8, 4, false};
+inline constexpr PQQuorumParams PQ_TEST_EVO{LLMQType::LLMQ_PQ_TEST_EVO, "pq_test_evo", 4, 3, 8, 4, true};
+inline constexpr PQQuorumParams PQ_DEVNET{LLMQType::LLMQ_PQ_DEVNET, "pq_devnet", 12, 9, 24, 24, false};
+inline constexpr PQQuorumParams PQ_DEVNET_EVO{LLMQType::LLMQ_PQ_DEVNET_EVO, "pq_devnet_evo", 12, 8, 24, 24, true};
+
+//! Largest quorum a chain may configure; bounds certificate sizes on the wire.
+inline constexpr int MAX_PQ_QUORUM_SIZE{400};
+
+} // namespace Consensus
+
+#endif // BITCOIN_PQATTEST_PARAMS_H

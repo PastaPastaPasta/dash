@@ -33,6 +33,7 @@
 #include <node/utxo_snapshot.h>
 #include <merkleblock.h>
 #include <primitives/transaction.h>
+#include <rpc/pqcl.h>
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
@@ -260,6 +261,10 @@ static RPCHelpMan getbestchainlock()
                 {RPCResult::Type::STR_HEX, "signature", "The ChainLock's BLS signature"},
                 {RPCResult::Type::BOOL, "known_block", "True if the block is known by our node"},
                 {RPCResult::Type::STR_HEX, "hex", "The serialized, hex-encoded data for best ChainLock"},
+                pqattest::ChainLockProofHelp()[0],
+                pqattest::ChainLockProofHelp()[1],
+                pqattest::ChainLockProofHelp()[2],
+                pqattest::ChainLockProofHelp()[3],
             }},
         RPCExamples{
             HelpExampleCli("getbestchainlock", "")
@@ -290,6 +295,7 @@ static RPCHelpMan getbestchainlock()
     DataStream ssTx{};
     ssTx << clsig;
     result.pushKV("hex", HexStr(ssTx));
+    pqattest::AddChainLockProofFields(node, clsig, result);
 
     return result;
 },
@@ -1682,6 +1688,7 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
     for (auto ehf_deploy : { /* sorted by activation block */
                              Consensus::DEPLOYMENT_V24,
                              Consensus::DEPLOYMENT_EVO_SHARES,
+                             Consensus::DEPLOYMENT_PQCL,
                              Consensus::DEPLOYMENT_TESTDUMMY }) {
         SoftForkDescPushBack(blockindex, ehf_signals, softforks, chainman, ehf_deploy);
     }

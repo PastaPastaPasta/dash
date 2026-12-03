@@ -156,6 +156,9 @@ public:
 
     // It should return true, if there's data has been pushed
     virtual bool ProcessGetData(CNode& pfrom, const CInv& inv) { return false; }
+
+    // The objects a peer that has just synced should be told about, as the best ChainLock is
+    virtual std::vector<CInv> BestObjects() { return {}; }
 protected:
     PeerManagerInternal* m_peer_manager;
 };

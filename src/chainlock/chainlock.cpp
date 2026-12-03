@@ -30,7 +30,10 @@ Chainlocks::Chainlocks(const CSporkManager& sporkman) :
 {
 }
 
-bool Chainlocks::IsEnabled() const { return m_sporks.IsSporkActive(SPORK_19_CHAINLOCKS_ENABLED); }
+bool Chainlocks::IsEnabled() const
+{
+    return m_certificates_enforced || m_sporks.IsSporkActive(SPORK_19_CHAINLOCKS_ENABLED);
+}
 
 bool Chainlocks::IsSigningEnabled() const { return m_sporks.GetSporkValue(SPORK_19_CHAINLOCKS_ENABLED) == 0; }
 

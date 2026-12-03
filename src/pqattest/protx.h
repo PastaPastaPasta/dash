@@ -1,0 +1,94 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#ifndef BITCOIN_PQATTEST_PROTX_H
+#define BITCOIN_PQATTEST_PROTX_H
+
+#include <hash.h>
+#include <pqattest/attkey.h>
+#include <primitives/transaction.h>
+#include <serialize.h>
+#include <uint256.h>
+
+#include <cstdint>
+#include <ios>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+class TxValidationState;
+class UniValue;
+struct RPCResult;
+
+namespace pqattest {
+/** RPC help for CAttestationKey::ToJson() */
+[[nodiscard]] RPCResult AttestationKeyJsonHelp(const std::string& key);
+} // namespace pqattest
+
+/** Registers or replaces a masternode's attestation key of one scheme
+ *  (special transaction type 13). */
+class CProUpAttTx
+{
+public:
+    static constexpr auto SPECIALTX_TYPE = TRANSACTION_PROVIDER_UPDATE_ATTESTATION;
+    static constexpr uint16_t CURRENT_VERSION = 1;
+
+    enum AuthType : uint8_t {
+        //! Signed by the masternode's operator BLS key. Valid until the freeze.
+        AUTH_OPERATOR = 0,
+        //! Signed by the attestation key currently in the slot. Valid from the freeze on.
+        AUTH_ATTESTATION_KEY = 1,
+    };
+
+    uint16_t nVersion{CURRENT_VERSION};
+    uint256 proTxHash;
+    pqattest::CAttestationKey key;
+    uint256 inputsHash; // replay protection
+    //! Proof of possession: `key` signs pqattest::PopHash
+    std::vector<uint8_t> vchPopSig;
+    uint8_t authType{AUTH_OPERATOR};
+    //! AUTH_OPERATOR: basic-scheme BLS signature over SerializeSigHash(*this).
+    //! AUTH_ATTESTATION_KEY: signature by the replaced key over pqattest::RotateHash.
+    std::vector<uint8_t> vchAuthSig;
+
+    SERIALIZE_METHODS(CProUpAttTx, obj)
+    {
+        READWRITE(obj.nVersion);
+        if (obj.nVersion != CURRENT_VERSION) {
+            // unknown version, bail out early
+            return;
+        }
+        READWRITE(obj.proTxHash, obj.key, obj.inputsHash);
+        ReadWriteSig(s, obj.vchPopSig);
+        READWRITE(obj.authType);
+        if (!std::is_same_v<Stream, SigHashWriter>) {
+            ReadWriteSig(s, obj.vchAuthSig);
+        }
+    }
+
+    std::string ToString() const;
+
+    [[nodiscard]] static RPCResult GetJsonHelp(const std::string& key, bool optional);
+    [[nodiscard]] UniValue ToJson() const;
+
+    /** Context-free checks. CheckProUpAttTx() does the rest. */
+    bool IsTriviallyValid(TxValidationState& state) const;
+
+private:
+    template <typename Stream>
+    static void ReadWriteSig(Stream& s, const std::vector<uint8_t>& sig)
+    {
+        s << sig;
+    }
+    template <typename Stream>
+    static void ReadWriteSig(Stream& s, std::vector<uint8_t>& sig)
+    {
+        const uint64_t size{ReadCompactSize(s)};
+        if (size > pqattest::MAX_SIGNATURE_SIZE) throw std::ios_base::failure("attestation signature too large");
+        sig.resize(size);
+        s.read(MakeWritableByteSpan(sig));
+    }
+};
+
+#endif // BITCOIN_PQATTEST_PROTX_H
