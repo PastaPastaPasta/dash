@@ -54,18 +54,25 @@ class LLMQP384SwitchTest(DashTestFramework):
     def state(self, mn):
         return self.nodes[0].protx('info', mn.proTxHash)['state']
 
+    def sync_connected(self):
+        self.sync_blocks([n for i, n in enumerate(self.nodes) if i not in self.left_behind])
+
     def mine_to(self, height):
         node = self.nodes[0]
-        self.generate(node, height - node.getblockcount())
+        self.generate(node, height - node.getblockcount(), sync_fun=self.sync_connected)
 
     def mine_unlocked(self):
         """Mines the provider transactions in the mempool: without an InstantSend lock a
         transaction is taken once it is ten minutes old."""
-        self.bump_mocktime(10 * 60 + 1)
-        self.generate(self.nodes[0], 1)
+        self.bump_mocktime(10 * 60 + 1, nodes=[n for i, n in enumerate(self.nodes) if i not in self.left_behind])
+        self.generate(self.nodes[0], 1, sync_fun=self.sync_connected)
+
+    def verified_as(self, node, mn):
+        return any(peer.get('verified_proregtx_hash') == mn.proTxHash for peer in node.getpeerinfo())
 
     def run_test(self):
         node = self.nodes[0]
+        self.left_behind = set()
         # no quorums in this test: nothing gets a ChainLock or an InstantSend lock
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
         self.wait_for_sporks_same()
@@ -80,6 +87,7 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.mine_unlocked()
         self.test_before_the_switch()
         self.test_after_the_switch()
+        self.test_mnauth()
 
     def fee(self):
         return self.fee_addresses.pop()
@@ -150,13 +158,16 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.log.info("A BLS-authorised transaction waiting in the mempool is dropped when the stage starts")
         self.mine_to(EXCLUSIVE_HEIGHT - 2)
         assert_equal(self.stages()['stage'], 'shadow')
+        # One masternode misses the start of the stage (see test_mnauth)
+        self.isolate_node(mns[4].nodeIdx)
+        self.left_behind.add(mns[4].nodeIdx)
         waiting = node.protx('update_service', mns[2].proTxHash, [f'127.0.0.3:{mns[2].nodePort}'], mns[2].keyOperator, "", self.fee())
         assert waiting in node.getrawmempool()
-        self.generate(node, 1)
+        self.generate(node, 1, sync_fun=self.sync_connected)
         assert_equal(self.stages()['stage'], 'exclusive')
         assert waiting not in node.getrawmempool()
         # and the first block of the stage is mined
-        self.generate(node, 1)
+        self.generate(node, 1, sync_fun=self.sync_connected)
         assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT)
 
     def test_after_the_switch(self):
@@ -191,10 +202,10 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.log.info("The P-384 key revokes; the owner then names a new operator, who gets a key from the owner")
         node.protx('revoke', mns[3].proTxHash, mns[3].keyOperatorP384, 1, self.fee())
         # its peers drop a masternode whose operator key is gone, as they always did
-        self.bump_mocktime(10 * 60 + 1)
+        self.bump_mocktime(10 * 60 + 1, nodes=[n for i, n in enumerate(self.nodes) if i not in self.left_behind])
         self.generate(node, 1, sync_fun=self.no_op)
         self.connect_nodes(mns[3].nodeIdx, 0)
-        self.sync_blocks()
+        self.sync_connected()
         revoked = self.state(mns[3])
         assert revoked['PoSeBanHeight'] > 0
         assert 'pubKeyOperatorP384' not in revoked
@@ -214,6 +225,32 @@ class LLMQP384SwitchTest(DashTestFramework):
         revived = self.state(mns[3])
         assert_equal(revived['PoSeBanHeight'], -1)
         assert_equal(revived['pubKeyOperatorP384'], new_p384['public'])
+
+    def test_mnauth(self):
+        mns = self.mninfo
+        behind = self.nodes[mns[4].nodeIdx]
+        witness = self.nodes[mns[2].nodeIdx]
+        self.log.info("A masternode proves itself to its peers with the P-384 operator key; a BLS signature no longer does")
+        # The masternode that missed the start of the stage still signs with BLS. Its signature
+        # is genuine, which is what a forger's would look like, and it is not taken.
+        assert_equal(behind.getblockcount(), EXCLUSIVE_HEIGHT - 2)
+        with witness.assert_debug_log(["BLS mnauth not accepted in the exclusive stage"], timeout=10):
+            self.reconnect_isolated_node(mns[4].nodeIdx, mns[2].nodeIdx)
+            self.left_behind.clear()
+            self.sync_blocks()
+        assert not self.verified_as(witness, mns[4])
+        # Once it follows the chain it signs with the P-384 key the owner registered for it.
+        # (Masternodes that share no quorum then drop the connection again, so the log is the witness.)
+        self.disconnect_nodes(mns[4].nodeIdx, mns[2].nodeIdx)
+        with witness.assert_debug_log([f"Valid MNAUTH for {mns[4].proTxHash}"], timeout=10):
+            self.connect_nodes(mns[4].nodeIdx, mns[2].nodeIdx)
+
+        # The masternode whose key was replaced still runs with the old one: its proof fails
+        stale = mns[0].nodeIdx
+        self.disconnect_nodes(stale, mns[2].nodeIdx)
+        with witness.assert_debug_log(["mnauthp384 signature verification failed"], timeout=10):
+            self.connect_nodes(stale, mns[2].nodeIdx)
+        assert not self.verified_as(witness, mns[0])
         self.sync_all()
 
 

@@ -296,6 +296,8 @@ inline constexpr const char* CLSIG{"clsig"};
 inline constexpr const char* P384CLSIG{"p384clsig"};
 inline constexpr const char* ISDLOCK{"isdlock"};
 inline constexpr const char* MNAUTH{"mnauth"};
+/** MNAUTH signed by the masternode's P-384 operator key: the only form accepted in the exclusive stage of p384tvrf. */
+inline constexpr const char* MNAUTHP384{"mnauthp384"};
 inline constexpr const char* GETHEADERS2{"getheaders2"};
 inline constexpr const char* SENDHEADERS2{"sendheaders2"};
 inline constexpr const char* HEADERS2{"headers2"};
@@ -378,6 +380,7 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::P384CLSIG,
     NetMsgType::ISDLOCK,
     NetMsgType::MNAUTH,
+    NetMsgType::MNAUTHP384,
     NetMsgType::GETHEADERS2,
     NetMsgType::SENDHEADERS2,
     NetMsgType::HEADERS2,

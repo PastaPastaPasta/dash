@@ -800,6 +800,14 @@ private:
                                const std::vector<CBlockHeader>& headers,
                                bool via_compact_block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
+    //! Whether the tip is in the exclusive stage of the P-384 deployment, in which a BLS signature authorises nothing
+    [[nodiscard]] bool IsBLSRetiredAtTip() const EXCLUSIVE_LOCKS_REQUIRED(!::cs_main)
+    {
+        if (!Consensus::P384Possible()) return false;
+        LOCK(::cs_main);
+        const CBlockIndex* const tip{m_chainman.ActiveTip()};
+        return tip != nullptr && llmq::GetP384Stage(tip->pprev, m_chainman) >= llmq::P384Stage::EXCLUSIVE;
+    }
     [[nodiscard]] MessageProcessingResult ProcessPlatformBanMessage(NodeId node, std::string_view msg_type, DataStream& vRecv)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
 
@@ -4305,7 +4313,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
 
         if (is_masternode && !pfrom.m_masternode_probe_connection) {
-            CMNAuth::PushMNAUTH(pfrom, m_connman, *Assert(m_nodeman));
+            CMNAuth::PushMNAUTH(pfrom, m_connman, *Assert(m_nodeman), IsBLSRetiredAtTip());
         }
 
         // Tell our peer we prefer to receive headers rather than inv's
@@ -4477,7 +4485,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
     if (pfrom.nTimeFirstMessageReceived.load() == 0s) {
         // First message after VERSION/VERACK
         pfrom.nTimeFirstMessageReceived = GetTime<std::chrono::seconds>();
-        pfrom.fFirstMessageIsMNAUTH = msg_type == NetMsgType::MNAUTH;
+        pfrom.fFirstMessageIsMNAUTH = msg_type == NetMsgType::MNAUTH || msg_type == NetMsgType::MNAUTHP384;
         // Note: do not break the flow here
 
         if (pfrom.m_masternode_probe_connection && !pfrom.fFirstMessageIsMNAUTH) {
@@ -5923,7 +5931,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         if (m_cj_walletman) {
             PostProcessMessage(m_cj_walletman->processMessage(pfrom, m_chainman.ActiveChainstate(), m_connman, m_mempool, msg_type, vRecv), pfrom.GetId());
         }
-        PostProcessMessage(CMNAuth::ProcessMessage(pfrom, peer->m_their_services, m_connman, m_mn_metaman, m_nodeman, m_mn_sync, m_chainman.ActiveEvo().dmnman->GetListAtChainTip(), msg_type, vRecv), pfrom.GetId());
+        PostProcessMessage(CMNAuth::ProcessMessage(pfrom, peer->m_their_services, m_connman, m_mn_metaman, m_nodeman, m_mn_sync, m_chainman.ActiveEvo().dmnman->GetListAtChainTip(), IsBLSRetiredAtTip(), msg_type, vRecv), pfrom.GetId());
         PostProcessMessage(m_chainman.ActiveEvo().quorum_block_processor->ProcessMessage(
                                pfrom, msg_type, vRecv,
                                [this, &pfrom](const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(!::cs_main) {

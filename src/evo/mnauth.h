@@ -10,6 +10,7 @@
 
 #include <protocol.h>
 #include <serialize.h>
+#include <tvrf/opkey.h>
 #include <uint256.h>
 
 #include <string_view>
@@ -48,13 +49,21 @@ class CMNAuth
 public:
     uint256 proRegTxHash;
     CBLSSignature sig;
+    //! In MNAUTHP384, in place of sig: by the masternode's P-384 operator key
+    tvrf::EcdsaSig sigP384;
 
     SERIALIZE_METHODS(CMNAuth, obj)
     {
         READWRITE(obj.proRegTxHash, obj.sig);
     }
 
-    static void PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman);
+    /**
+     * `bls_retired`: the tip is in the exclusive stage of the P-384 deployment. A BLS signature
+     * then proves nothing, so the P-384 operator key signs (MNAUTHP384) and a BLS MNAUTH is not
+     * accepted. Otherwise whoever can forge a BLS signature could pose as any masternode, and
+     * take over the connection a node keeps with the real one.
+     */
+    static void PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman, bool bls_retired);
 
     /**
      * @pre CMasternodeMetaMan's database must be successfully loaded before
@@ -62,7 +71,7 @@ public:
      */
     [[nodiscard]] static MessageProcessingResult ProcessMessage(CNode& peer, ServiceFlags node_services, CConnman& connman, CMasternodeMetaMan& mn_metaman,
                                                                 const CActiveMasternodeManager* const mn_activeman, const CMasternodeSync& mn_sync,
-                                                                const CDeterministicMNList& tip_mn_list, std::string_view msg_type, DataStream& vRecv);
+                                                                const CDeterministicMNList& tip_mn_list, bool bls_retired, std::string_view msg_type, DataStream& vRecv);
     static void NotifyMasternodeListChanged(bool undo, const CDeterministicMNList& oldMNList, const CDeterministicMNListDiff& diff, CConnman& connman);
 };
 

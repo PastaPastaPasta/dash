@@ -175,6 +175,7 @@ MESSAGEMAP = {
     b"headers2": msg_headers2,
     b"isdlock": msg_isdlock,
     b"mnauth": None,
+    b"mnauthp384": None,
     b"mnlistdiff": msg_mnlistdiff,
     b"notfound": msg_notfound,
     b"p384clsig": msg_p384clsig,

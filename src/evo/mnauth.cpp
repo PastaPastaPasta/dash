@@ -4,6 +4,8 @@
 
 #include <evo/mnauth.h>
 
+#include <llmq/params.h>
+
 #include <active/masternode.h>
 #include <bls/bls.h>
 #include <evo/deterministicmns.h>
@@ -18,7 +20,15 @@
 #include <netmessagemaker.h>
 #include <util/time.h>
 
-void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman)
+namespace {
+//! What a masternode signs with its P-384 operator key to answer a challenge
+uint256 P384SignHash(const tvrf::OperatorPubKey& pubkey, const uint256& challenge, bool inbound, int version)
+{
+    return ::SerializeHash(std::make_tuple(std::string{"mnauth-p384"}, pubkey, challenge, inbound, version));
+}
+} // namespace
+
+void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman, bool bls_retired)
 {
     CMNAuth mnauth;
     if (mn_activeman.GetProTxHash().IsNull()) {
@@ -39,9 +49,17 @@ void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternode
     if (Params().GetChainType() != ChainType::MAIN && gArgs.IsArgSet("-pushversion")) {
         nOurNodeVersion = gArgs.GetIntArg("-pushversion", PROTOCOL_VERSION);
     }
-    const uint256 signHash{::SerializeHash(std::make_tuple(mn_activeman.GetPubKey(), receivedMNAuthChallenge, peer.IsInboundConn(), nOurNodeVersion))};
-
     mnauth.proRegTxHash = mn_activeman.GetProTxHash();
+    if (bls_retired) {
+        // Without a P-384 operator key this masternode cannot prove what it is any more
+        if (!mn_activeman.HasP384OperatorKey()) return;
+        mnauth.sigP384 = mn_activeman.SignP384(P384SignHash(mn_activeman.GetP384PubKey(), receivedMNAuthChallenge,
+                                                             peer.IsInboundConn(), nOurNodeVersion));
+        LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- Sending MNAUTHP384, peer=%d\n", __func__, peer.GetId());
+        connman.PushMessage(&peer, NetMsg::Make(NetMsgType::MNAUTHP384, mnauth.proRegTxHash, mnauth.sigP384));
+        return;
+    }
+    const uint256 signHash{::SerializeHash(std::make_tuple(mn_activeman.GetPubKey(), receivedMNAuthChallenge, peer.IsInboundConn(), nOurNodeVersion))};
 
     // all clients uses basic BLS
     mnauth.sig = mn_activeman.Sign(signHash);
@@ -52,17 +70,29 @@ void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternode
 
 MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_services, CConnman& connman, CMasternodeMetaMan& mn_metaman,
                                                 const CActiveMasternodeManager* const mn_activeman, const CMasternodeSync& mn_sync,
-                                                const CDeterministicMNList& tip_mn_list, std::string_view msg_type, DataStream& vRecv)
+                                                const CDeterministicMNList& tip_mn_list, bool bls_retired, std::string_view msg_type, DataStream& vRecv)
 {
     assert(mn_metaman.IsValid());
 
-    if (msg_type != NetMsgType::MNAUTH || !mn_sync.IsBlockchainSynced()) {
+    // MNAUTHP384 is an unknown message where the P-384 deployment cannot activate
+    const bool is_p384{msg_type == NetMsgType::MNAUTHP384 && Consensus::P384Possible()};
+    if ((msg_type != NetMsgType::MNAUTH && !is_p384) || !mn_sync.IsBlockchainSynced()) {
         // we can't verify MNAUTH messages when we don't have the latest MN list
+        return {};
+    }
+    if (!is_p384 && bls_retired) {
+        // A BLS signature proves nothing in the exclusive stage of the P-384 deployment. The peer
+        // stays an ordinary node; one that is a block behind the start of the stage is not punished.
+        LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- BLS mnauth not accepted in the exclusive stage, peer=%d\n", __func__, peer.GetId());
         return {};
     }
 
     CMNAuth mnauth;
-    vRecv >> mnauth;
+    if (is_p384) {
+        vRecv >> mnauth.proRegTxHash >> mnauth.sigP384;
+    } else {
+        vRecv >> mnauth;
+    }
 
     // only one MNAUTH allowed
     if (!peer.GetVerifiedProRegTxHash().IsNull()) {
@@ -78,7 +108,7 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
         return MisbehavingError{100, "empty mnauth proRegTxHash"};
     }
 
-    if (!mnauth.sig.IsValid()) {
+    if (!is_p384 && !mnauth.sig.IsValid()) {
         LogPrint(BCLog::NET_NETCONN, "CMNAuth::ProcessMessage -- invalid mnauth for protx=%s with sig=%s\n",
                  mnauth.proRegTxHash.ToString(), mnauth.sig.ToString());
         return MisbehavingError{100, "invalid mnauth signature"};
@@ -97,7 +127,15 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
     const uint256 signHash{::SerializeHash(std::make_tuple(pubKey, peer.GetSentMNAuthChallenge(), !peer.IsInboundConn(), peer.nVersion.load()))};
     LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- constructed signHash for nVersion %d, peer=%d\n", __func__, peer.nVersion, peer.GetId());
 
-    if (!mnauth.sig.VerifyInsecure(dmn->pdmnState->pubKeyOperator.Get(), signHash)) {
+    if (is_p384) {
+        const auto p384_key{dmn->pdmnState->pubKeyOperatorP384.Get()};
+        if (!p384_key || !tvrf::VerifyEcdsa(*p384_key, P384SignHash(dmn->pdmnState->pubKeyOperatorP384, peer.GetSentMNAuthChallenge(),
+                                                                 !peer.IsInboundConn(), peer.nVersion.load()),
+                                             mnauth.sigP384)) {
+            // As below: the masternode may not know its fate yet
+            return MisbehavingError{10, "mnauthp384 signature verification failed"};
+        }
+    } else if (!mnauth.sig.VerifyInsecure(dmn->pdmnState->pubKeyOperator.Get(), signHash)) {
         // Same as above, MN seems to not know its fate yet, so give it a chance to update. If this is a
         // malicious node (DoSing us), it'll get banned soon.
         return MisbehavingError{10, "mnauth signature verification failed"};

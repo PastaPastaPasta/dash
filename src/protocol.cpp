@@ -85,6 +85,7 @@ static_assert(std::ranges::all_of(std::array{
     NetMsgType::P384CLSIG,
     NetMsgType::ISDLOCK,
     NetMsgType::MNAUTH,
+    NetMsgType::MNAUTHP384,
     NetMsgType::GETHEADERS2,
     NetMsgType::SENDHEADERS2,
     NetMsgType::HEADERS2,
