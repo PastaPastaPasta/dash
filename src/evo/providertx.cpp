@@ -539,7 +539,7 @@ std::string CProUpRevTx::ToString() const
 
 bool CProUpP384Tx::IsTriviallyValid(TxValidationState& state) const
 {
-    if (nVersion < VERSION_BLS_AUTH || nVersion > VERSION_OWNER_AUTH) {
+    if (nVersion < VERSION_BLS_AUTH || nVersion > VERSION_SHARE_OWNERS_AUTH) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-version");
     }
     if (pubKeyP384.IsNull()) {

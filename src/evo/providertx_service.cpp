@@ -1170,7 +1170,10 @@ ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, 
         return Error(ProviderTxErrorCode::INVALID_PARAMETER,
                      strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
     }
-    if (request.owner_auth) {
+    const bool share_owners_auth{request.owner_auth && dmn->pdmnState->IsShared()};
+    if (share_owners_auth) {
+        // Signed by every share owner afterwards (protx shared_sign, protx shared_combine)
+    } else if (request.owner_auth) {
         if (!wallet.isSpendable(GetScriptForDestination(PKHash{dmn->pdmnState->keyIDOwner}))) {
             return Error(ProviderTxErrorCode::INVALID_PARAMETER,
                          strprintf("Private key for owner address %s not found in your wallet",
@@ -1181,7 +1184,8 @@ ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, 
     }
 
     CProUpP384Tx payload;
-    payload.nVersion = request.owner_auth         ? CProUpP384Tx::VERSION_OWNER_AUTH
+    payload.nVersion = share_owners_auth          ? CProUpP384Tx::VERSION_SHARE_OWNERS_AUTH
+                       : request.owner_auth       ? CProUpP384Tx::VERSION_OWNER_AUTH
                        : request.current_p384_key ? CProUpP384Tx::VERSION_KEY_AUTH
                                                   : CProUpP384Tx::VERSION_BLS_AUTH;
     payload.proTxHash = request.pro_tx_hash;
@@ -1199,6 +1203,7 @@ ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, 
 
     // The fee is computed before the transaction is signed, so the signature must have its size
     if (payload.nVersion == CProUpP384Tx::VERSION_OWNER_AUTH) payload.vchSig.resize(CPubKey::COMPACT_SIGNATURE_SIZE);
+    if (share_owners_auth) payload.vchSigs.resize(dmn->pdmnState->shares.size());
 
     CMutableTransaction tx;
     tx.nVersion = 3;
@@ -1209,6 +1214,12 @@ ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, 
     UpdateInputsHash(tx, payload);
     const uint256 sig_hash{::SerializeSigHash(payload)};
     payload.sigP384 = tvrf::SignEcdsa(request.p384_key, sig_hash);
+    if (share_owners_auth) {
+        // Returned for the share owners to sign; the fee inputs are signed when it is combined
+        payload.vchSigs.clear();
+        SetTxPayload(tx, payload);
+        return ProviderTxSubmission{MakeTransactionRef(std::move(tx)), false};
+    }
     if (payload.nVersion == CProUpP384Tx::VERSION_OWNER_AUTH) {
         payload.vchSig.clear();
         if (!wallet.signSpecialTxPayload(sig_hash, dmn->pdmnState->keyIDOwner, payload.vchSig)) {
@@ -1386,6 +1397,16 @@ ProviderTxResult<SharedSignResult> SignShared(node::NodeContext& node, Wallet& w
         shares = dmn->pdmnState->shares;
         sign_hash = ::SerializeSigHash(*payload);
         result.kind = SharedSignResult::Kind::RegistrarUpdate;
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        const auto payload{GetTxPayload<CProUpP384Tx>(tx)};
+        if (!payload || payload->nVersion != CProUpP384Tx::VERSION_SHARE_OWNERS_AUTH) {
+            return Error(ProviderTxErrorCode::INVALID_PARAMETER, "transaction is not a P-384 key registration by share owners");
+        }
+        const auto dmn{GetSharedMn(node, payload->proTxHash)};
+        if (!dmn) return SharedMnNotFound();
+        shares = dmn->pdmnState->shares;
+        sign_hash = ::SerializeSigHash(*payload);
+        result.kind = SharedSignResult::Kind::P384Key;
     } else {
         return Error(ProviderTxErrorCode::INVALID_PARAMETER, "transaction is not a shared masternode transaction");
     }
@@ -1469,6 +1490,23 @@ ProviderTxResult<ProviderTxSubmission> CombineShared(node::NodeContext& node, Wa
         if (auto error{CheckRegistrarUpdateFunding(*wallet, tx)}) return *error;
         // Inserting the signatures changed the payload, so the fee inputs signed at prepare time
         // are stale; re-sign them with this wallet
+        return Finish(node, *wallet, tx, request.submit);
+    }
+    if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        if (const auto payload{GetTxPayload<CProUpP384Tx>(tx)};
+            !payload || payload->nVersion != CProUpP384Tx::VERSION_SHARE_OWNERS_AUTH) {
+            return Error(ProviderTxErrorCode::INVALID_PARAMETER, "transaction is not a P-384 key registration by share owners");
+        }
+        if (auto error{InsertUnanimousSignatures<CProUpP384Tx>(
+                node, tx, signatures, "a P-384 key registration requires a signature from every share")}) {
+            return *error;
+        }
+        if (wallet == nullptr) {
+            return Error(ProviderTxErrorCode::WALLET_ERROR,
+                         "a P-384 key registration must be combined by the wallet that funded it");
+        }
+        if (auto error{CheckWallet(*wallet)}) return *error;
+        if (auto error{CheckRegistrarUpdateFunding(*wallet, tx)}) return *error;
         return Finish(node, *wallet, tx, request.submit);
     }
     return Error(ProviderTxErrorCode::INVALID_PARAMETER, "transaction is not a shared masternode transaction");

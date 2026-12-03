@@ -1935,11 +1935,34 @@ bool CheckProUpP384Tx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> 
         }
         break;
     case CProUpP384Tx::VERSION_OWNER_AUTH:
+        if (dmn->pdmnState->IsShared()) {
+            // A shared masternode has no owner key: its share owners authorise together (version 4)
+            return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-auth");
+        }
         if (check_sigs && !CheckHashSig(*opt_ptx, PKHash(dmn->pdmnState->keyIDOwner), state)) {
             // pass the state returned by the function above
             return false;
         }
         break;
+    case CProUpP384Tx::VERSION_SHARE_OWNERS_AUTH: {
+        // What changes a shared masternode's operator needs every share owner (ProUpSharedRegTx),
+        // and so does the key its operator signs with in P-384 quorums
+        const auto& shares{dmn->pdmnState->shares};
+        if (!dmn->pdmnState->IsShared()) {
+            return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-auth");
+        }
+        if (opt_ptx->vchSigs.size() != shares.size()) {
+            return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-share-sig-count");
+        }
+        if (check_sigs) {
+            for (size_t i = 0; i < shares.size(); i++) {
+                if (std::string error; !CHashSigner::VerifyHashCanonical(sig_hash, shares[i].keyIDOwner, opt_ptx->vchSigs[i], error)) {
+                    return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-share-sig");
+                }
+            }
+        }
+        break;
+    }
     default:
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-version");
     }

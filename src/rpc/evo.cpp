@@ -1276,7 +1276,9 @@ static RPCHelpMan protx_update_p384_key()
         "deployment is active.\n"
         "\"operatorKey\" names who authorises it: the BLS operator secret key (only for a masternode without a\n"
         "P-384 key, and only before the deployment's exclusive stage), the masternode's current P-384 operator\n"
-        "secret key (a key change), or the word \"owner\" (the owner key must be in the wallet).\n"
+        "secret key (a key change), or the word \"owner\" (the owner key must be in the wallet). For a shared\n"
+        "masternode \"owner\" returns the transaction unsigned by its share owners: each signs it with\n"
+        "\"protx shared_sign\", and \"protx shared_combine\" in this wallet completes and sends it.\n"
         "\"protx update_service\" and \"protx revoke\" take the P-384 operator secret key as \"operatorKey\" too,\n"
         "and from the exclusive stage nothing else.\n" +
             HELP_REQUIRING_PASSPHRASE,
@@ -1337,7 +1339,7 @@ static RPCHelpMan protx_shared_sign()
         },
         RPCResult{RPCResult::Type::OBJ, "", "",
         {
-            {RPCResult::Type::STR, "type", "What is being signed: \"registration\", \"dissolution\" or \"registrarUpdate\""},
+            {RPCResult::Type::STR, "type", "What is being signed: \"registration\", \"dissolution\", \"registrarUpdate\" or \"p384Key\""},
             {RPCResult::Type::OBJ, "terms", "The decoded payload being consented to (see the matching special transaction JSON)", {}, /*skip_type_check=*/true},
             {RPCResult::Type::STR, "warning", /*optional=*/true, "Present for a registration whose earlyPenalty is zero: any participant can force an early exit at no cost beyond the transaction fee"},
             {RPCResult::Type::ARR, "signatures", "One entry per share owner key this wallet holds",
@@ -1397,6 +1399,10 @@ static RPCHelpMan protx_shared_sign()
     case interfaces::SharedSignResult::Kind::RegistrarUpdate:
         ret.pushKV("type", "registrarUpdate");
         ret.pushKV("terms", CHECK_NONFATAL(GetTxPayload<CProUpSharedRegTx>(signed_tx))->ToJson());
+        break;
+    case interfaces::SharedSignResult::Kind::P384Key:
+        ret.pushKV("type", "p384Key");
+        ret.pushKV("terms", CHECK_NONFATAL(GetTxPayload<CProUpP384Tx>(signed_tx))->ToJson());
         break;
     }
     if (signed_result.warning) {

@@ -156,7 +156,8 @@ struct ProviderP384KeyRequest {
     CBLSSecretKey operator_key;
     //! When set, the masternode's current P-384 operator key authorises the change
     std::optional<p384::Scalar> current_p384_key;
-    //! When set, the owner key in the wallet authorises the registration
+    //! When set, the owner key in the wallet authorises the registration. For a shared masternode,
+    //! which has no owner key, the transaction is returned for its share owners to sign.
     bool owner_auth{false};
     std::optional<CTxDestination> fee_source;
     bool submit{true};
@@ -212,6 +213,7 @@ struct SharedSignResult {
         Registration,
         Dissolution,
         RegistrarUpdate,
+        P384Key,
     };
     Kind kind{Kind::Registration};
     //! One entry per share owner key the wallet holds

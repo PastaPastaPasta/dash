@@ -478,6 +478,8 @@ public:
     static constexpr uint16_t VERSION_KEY_AUTH = 2;
     //! 3: the owner key
     static constexpr uint16_t VERSION_OWNER_AUTH = 3;
+    //! 4: every share owner of a shared masternode, which has no owner key
+    static constexpr uint16_t VERSION_SHARE_OWNERS_AUTH = 4;
 
     uint16_t nVersion{VERSION_BLS_AUTH};
     uint256 proTxHash;
@@ -488,11 +490,16 @@ public:
     CBLSSignature sig;            // version 1
     tvrf::EcdsaSig sigCurrentKey; // version 2
     std::vector<unsigned char> vchSig; // version 3
+    //! Version 4: one signature per share, in share order
+    std::vector<CompactSignature> vchSigs;
+
+    //! Whether an operator key authorises it, which an earlier transaction of the same block can replace
+    [[nodiscard]] bool IsOperatorAuth() const { return nVersion == VERSION_BLS_AUTH || nVersion == VERSION_KEY_AUTH; }
 
     SERIALIZE_METHODS(CProUpP384Tx, obj)
     {
         READWRITE(obj.nVersion);
-        if (obj.nVersion < VERSION_BLS_AUTH || obj.nVersion > VERSION_OWNER_AUTH) {
+        if (obj.nVersion < VERSION_BLS_AUTH || obj.nVersion > VERSION_SHARE_OWNERS_AUTH) {
             // unknown version, bail out early
             return;
         }
@@ -503,8 +510,16 @@ public:
                 READWRITE(BLSEncoded(const_cast<CBLSSignature&>(obj.sig), BLSScheme::Basic));
             } else if (obj.nVersion == VERSION_KEY_AUTH) {
                 READWRITE(obj.sigCurrentKey);
-            } else {
+            } else if (obj.nVersion == VERSION_OWNER_AUTH) {
                 READWRITE(obj.vchSig);
+            } else {
+                uint8_t sig_count{0};
+                SER_WRITE(obj, sig_count = static_cast<uint8_t>(obj.vchSigs.size()));
+                READWRITE(sig_count);
+                SER_READ(obj, obj.vchSigs.resize(sig_count));
+                for (auto& share_sig : obj.vchSigs) {
+                    READWRITE(share_sig);
+                }
             }
         }
     }
