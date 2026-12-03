@@ -51,6 +51,7 @@ void NetPQCL::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStre
         vRecv >> cert;
         hash = cert.GetInvId();
     }
+    if (!vRecv.empty()) throw std::ios_base::failure("trailing data after " + msg_type);
     const CInv inv{is_attestation ? MSG_PQCL_ATT : MSG_PQCL_CERT, hash};
     if (WITH_LOCK(::cs_main, return m_peer_manager->PeerConsumeGetDataResponse(pfrom.GetId(), inv)) ==
         GetDataResponse::UNREQUESTED) {

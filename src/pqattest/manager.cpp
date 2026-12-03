@@ -31,6 +31,8 @@ constexpr int MAX_HEIGHT_AHEAD{3};
 constexpr int KEEP_ATTESTATION_DEPTH{4};
 //! Objects waiting for their block, across all peers
 constexpr size_t MAX_PENDING{64};
+//! Of which one peer may hold this many
+constexpr int MAX_PENDING_PER_PEER{4};
 //! Certificates kept in memory for getdata
 constexpr int KEEP_CERTS_IN_MEMORY{8};
 
@@ -57,8 +59,14 @@ CDBWrapper* Manager::OpenDb(bool create) const
     // A node that has never stored a certificate has no database: with the deployment
     // inactive nothing is created in the data directory.
     if (!create && !m_options.memory_only && !fs::exists(m_options.db_path)) return nullptr;
-    m_db = std::make_unique<CDBWrapper>(
-        DBParams{.path = m_options.db_path, .cache_bytes = size_t{1} << 20, .memory_only = m_options.memory_only});
+    try {
+        m_db = std::make_unique<CDBWrapper>(
+            DBParams{.path = m_options.db_path, .cache_bytes = size_t{1} << 20, .memory_only = m_options.memory_only});
+    } catch (const std::exception& e) {
+        LogPrintf("pqattest::Manager::%s -- ERROR: cannot open %s: %s\n", __func__, fs::PathToString(m_options.db_path),
+                  e.what());
+        return nullptr;
+    }
     return m_db.get();
 }
 
@@ -145,42 +153,62 @@ void Manager::EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex
 
 void Manager::AddPending(Pending&& pending)
 {
+    // A peer can make this node wait for blocks that do not exist. It displaces its own
+    // waiting objects first, so that it cannot flush what honest peers sent.
+    if (pending.from != -1) {
+        const auto from_peer = [&](const Pending& other) { return other.from == pending.from; };
+        if (std::ranges::count_if(m_pending, from_peer) >= MAX_PENDING_PER_PEER) {
+            m_pending.erase(std::ranges::find_if(m_pending, from_peer));
+        }
+    }
     if (m_pending.size() >= MAX_PENDING) m_pending.pop_front();
     m_pending.push_back(std::move(pending));
 }
 
 void Manager::WriteCertificate(const CChainLockCert& cert)
 {
-    CDBWrapper& db{*OpenDb(/*create=*/true)};
-    CDBBatch batch{db};
-    batch.Write(std::make_pair(DB_CERT, cert.nHeight), cert);
-    batch.Write(DB_BEST, cert.nHeight);
-    if (m_keep_certificates > 0) {
-        int32_t pruned_below{0};
-        db.Read(DB_PRUNED_BELOW, pruned_below);
-        const int32_t keep_from{cert.nHeight - m_keep_certificates};
-        // Bounded per call, so that a long gap is worked off over several certificates.
-        for (int i = 0; i < 64 && pruned_below < keep_from; ++i, ++pruned_below) {
-            batch.Erase(std::make_pair(DB_CERT, pruned_below));
+    // A certificate that cannot be stored still locks its block for as long as this process
+    // runs. The disk is the environment's to fail: say so and go on.
+    try {
+        CDBWrapper* const db{OpenDb(/*create=*/true)};
+        if (db == nullptr) return;
+        CDBBatch batch{*db};
+        batch.Write(std::make_pair(DB_CERT, cert.nHeight), cert);
+        batch.Write(DB_BEST, cert.nHeight);
+        if (m_keep_certificates > 0) {
+            // Nothing is stored below the first certificate this database gets.
+            int32_t pruned_below{cert.nHeight};
+            db->Read(DB_PRUNED_BELOW, pruned_below);
+            const int32_t keep_from{cert.nHeight - m_keep_certificates};
+            // Bounded per call, so that a long gap is worked off over several certificates.
+            for (int i = 0; i < 64 && pruned_below < keep_from; ++i, ++pruned_below) {
+                batch.Erase(std::make_pair(DB_CERT, pruned_below));
+            }
+            batch.Write(DB_PRUNED_BELOW, pruned_below);
         }
-        batch.Write(DB_PRUNED_BELOW, pruned_below);
+        // Synced: after a restart the lock must still be there to be enforced.
+        db->WriteBatch(batch, /*fSync=*/true);
+    } catch (const std::exception& e) {
+        LogPrintf("pqattest::Manager::%s -- ERROR: certificate for height %d not stored: %s\n", __func__, cert.nHeight,
+                  e.what());
     }
-    // Synced: after a restart the lock must still be there to be enforced.
-    db.WriteBatch(batch, /*fSync=*/true);
 }
 
 void Manager::Prune(int tip_height)
 {
+    // By the tip alone: while no certificate forms, what was collected for blocks left behind
+    // must still go.
     const int best_height{m_best_cert ? m_best_cert->nHeight : -1};
-    const int keep_from{std::min(tip_height, best_height < 0 ? tip_height : best_height) - KEEP_ATTESTATION_DEPTH};
+    const int keep_from{tip_height - KEEP_ATTESTATION_DEPTH};
     std::erase_if(m_sets, [&](const auto& entry) { return entry.first.height < keep_from; });
     std::erase_if(m_attestations, [&](const auto& entry) { return entry.second.nHeight < keep_from; });
     std::erase_if(m_member_votes, [&](const auto& entry) { return entry.first.first < keep_from; });
     std::erase_if(m_seen, [&](const auto& entry) { return entry.second < keep_from; });
     std::erase_if(m_certs, [&](const auto& entry) { return entry.second->nHeight < best_height - KEEP_CERTS_IN_MEMORY; });
+    // A waiting certificate may name a block far below this node's tip, on the branch this
+    // node should be on: it goes only when a certificate above it has been accepted.
     std::erase_if(m_pending, [&](const Pending& pending) {
-        const int height{pending.attestation ? pending.attestation->nHeight : pending.cert->nHeight};
-        return height < keep_from;
+        return pending.attestation ? pending.attestation->nHeight < keep_from : pending.cert->nHeight <= best_height;
     });
 }
 
@@ -199,7 +227,11 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
             return ret;
         }
     }
-    if (attestation.nHeight > m_tip_height + MAX_HEIGHT_AHEAD) return ret;
+    // Neither far ahead nor of a block left behind: no certificate for it would be of use.
+    if (attestation.nHeight > m_tip_height + MAX_HEIGHT_AHEAD ||
+        attestation.nHeight < m_tip_height - KEEP_ATTESTATION_DEPTH) {
+        return ret;
+    }
 
     const auto invalid = [&](const std::string& why) {
         LogPrint(BCLog::PQCL, "pqattest::Manager::ProcessAttestation -- invalid %s: %s, peer=%d\n",
@@ -431,8 +463,14 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::UpdatedBlockTip
     std::vector<std::pair<NodeId, MessageProcessingResult>> results;
     if (tip == nullptr) return results;
     m_tip_height = tip->nHeight;
-    m_chainlocks.SetCertificatesEnforced(pqattest::GetStages(tip, m_chainman).Enforced(tip->nHeight));
-    WITH_LOCK(m_mutex, Prune(tip->nHeight));
+    const bool enforced{pqattest::GetStages(tip, m_chainman).Enforced(tip->nHeight)};
+    m_chainlocks.SetCertificatesEnforced(enforced);
+    const CertCPtr best { WITH_LOCK(m_mutex, Prune(tip->nHeight); return m_best_cert) };
+    // A certificate accepted before the tip reached the enforcement height locks nothing until
+    // then, and the handler drops its lock when enforcement switches ChainLocks on.
+    if (enforced && best && m_chainlocks.GetBestChainLockHeight() < best->nHeight) {
+        if (const CBlockIndex* const pindex{LookupBlock(best->blockHash)}) EnforceIfDue(*best, pindex);
+    }
     return RetryPending();
 }
 
