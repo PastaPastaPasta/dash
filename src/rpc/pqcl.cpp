@@ -351,6 +351,28 @@ std::shared_ptr<pqattest::SigningKey> EnsureKey(const NodeContext& node, const U
     return key;
 }
 
+/** A journal restored from an older copy would hand out a management leaf a second time. One
+ *  case of that can be seen: the key is registered on chain and its journal has no record of
+ *  signing that registration. Management leaves are then switched off for good.
+ *  Returns the start height an XMSS key is registered with, if it is registered. */
+std::optional<int32_t> CheckJournalAgainstChain(const NodeContext& node, pqattest::SigningKey& key)
+{
+    if (key.GetScheme() != pqattest::Scheme::XMSS) return std::nullopt;
+    const auto holder{pqattest::FindAttestationKeyHolder(TipList(node), key.GetId())};
+    if (!holder) return std::nullopt;
+    const auto* const registered{holder->pdmnState->attKeys.Get(static_cast<uint8_t>(key.GetScheme()))};
+    if (registered == nullptr || registered->GetId() != key.GetId()) return std::nullopt;
+    const uint256 pop_hash{
+        pqattest::PopHash(pqattest::ChainId(EnsureChainman(node).GetConsensus()), holder->proTxHash, *registered)};
+    if (!key.GetInfo().journal_lost && !key.HasManagementRecord(pop_hash)) {
+        key.DisableManagement();
+        throw JSONRPCError(RPC_MISC_ERROR,
+                           "The journal of this key has no record of the key's own registration: it is older than the "
+                           "chain. The key's management leaves are switched off; it can still attest.");
+    }
+    return registered->StartHeight();
+}
+
 RPCHelpMan pqcl_registration()
 {
     return RPCHelpMan{
@@ -363,7 +385,8 @@ RPCHelpMan pqcl_registration()
         {
             {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The masternode"},
             {"keyId", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The key, as listed by \"pqcl listkeys\""},
-            {"start_height", RPCArg::Type::NUM, RPCArg::DefaultHint{"next block for XMSS, 0 for ML-DSA"},
+            {"start_height", RPCArg::Type::NUM,
+             RPCArg::DefaultHint{"for XMSS the height the key is bound to, else the next block; 0 for ML-DSA"},
              "XMSS only: the block height bound to the key's first attestation leaf"},
         },
         RPCResult{RPCResult::Type::OBJ,
@@ -390,9 +413,26 @@ RPCHelpMan pqcl_registration()
                     throw JSONRPCError(RPC_INVALID_PARAMETER,
                                        "start_height must be 0 for a stateless scheme and not negative otherwise");
                 }
-            } else if (is_xmss) {
-                const CBlockIndex* const tip{ActiveTip(node)};
-                start_height = tip ? tip->nHeight + 1 : 0;
+            }
+            // Before anything is written: a key that is registered keeps the start height it is
+            // registered with, and a journal that does not know that registration is not trusted.
+            const std::optional<int32_t> registered_start{CheckJournalAgainstChain(node, *key)};
+            if (request.params[2].isNull() && is_xmss) {
+                if (const auto bound{key->BoundStartHeight()}) {
+                    start_height = *bound;
+                } else if (registered_start) {
+                    start_height = *registered_start;
+                } else {
+                    const CBlockIndex* const tip{ActiveTip(node)};
+                    start_height = tip ? tip->nHeight + 1 : 0;
+                }
+            }
+            // The start height says which block height each leaf stands for. Asked again, the key
+            // gives the same registration and spends no further management leaf.
+            if (is_xmss && key->BindStartHeight(start_height) != pqattest::SignError::OK) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   strprintf("this key is bound to start height %d; generate a new key for another one",
+                                             key->BoundStartHeight().value_or(-1)));
             }
             registration.key = pqattest::CAttestationKey{static_cast<uint8_t>(key->GetScheme()), start_height,
                                                          key->PubKey()};
@@ -439,6 +479,7 @@ RPCHelpMan pqcl_authorize()
             const auto key{EnsureKeyStore(node).Get(current->GetId())};
             if (!key)
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "the key to be replaced is not in this node's keystore");
+            (void)CheckJournalAgainstChain(node, *key);
             const uint256 rotate_hash{pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()),
                                                            registration->proTxHash, current->GetId(), registration->key)};
             std::vector<uint8_t> sig;

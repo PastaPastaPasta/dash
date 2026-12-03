@@ -40,6 +40,8 @@ enum class SignError {
     IO_ERROR,
     //! The signature did not verify against the public key: the tree cache or the key is damaged
     SELF_CHECK_FAILED,
+    //! An XMSS key was first used with another start height: its leaves stand for other heights
+    START_HEIGHT_MISMATCH,
 };
 [[nodiscard]] std::string SignErrorString(SignError error);
 
@@ -69,8 +71,7 @@ public:
                                                         const std::function<bool()>& interrupt = {});
     /** Loads a key and replays its journal. A missing or foreign journal is
      *  replaced by a new one that records the loss; a damaged tree cache is rebuilt. */
-    static std::unique_ptr<SigningKey> Load(const fs::path& dir, int threads, std::string& error)
-        NO_THREAD_SAFETY_ANALYSIS;
+    static std::unique_ptr<SigningKey> Load(const fs::path& dir, int threads, std::string& error) NO_THREAD_SAFETY_ANALYSIS;
 
     ~SigningKey();
     SigningKey(const SigningKey&) = delete;
@@ -96,6 +97,17 @@ public:
     [[nodiscard]] SignError SignAttestation(const CAttestationKey& registered, const uint256& chain_id, int32_t height,
                                             const uint256& block_hash, std::vector<uint8_t>& sig)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** XMSS: the start height this key's leaves are counted from, once it has been used or
+     *  prepared for registration. It cannot be changed: under another start height the same
+     *  leaves would stand for other block heights. */
+    [[nodiscard]] std::optional<int32_t> BoundStartHeight() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Binds the key to a start height, or confirms that it is bound to this one. */
+    [[nodiscard]] SignError BindStartHeight(int32_t start_height) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Whether the journal holds a management signature of this message. */
+    [[nodiscard]] bool HasManagementRecord(const uint256& msg_hash) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Stops all use of management leaves, durably: the journal is known not to be complete. */
+    void DisableManagement() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
     /** Signs a key-management message (PopHash, RotateHash). XMSS uses the leaf
      *  already recorded for this message, or the next unused management leaf. */
     [[nodiscard]] SignError SignManagement(const uint256& msg_hash, std::vector<uint8_t>& sig)
@@ -119,18 +131,20 @@ private:
 
 public:
     enum RecordType : uint8_t {
-        RECORD_ATTESTATION = 1, //!< leaf (or NO_LEAF), height, message
-        RECORD_MANAGEMENT = 2,  //!< leaf, -1, message
-        RECORD_JOURNAL_LOST = 3 //!< the journal before this record is gone
+        RECORD_ATTESTATION = 1,  //!< leaf (or NO_LEAF), height, message
+        RECORD_MANAGEMENT = 2,   //!< leaf, -1, message
+        RECORD_JOURNAL_LOST = 3, //!< the journal before this record is gone, or is known to be incomplete
+        RECORD_START_HEIGHT = 4, //!< XMSS: NO_LEAF, the start height the leaves are counted from, zero
+        RECORD_TYPE_LAST = RECORD_START_HEIGHT
     };
     static constexpr uint32_t NO_LEAF{0xffffffff};
 
 private:
     // Load() and Create() lock the mutex of a key nobody else has yet. A static function has
     // no way to state that it does not hold it, so the analysis is off for the two of them.
-    static std::unique_ptr<SigningKey> Create(const fs::path& dir, Scheme scheme, int xmss_height, Span<const uint8_t> seed,
-                                              int threads, std::string& error, const std::function<bool()>& interrupt)
-        NO_THREAD_SAFETY_ANALYSIS;
+    static std::unique_ptr<SigningKey> Create(const fs::path& dir, Scheme scheme, int xmss_height,
+                                              Span<const uint8_t> seed, int threads, std::string& error,
+                                              const std::function<bool()>& interrupt) NO_THREAD_SAFETY_ANALYSIS;
     bool DeriveKeys(std::string& error);
     bool WriteKeyFile(std::string& error) const;
     bool BuildTreeFile(int threads, std::string& error, const std::function<bool()>& interrupt) const;
@@ -143,6 +157,7 @@ private:
     bool ReadNode(int level, uint32_t index, Span<uint8_t> out) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     SignError SignRaw(std::optional<uint32_t> leaf, const uint256& msg, std::vector<uint8_t>& sig) const
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    SignError BindStartHeightLocked(int32_t start_height) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
 
     fs::path m_dir;
     Scheme m_scheme{Scheme::MLDSA65};
@@ -161,6 +176,7 @@ private:
     //! What each attested height signed
     std::map<int32_t, uint256> m_height_msgs GUARDED_BY(m_mutex);
     bool m_journal_lost GUARDED_BY(m_mutex){false};
+    std::optional<int32_t> m_start_height GUARDED_BY(m_mutex);
     std::optional<int> m_floor GUARDED_BY(m_mutex);
 };
 
@@ -191,11 +207,12 @@ struct JournalRecord {
 [[nodiscard]] std::array<uint8_t, JOURNAL_RECORD_SIZE> EncodeJournalRecord(const JournalRecord& record);
 
 enum class JournalState {
-    //! Every record up to `valid_size` is intact; what follows is at most one torn record
+    //! Every record up to `valid_size` is intact; what follows is at most one record that was
+    //! being written: a partial one, or a whole one of zero bytes
     USABLE,
     //! No journal header, or the header of another key
     NOT_OURS,
-    //! A record that fails its checksum, or of an unknown type, has intact data after it
+    //! A record that fails its checksum, or of an unknown type, that is not such a tail
     DAMAGED,
 };
 struct Journal {

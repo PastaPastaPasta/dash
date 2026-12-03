@@ -326,7 +326,7 @@ FUZZ_TARGET(pqattest_signer_files)
     {
         if (provider.ConsumeBool()) {
             keyfile::JournalRecord record;
-            record.type = provider.ConsumeIntegralInRange<uint8_t>(0, 4);
+            record.type = provider.ConsumeIntegralInRange<uint8_t>(0, 5);
             record.leaf = provider.ConsumeIntegral<uint32_t>();
             record.height = provider.ConsumeIntegral<int32_t>();
             record.msg = ConsumeUInt256(provider);
@@ -354,11 +354,11 @@ FUZZ_TARGET(pqattest_signer_files)
         break;
     }
     case keyfile::JournalState::DAMAGED:
-        assert(data.size() - journal.valid_size > keyfile::JOURNAL_RECORD_SIZE);
+        assert(data.size() - journal.valid_size >= keyfile::JOURNAL_RECORD_SIZE);
         break;
     }
     for (const auto& record : journal.records) {
-        assert(record.type >= SigningKey::RECORD_ATTESTATION && record.type <= SigningKey::RECORD_JOURNAL_LOST);
+        assert(record.type >= SigningKey::RECORD_ATTESTATION && record.type <= SigningKey::RECORD_TYPE_LAST);
     }
     // The journal of one key is never read as that of another
     if (own_header) assert(keyfile::ParseJournal(data, uint256S("1e")).state == keyfile::JournalState::NOT_OURS);

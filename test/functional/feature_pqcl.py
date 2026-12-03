@@ -102,6 +102,14 @@ class PQCLTest(PQCLTestFramework):
         self.log.info("A key cannot be registered twice, for any masternode")
         first = self.mninfo[0]
         again = first.get_node(self).pqcl("registration", first.proTxHash, keys[first.proTxHash]["keyId"])
+        # Asked again, an XMSS key gives the same registration (and spends no further leaf) and keeps
+        # the start height it was given. ML-DSA signatures differ from one call to the next.
+        repeated = first.get_node(self).pqcl("registration", first.proTxHash, keys[first.proTxHash]["keyId"])
+        assert_equal(repeated["startHeight"], again["startHeight"])
+        if self.options.scheme == "xmss":
+            assert_equal(repeated, again)
+            assert_raises_rpc_error(-8, "bound to start height", first.get_node(self).pqcl, "registration",
+                                    first.proTxHash, keys[first.proTxHash]["keyId"], again["startHeight"] + 1)
         assert_raises_rpc_error(-1, "bad-proupatt-dup-key", node0.protx, "pqcl_register", first.proTxHash,
                                 again["registration"], first.keyOperator, self.fee_addr)
         self.log.info("A registration needs the operator key of its masternode")
@@ -253,6 +261,25 @@ class PQCLTest(PQCLTestFramework):
         self.wait_for_chainlocked_block(node0, resumed)
         assert_greater_than(restarted.pqcl("listkeys")[0]["attestedHeights"], attested_before)
         assert_equal(restarted.pqcl("listkeys")[0]["floor"] > node0.getblock(unlocked)["height"], True)
+
+        if self.options.scheme == "xmss":
+            self.log.info("A journal older than the key's registration switches its management leaves off")
+            key_id = keys[second.proTxHash]["keyId"]
+            journal = restarted.datadir_path / self.chain / "pqcl" / "keys" / key_id / "journal.dat"
+            self.stop_node(second.nodeIdx)
+            with open(journal, "r+b") as f:
+                f.truncate(36)  # the header: what a copy made right after key generation holds
+            self.start_masternode(second)
+            self.connect_running(second.nodeIdx, 0)
+            self.connect_running(second.nodeIdx, 1 if second.nodeIdx != 1 else 2)
+            restarted = second.get_node(self)
+            assert not restarted.pqcl("listkeys")[0]["journalLost"]
+            assert_raises_rpc_error(-1, "older than the chain", restarted.pqcl, "registration", second.proTxHash, key_id)
+            assert restarted.pqcl("listkeys")[0]["journalLost"]
+            assert_raises_rpc_error(-1, "no usable management leaf", restarted.pqcl, "registration", second.proTxHash, key_id)
+            self.log.info("It still attests, from above everything it may have signed")
+            self.wait_for_chainlocked_block(node0, self.mine_until_attested(nodes=online))
+            assert_greater_than(restarted.pqcl("listkeys")[0]["attestedHeights"], 0)
 
         self.log.info("The best certificate survives a restart and is enforced again")
         best_before = plain.getbestchainlock()

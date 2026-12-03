@@ -80,17 +80,19 @@ BOOST_AUTO_TEST_CASE(one_message_per_height)
         const CAttestationKey registered{Registered(*key)};
         BOOST_CHECK_EQUAL(*key->Floor(), 0);
         BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE);
+        // An XMSS key records the start height it is first used with, once.
+        const size_t binding{scheme == Scheme::XMSS ? 1U : 0U};
 
         std::vector<uint8_t> first, again;
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 7, 1, &first), "ok");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (1 + binding) * RECORD_SIZE);
         // The same block again: a signature, and no second record.
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 7, 1, &again), "ok");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (1 + binding) * RECORD_SIZE);
         if (scheme == Scheme::XMSS) BOOST_CHECK(first == again);
         // Another block at that height: refused, whatever the order of arrival.
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 7, 2), "already signed a different message");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (1 + binding) * RECORD_SIZE);
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 8, 2), "ok");
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 6, 3), "ok");
 
@@ -120,7 +122,7 @@ BOOST_AUTO_TEST_CASE(one_message_per_height)
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 14, 1), "height is below the restart floor");
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 15, 1), "ok");
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 20, 1), "ok");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 5 * RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (5 + binding) * RECORD_SIZE);
     }
 }
 
@@ -141,13 +143,16 @@ BOOST_AUTO_TEST_CASE(xmss_leaves_are_never_reused)
     BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), (uint32_t{1} << HEIGHT) - 1);
     BOOST_CHECK_EQUAL(Sign(*key, registered, LAST + 1, 1), "key does not cover this height");
 
-    // Registered again from another start height, the same leaves stand for other heights:
-    // a leaf that has signed is refused for any other message.
+    // Registered again from another start height, the same leaves would stand for other
+    // heights: the key attests under the start height it was first used with and no other.
+    BOOST_CHECK_EQUAL(*key->BoundStartHeight(), START);
     const CAttestationKey shifted{Registered(*key, START - 3)};
     BOOST_CHECK_EQUAL(*shifted.LeafForHeight(START - 3), *registered.LeafForHeight(START));
-    BOOST_CHECK_EQUAL(Sign(*key, shifted, START - 3, 1), "already signed a different message");
-    BOOST_CHECK_EQUAL(Sign(*key, shifted, START - 2, 1), "ok");
-    BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 1), "already signed a different message");
+    BOOST_CHECK_EQUAL(Sign(*key, shifted, START - 3, 1), "key is bound to another start height");
+    BOOST_CHECK_EQUAL(Sign(*key, shifted, START + 5, 1), "key is bound to another start height");
+    BOOST_CHECK(key->BindStartHeight(START - 3) == SignError::START_HEIGHT_MISMATCH);
+    BOOST_CHECK(key->BindStartHeight(START) == SignError::OK);
+    BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 1), "ok");
 
     // Sixteen management messages, each under its own leaf; the same message keeps its leaf.
     std::set<uint32_t> leaves;
@@ -173,9 +178,49 @@ BOOST_AUTO_TEST_CASE(xmss_leaves_are_never_reused)
     BOOST_CHECK(key->SignManagement(BlockHash(100), sig) == SignError::OK);
     BOOST_CHECK(sig == first_management);
     BOOST_CHECK(key->SignManagement(BlockHash(999), sig) == SignError::NO_MANAGEMENT_LEAF);
-    BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 1), "already signed a different message");
+    BOOST_CHECK_EQUAL(*key->BoundStartHeight(), START);
+    BOOST_CHECK_EQUAL(Sign(*key, shifted, START + 6, 1), "key is bound to another start height");
+    BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 2), "already signed a different message");
     BOOST_CHECK_EQUAL(Sign(*key, registered, LAST, 2), "already signed a different message");
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 2, 1), "ok");
+    BOOST_CHECK(key->HasManagementRecord(BlockHash(100)));
+    BOOST_CHECK(!key->HasManagementRecord(BlockHash(999)));
+    // An attestation is not a management record, whatever its message.
+    BOOST_CHECK(!key->HasManagementRecord(AttestationHash(CHAIN_ID, START + 2, BlockHash(1))));
+}
+
+BOOST_AUTO_TEST_CASE(start_height_is_bound_before_the_first_signature)
+{
+    const fs::path dir{m_args.GetDataDirBase() / "xmss-binding"};
+    auto key{NewKey(dir, Scheme::XMSS)};
+    BOOST_CHECK(!key->BoundStartHeight());
+    // Preparing a registration binds the key; so does the first attestation.
+    BOOST_CHECK(key->BindStartHeight(START) == SignError::OK);
+    BOOST_CHECK(key->BindStartHeight(START) == SignError::OK);
+    BOOST_CHECK(key->BindStartHeight(START + 1) == SignError::START_HEIGHT_MISMATCH);
+    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
+    key.reset();
+    key = LoadKey(dir);
+    key->SetFloor(START);
+    BOOST_CHECK_EQUAL(*key->BoundStartHeight(), START);
+    BOOST_CHECK_EQUAL(Sign(*key, Registered(*key, START + 1), START + 4, 1), "key is bound to another start height");
+    BOOST_CHECK_EQUAL(Sign(*key, Registered(*key, START), START + 4, 1), "ok");
+
+    // A stateless key has no leaves to bind.
+    auto mldsa{NewKey(m_args.GetDataDirBase() / "mldsa-binding", Scheme::MLDSA65)};
+    BOOST_CHECK(mldsa->BindStartHeight(7) == SignError::OK);
+    BOOST_CHECK(!mldsa->BoundStartHeight());
+
+    // Management leaves can be switched off for good.
+    std::vector<uint8_t> sig;
+    BOOST_CHECK(key->SignManagement(BlockHash(100), sig) == SignError::OK);
+    key->DisableManagement();
+    BOOST_CHECK(key->GetInfo().journal_lost);
+    BOOST_CHECK(key->SignManagement(BlockHash(101), sig) == SignError::NO_MANAGEMENT_LEAF);
+    key.reset();
+    key = LoadKey(dir);
+    BOOST_CHECK(key->GetInfo().journal_lost);
+    BOOST_CHECK(key->SignManagement(BlockHash(101), sig) == SignError::NO_MANAGEMENT_LEAF);
 }
 
 BOOST_AUTO_TEST_CASE(damaged_files)
@@ -189,7 +234,7 @@ BOOST_AUTO_TEST_CASE(damaged_files)
     std::vector<uint8_t> management;
     BOOST_REQUIRE(key->SignManagement(BlockHash(100), management) == SignError::OK);
     key.reset();
-    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 3 * RECORD_SIZE);
+    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 4 * RECORD_SIZE);
 
     // A record cut short by a crash was never followed by a signature: it is dropped.
     {
@@ -197,12 +242,36 @@ BOOST_AUTO_TEST_CASE(damaged_files)
         journal << std::string(RECORD_SIZE - 7, '\x01');
     }
     key = LoadKey(dir);
-    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 3 * RECORD_SIZE);
+    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 4 * RECORD_SIZE);
     BOOST_CHECK(!key->GetInfo().journal_lost);
     BOOST_CHECK_EQUAL(key->GetInfo().attested_heights, 2U);
     key->SetFloor(START + 3);
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 3, 1), "ok");
     key.reset();
+
+    // So is a whole last record of zeros, which a file system can leave behind.
+    {
+        std::ofstream journal{dir / "journal.dat", std::ios::binary | std::ios::app};
+        journal << std::string(RECORD_SIZE, '\0');
+    }
+    const uintmax_t intact_size{HEADER_SIZE + 5 * RECORD_SIZE};
+    BOOST_CHECK_EQUAL(JournalSize(dir), intact_size + RECORD_SIZE);
+    key = LoadKey(dir);
+    BOOST_CHECK_EQUAL(JournalSize(dir), intact_size);
+    BOOST_CHECK_EQUAL(key->GetInfo().attested_heights, 3U);
+    key.reset();
+    // A whole last record that is neither is a record that may have signed something:
+    // dropping it would free its leaf, so the key refuses to load until the file is put right.
+    {
+        std::ofstream journal{dir / "journal.dat", std::ios::binary | std::ios::app};
+        journal << std::string(RECORD_SIZE, '\x01');
+    }
+    {
+        std::string load_error;
+        BOOST_CHECK(SigningKey::Load(dir, 2, load_error) == nullptr);
+        BOOST_CHECK(!load_error.empty());
+    }
+    fs::resize_file(dir / "journal.dat", intact_size);
 
     // A tree cache that does not belong to the key is recomputed, not trusted.
     {
@@ -306,9 +375,11 @@ BOOST_AUTO_TEST_CASE(key_store_directory)
     }
     fs::create_directories(dir / "tmp-leftover");
     fs::create_directories(dir / "not-a-key");
+    // A copy of a key's directory would be a second journal for the same key.
+    fs::copy(dir / fs::u8path(xmss_id.ToString()), dir / "copy-of-a-key", fs::copy_options::recursive);
     KeyStore store{dir};
     const auto errors{store.LoadAll(2)};
-    BOOST_CHECK_EQUAL(errors.size(), 1U);
+    BOOST_CHECK_EQUAL(errors.size(), 2U);
     BOOST_CHECK_EQUAL(store.All().size(), 2U);
     BOOST_REQUIRE(store.Get(xmss_id));
     BOOST_CHECK_EQUAL(*store.Get(xmss_id)->XmssHeight(), HEIGHT);

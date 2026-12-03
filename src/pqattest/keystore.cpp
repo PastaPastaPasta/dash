@@ -151,10 +151,14 @@ Journal ParseJournal(Span<const uint8_t> data, const uint256& key_id)
         const auto check{Checksum(record.first(RECORD_BODY_SIZE))};
         const uint8_t type{record[0]};
         if (!std::equal(check.begin(), check.end(), record.begin() + RECORD_BODY_SIZE) ||
-            type < SigningKey::RECORD_ATTESTATION || type > SigningKey::RECORD_JOURNAL_LOST) {
-            // A record is synced before its signature exists, so a damaged last record never
-            // had one. Damage with data after it is not a torn write.
-            if (offset + RECORD_SIZE < data.size()) journal.state = JournalState::DAMAGED;
+            type < SigningKey::RECORD_ATTESTATION || type > SigningKey::RECORD_TYPE_LAST) {
+            // A record is synced before its signature exists, so a record that was being
+            // written never had one: that is a partial tail, or a whole last record that a
+            // file system extended and did not fill. Anything else is damage to a record
+            // that may have signed something, and dropping it would free its leaf.
+            const bool is_last{offset + RECORD_SIZE == data.size()};
+            const bool is_zero{std::ranges::all_of(record, [](uint8_t byte) { return byte == 0; })};
+            if (!is_last || !is_zero) journal.state = JournalState::DAMAGED;
             break;
         }
         JournalRecord parsed;
@@ -187,6 +191,8 @@ std::string SignErrorString(SignError error)
         return "not supported by this scheme";
     case SignError::IO_ERROR:
         return "journal write failed";
+    case SignError::START_HEIGHT_MISMATCH:
+        return "key is bound to another start height";
     case SignError::SELF_CHECK_FAILED:
         return "signature self-check failed";
     }
@@ -382,6 +388,7 @@ bool SigningKey::CreateJournal(bool lost, std::string& error)
     m_leaf_msgs.clear();
     m_height_msgs.clear();
     m_journal_lost = false;
+    m_start_height.reset();
     if (lost && !AppendRecord(RECORD_JOURNAL_LOST, NO_LEAF, -1, uint256{})) {
         error = "cannot write journal";
         return false;
@@ -401,6 +408,9 @@ void SigningKey::ApplyRecord(RecordType type, uint32_t leaf, int32_t height, con
         break;
     case RECORD_JOURNAL_LOST:
         m_journal_lost = true;
+        break;
+    case RECORD_START_HEIGHT:
+        if (!m_start_height) m_start_height = height;
         break;
     }
 }
@@ -433,6 +443,7 @@ bool SigningKey::ReplayJournal(bool& usable, std::string& error)
     m_leaf_msgs.clear();
     m_height_msgs.clear();
     m_journal_lost = false;
+    m_start_height.reset();
     for (const auto& record : journal.records) {
         ApplyRecord(static_cast<RecordType>(record.type), record.leaf, record.height, record.msg);
     }
@@ -519,9 +530,8 @@ SignError SigningKey::SignRaw(std::optional<uint32_t> leaf, const uint256& msg, 
     }
     case Scheme::XMSS: {
         if (!leaf) return SignError::UNSUPPORTED;
-        const xmss::NodeReader reader{[this](int level, uint32_t index, Span<uint8_t> out) EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
-            return ReadNode(level, index, out);
-        }};
+        const xmss::NodeReader reader{[this](int level, uint32_t index, Span<uint8_t> out)
+                                          EXCLUSIVE_LOCKS_REQUIRED(m_mutex) { return ReadNode(level, index, out); }};
         ok = xmss::Sign(m_xmss_height, m_seed, reader, *leaf, HashBytes(msg), sig) && xmss::LeafIndex(sig) == *leaf &&
              xmss::Verify(m_pubkey, HashBytes(msg), sig);
         break;
@@ -544,6 +554,10 @@ SignError SigningKey::SignAttestation(const CAttestationKey& registered, const u
     if (m_scheme == Scheme::XMSS && !leaf) return SignError::NOT_COVERED;
 
     LOCK(m_mutex);
+    if (m_scheme == Scheme::XMSS) {
+        if (const SignError bound{BindStartHeightLocked(registered.StartHeight())}; bound != SignError::OK)
+            return bound;
+    }
     const auto by_height{m_height_msgs.find(height)};
     if (by_height != m_height_msgs.end() && by_height->second != msg) return SignError::CONFLICT;
     if (leaf) {
@@ -556,6 +570,39 @@ SignError SigningKey::SignAttestation(const CAttestationKey& registered, const u
         if (!AppendRecord(RECORD_ATTESTATION, leaf.value_or(NO_LEAF), height, msg)) return SignError::IO_ERROR;
     }
     return SignRaw(leaf, msg, sig);
+}
+
+std::optional<int32_t> SigningKey::BoundStartHeight() const
+{
+    LOCK(m_mutex);
+    return m_start_height;
+}
+
+SignError SigningKey::BindStartHeightLocked(int32_t start_height)
+{
+    if (m_scheme != Scheme::XMSS) return SignError::OK;
+    if (m_start_height) return *m_start_height == start_height ? SignError::OK : SignError::START_HEIGHT_MISMATCH;
+    return AppendRecord(RECORD_START_HEIGHT, NO_LEAF, start_height, uint256{}) ? SignError::OK : SignError::IO_ERROR;
+}
+
+SignError SigningKey::BindStartHeight(int32_t start_height)
+{
+    LOCK(m_mutex);
+    return BindStartHeightLocked(start_height);
+}
+
+bool SigningKey::HasManagementRecord(const uint256& msg_hash) const
+{
+    LOCK(m_mutex);
+    return std::ranges::any_of(m_leaf_msgs, [&](const auto& entry) {
+        return entry.first < XMSS_MANAGEMENT_LEAVES && entry.second == msg_hash;
+    });
+}
+
+void SigningKey::DisableManagement()
+{
+    LOCK(m_mutex);
+    if (!m_journal_lost && !AppendRecord(RECORD_JOURNAL_LOST, NO_LEAF, -1, uint256{})) m_journal_lost = true;
 }
 
 SignError SigningKey::SignManagement(const uint256& msg_hash, std::vector<uint8_t>& sig)
@@ -615,6 +662,12 @@ std::vector<std::string> KeyStore::LoadAll(int threads)
         std::shared_ptr<SigningKey> key{SigningKey::Load(entry.path(), threads, error)};
         if (!key) {
             errors.push_back(error);
+            continue;
+        }
+        // A copy of a key's directory under another name is a second journal for one key.
+        if (fs::PathToString(entry.path().filename()) != key->GetId().ToString() || m_keys.count(key->GetId()) != 0) {
+            errors.push_back(
+                strprintf("%s: not the directory of key %s", fs::PathToString(entry.path()), key->GetId().ToString()));
             continue;
         }
         m_keys.emplace(key->GetId(), std::move(key));
