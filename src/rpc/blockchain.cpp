@@ -1727,15 +1727,24 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
         SoftForkDescPushBack(blockindex, ehf_signals, softforks, chainman, ehf_deploy);
     }
     const std::string p384_name{DeploymentName(Consensus::DEPLOYMENT_P384TVRF)};
-    if (const auto activation{llmq::GetP384ActivationHeight(blockindex, chainman)}; activation && softforks.exists(p384_name)) {
-        const auto& consensus{chainman.GetConsensus()};
+    const auto& consensus{chainman.GetConsensus()};
+    const auto p384_activation{llmq::GetP384ActivationHeight(blockindex, chainman)};
+    if (consensus.nP384ActivationHeight > 0) {
+        // A devnet that fixed the height by a startup parameter: reported like a buried deployment
+        UniValue entry(UniValue::VOBJ);
+        entry.pushKV("type", "buried");
+        entry.pushKV("active", p384_activation.has_value());
+        entry.pushKV("height", consensus.nP384ActivationHeight);
+        softforks.pushKV(p384_name, entry);
+    }
+    if (p384_activation && softforks.exists(p384_name)) {
         UniValue stages(UniValue::VOBJ);
         stages.pushKV("stage", std::string{llmq::ToString(llmq::GetP384Stage(blockindex, chainman))});
-        stages.pushKV("keys_height", *activation);
-        stages.pushKV("dkg_height", *activation + consensus.nP384DkgDelay);
-        stages.pushKV("signing_height", *activation + consensus.nP384SigningDelay);
+        stages.pushKV("keys_height", *p384_activation);
+        stages.pushKV("dkg_height", *p384_activation + consensus.nP384DkgDelay);
+        stages.pushKV("signing_height", *p384_activation + consensus.nP384SigningDelay);
         if (consensus.nP384ExclusiveDelay >= 0) {
-            stages.pushKV("exclusive_height", *activation + consensus.nP384ExclusiveDelay);
+            stages.pushKV("exclusive_height", *p384_activation + consensus.nP384ExclusiveDelay);
         }
         UniValue entry{softforks[p384_name]};
         entry.pushKV("stages", stages);

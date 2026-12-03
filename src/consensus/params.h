@@ -223,6 +223,9 @@ struct Params {
      * DKG. From nP384SigningDelay P-384 quorums sign next to the BLS quorums. From
      * nP384ExclusiveDelay only P-384 signatures are accepted; a negative value means never.
      */
+    /** Devnet only: when positive, DEPLOYMENT_P384TVRF is active for every block at or above this
+     *  height, whatever its version bits state. A devnet fixes its forks by startup parameters. */
+    int nP384ActivationHeight{0};
     int nP384DkgDelay{0};
     int nP384SigningDelay{0};
     int nP384ExclusiveDelay{-1};

@@ -42,6 +42,9 @@ std::string_view ToString(P384Stage stage);
 /** The stage for a block at `height` when the deployment activated at `activation_height`. */
 P384Stage P384StageForHeight(int height, int activation_height, const Consensus::Params& params);
 
+/** Whether the deployment is active for the block after `pindexPrev`. */
+bool IsP384DeploymentActive(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
+
 /** The height of the first block the deployment is active for, if it is active for the block after `pindexPrev`. */
 std::optional<int> GetP384ActivationHeight(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 

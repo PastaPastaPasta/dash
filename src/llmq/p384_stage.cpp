@@ -38,9 +38,18 @@ P384Stage P384StageForHeight(int height, int activation_height, const Consensus:
     return P384Stage::KEYS;
 }
 
+bool IsP384DeploymentActive(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
+{
+    if (const int fixed_height{chainman.GetConsensus().nP384ActivationHeight}; fixed_height > 0) {
+        return pindexPrev != nullptr && pindexPrev->nHeight + 1 >= fixed_height;
+    }
+    return DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_P384TVRF);
+}
+
 std::optional<int> GetP384ActivationHeight(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
 {
-    if (!DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_P384TVRF)) return std::nullopt;
+    if (!IsP384DeploymentActive(pindexPrev, chainman)) return std::nullopt;
+    if (const int fixed_height{chainman.GetConsensus().nP384ActivationHeight}; fixed_height > 0) return fixed_height;
     return chainman.VersionBitsCacheFor(pindexPrev).StateSinceHeight(pindexPrev, chainman.GetConsensus(), Consensus::DEPLOYMENT_P384TVRF);
 }
 

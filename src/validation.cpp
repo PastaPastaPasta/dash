@@ -831,7 +831,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     if (!ContextualCheckTransaction(tx, state, chainparams.GetConsensus(), m_active_chainstate.m_chain.Tip(),
-                                    DeploymentActiveAfter(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman, Consensus::DEPLOYMENT_P384TVRF))) {
+                                    llmq::IsP384DeploymentActive(m_active_chainstate.m_chain.Tip(), m_active_chainstate.m_chainman))) {
         LogError("%s: ContextualCheckTransaction: %s, %s\n", __func__, hash.ToString(), state.ToString());
         return false;
     }
@@ -4701,7 +4701,7 @@ static bool ContextualCheckBlock(const CBlock& block, BlockValidationState& stat
     if (block.vtx.empty() || block.vtx.size() > nMaxBlockSize || ::GetSerializeSize(block) > nMaxBlockSize)
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-length", "size limits failed");
 
-    const bool is_p384_active{DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_P384TVRF)};
+    const bool is_p384_active{llmq::IsP384DeploymentActive(pindexPrev, chainman)};
 
     // Check that all transactions are finalized and not over-sized
     // Also count sigops

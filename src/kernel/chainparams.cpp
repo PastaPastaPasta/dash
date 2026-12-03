@@ -688,7 +688,7 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
         consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].bit = 16;
-        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE; // see -p384tvrfactivation
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE; // a devnet uses -p384tvrfactivation
         consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nWindowSize = 120;
         consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdStart = 96;
@@ -766,8 +766,7 @@ public:
         consensus.nP384SigningDelay = 144;
         UpdateP384Delays(opts.p384tvrf_delays);
         if (opts.p384tvrf_activation_height) {
-            consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = 0;
-            consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].min_activation_height = *opts.p384tvrf_activation_height;
+            consensus.nP384ActivationHeight = *opts.p384tvrf_activation_height;
         }
 
         fDefaultConsistencyChecks = false;

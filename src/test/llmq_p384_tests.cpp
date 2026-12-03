@@ -67,6 +67,7 @@ BOOST_AUTO_TEST_CASE(deployment_is_dormant_by_default)
         BOOST_CHECK_EQUAL(deployment.nStartTime, Consensus::BIP9Deployment::NEVER_ACTIVE);
         BOOST_CHECK(!deployment.useEHF);
         BOOST_CHECK_LT(params->GetConsensus().nP384ExclusiveDelay, 0);
+        BOOST_CHECK_EQUAL(params->GetConsensus().nP384ActivationHeight, 0);
         BOOST_CHECK_GE(params->GetConsensus().nP384DkgDelay, 0);
         BOOST_CHECK_GE(params->GetConsensus().nP384SigningDelay, params->GetConsensus().nP384DkgDelay);
         for (int i{0}; i < Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++i) {
@@ -75,9 +76,11 @@ BOOST_AUTO_TEST_CASE(deployment_is_dormant_by_default)
     }
 
     const auto devnet{ParamsFor(ChainType::DEVNET, {{"-p384tvrfactivation", "500"}, {"-p384tvrfdelays", "10:20:30"}})};
-    const auto& deployment{devnet->GetConsensus().vDeployments[Consensus::DEPLOYMENT_P384TVRF]};
-    BOOST_CHECK_EQUAL(deployment.nStartTime, 0);
-    BOOST_CHECK_EQUAL(deployment.min_activation_height, 500);
+    // a devnet fixes the height; its version bits stay out of it
+    BOOST_CHECK_EQUAL(devnet->GetConsensus().nP384ActivationHeight, 500);
+    BOOST_CHECK_EQUAL(devnet->GetConsensus().vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime,
+                      Consensus::BIP9Deployment::NEVER_ACTIVE);
+    BOOST_CHECK_THROW(ParamsFor(ChainType::DEVNET, {{"-p384tvrfactivation", "0"}}), std::runtime_error);
     BOOST_CHECK_EQUAL(devnet->GetConsensus().nP384DkgDelay, 10);
     BOOST_CHECK_EQUAL(devnet->GetConsensus().nP384SigningDelay, 20);
     BOOST_CHECK_EQUAL(devnet->GetConsensus().nP384ExclusiveDelay, 30);
