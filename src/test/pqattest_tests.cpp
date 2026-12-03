@@ -702,8 +702,12 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         to.SetHeight(from.GetHeight() + 1);
         to.SetBlockHash(TestHash(from.GetHeight() + 1));
         change(to);
-        CDeterministicMNListDiff diff{from.BuildDiff(to)};
-        from.AddDepartedAttesterUpdates(to, diff);
+        const auto built{from.BuildStoredDiff(to)};
+        DataStream diff_stream{Ser(built)};
+        CDeterministicMNListDiff diff;
+        diff_stream >> diff;
+        BOOST_CHECK(diff_stream.empty() && Ser(diff) == Ser(built));
+        BOOST_CHECK_EQUAL(Ser(from.BuildDiff(to)) == Ser(built), !built.HasAttesterChanges());
         CBlockIndex index;
         const uint256 hash{to.GetBlockHash()};
         index.phashBlock = &hash;
@@ -745,6 +749,30 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         BOOST_CHECK_THROW(update(again, protx[1], [&](auto& state) { state.attKeys.Set(key_of(2)); }), std::runtime_error);
     }
 
+    // A key that was registered and lost within one block is on record all the same, whether the
+    // operator changed or the masternode left. The masternode's state before and after the
+    // block does not show it.
+    {
+        const auto lost{next_block(list, [&](CDeterministicMNList& l) {
+            update(l, protx[3], [&](auto& state) { state.attKeys.Set(key_of(23)); });
+            update(l, protx[3], [](auto& state) { state.ResetOperatorAttestationKeys(); });
+            update(l, protx[4], [&](auto& state) { state.attKeys.Set(key_of(24)); });
+            l.RemoveMN(protx[4]);
+        })};
+        BOOST_CHECK(lost.GetUsedAttestationKey(key_of(23).GetId()) && lost.GetUsedAttestationKey(key_of(24).GetId()));
+        BOOST_CHECK(lost.GetMN(protx[3])->pdmnState->attKeys.empty());
+    }
+
+    // A holder that leaves in the block of the freeze is frozen first
+    {
+        const auto left{next_block(list, [&](CDeterministicMNList& l) {
+            for (int i = 0; i < 5; ++i) update(l, protx[i], [](auto& state) { state.attKeysFrozen = true; });
+            l.RemoveMN(protx[2]);
+        })};
+        BOOST_CHECK(left.GetDepartedAttester(protx[2]) != nullptr);
+        BOOST_CHECK(members(left, 5).size() == 5);
+    }
+
     // The freeze: one state change per key holder.
     list = next_block(list, [&](CDeterministicMNList& l) {
         for (int i = 0; i < 5; ++i) update(l, protx[i], [](auto& state) { state.attKeysFrozen = true; });
@@ -783,6 +811,17 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         after.SetBlockHash(TestHash(77));
         const auto diff{BuildSimplifiedDiff(before, after, false)};
         BOOST_CHECK(diff.mnList.empty() && diff.deletedMNs.empty());
+    }
+
+    // A holder that gives up its key and leaves in one block is not kept
+    {
+        const auto gone{next_block(list, [&](CDeterministicMNList& l) {
+            update(l, protx[4], [](auto& state) { state.attKeys.Remove(1); });
+            l.RemoveMN(protx[4]);
+        })};
+        BOOST_CHECK(gone.GetListedMN(protx[4]) == nullptr);
+        BOOST_CHECK_EQUAL(gone.GetDepartedAttestersCount(), 2U);
+        BOOST_CHECK(members(gone, 4).size() == 4 && members(gone, 5).empty());
     }
 
     // Only the attestation key changes a frozen slot: it replaces itself, also for a holder that

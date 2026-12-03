@@ -373,38 +373,32 @@ CDeterministicMNListDiff CDeterministicMNList::BuildDiff(const CDeterministicMNL
     return diffRet;
 }
 
-void CDeterministicMNList::AddDepartedAttesterUpdates(const CDeterministicMNList& to, CDeterministicMNListDiff& diffRet) const
+CDeterministicMNListDiff CDeterministicMNList::BuildStoredDiff(const CDeterministicMNList& to) const
 {
-    // The departed attesters are not in a diff: ApplyDiff moves a removed masternode whose
-    // attestation keys are frozen to them, as RemoveMN did here. What a diff has to carry is a
-    // departed attester whose state is not what that removal gives: its keys changed, in the
-    // block it left or later, or it gave up its last key and is gone.
+    auto diffRet{BuildDiff(to)};
+
     immer::diff(m_departed_attesters, to.m_departed_attesters,
-                immer::make_differ(
-                    [&](const auto& added) {
-                        const auto* live{mnMap.find(added.first)};
-                        if (live == nullptr) {
-                            throw std::runtime_error(strprintf("%s: departed attester %s was not a masternode", __func__,
-                                                               added.first.ToString()));
-                        }
-                        const auto derived{MakeDepartedAttester(**live, to.nHeight)};
-                        CDeterministicMNStateDiff stateDiff(*derived->pdmnState, *added.second->pdmnState);
-                        if (stateDiff.fields) {
-                            diffRet.updatedMNs.emplace(added.second->GetInternalId(), std::move(stateDiff));
-                        }
-                    },
-                    [&](const auto& removed) {
-                        CDeterministicMNState gone{*removed.second->pdmnState};
-                        gone.attKeys.Clear();
-                        diffRet.updatedMNs.emplace(removed.second->GetInternalId(),
-                                                   CDeterministicMNStateDiff(*removed.second->pdmnState, gone));
-                    },
-                    [&](const auto& from, const auto& to_entry) {
-                        CDeterministicMNStateDiff stateDiff(*from.second->pdmnState, *to_entry.second->pdmnState);
-                        if (stateDiff.fields) {
-                            diffRet.updatedMNs.emplace(to_entry.second->GetInternalId(), std::move(stateDiff));
-                        }
-                    }));
+                immer::make_differ([&](const auto& added) { diffRet.departedAttesters.push_back(added.second); },
+                                   [&](const auto& removed) { diffRet.goneAttesters.push_back(removed.first); },
+                                   [&](const auto& from, const auto& to_entry) {
+                                       if (CDeterministicMNStateDiff(*from.second->pdmnState, *to_entry.second->pdmnState).fields) {
+                                           diffRet.departedAttesters.push_back(to_entry.second);
+                                       }
+                                   }));
+    const auto not_forgotten = [](const auto& entry) {
+        throw std::runtime_error(strprintf("BuildStoredDiff: the record of attestation key %s changed",
+                                           entry.first.ToString()));
+    };
+    immer::diff(m_used_att_keys, to.m_used_att_keys,
+                immer::make_differ([&](const auto& added) { diffRet.usedAttKeys.emplace_back(added.first, added.second); },
+                                   not_forgotten,
+                                   [&](const auto& from, const auto&) { not_forgotten(from); }));
+
+    std::sort(diffRet.departedAttesters.begin(), diffRet.departedAttesters.end(),
+              [](const auto& a, const auto& b) { return a->proTxHash < b->proTxHash; });
+    std::sort(diffRet.goneAttesters.begin(), diffRet.goneAttesters.end());
+    std::sort(diffRet.usedAttKeys.begin(), diffRet.usedAttKeys.end());
+    return diffRet;
 }
 
 void CDeterministicMNList::ApplyDiff(gsl::not_null<const CBlockIndex*> pindex, const CDeterministicMNListDiff& diff)
@@ -417,27 +411,41 @@ void CDeterministicMNList::ApplyDiff(gsl::not_null<const CBlockIndex*> pindex, c
         if (!dmn) {
             throw std::runtime_error(strprintf("%s: can't find a removed masternode, id=%d", __func__, id));
         }
-        RemoveMN(dmn->proTxHash);
+        RemoveMN(dmn->proTxHash, /*retain_attester=*/false);
     }
     for (const auto& dmn : diff.addedMNs) {
         AddMN(dmn);
     }
     for (const auto& p : diff.updatedMNs) {
         auto dmn = GetMNByInternalId(p.first);
-        if (dmn) {
-            UpdateMN(*dmn, p.second);
-            continue;
-        }
-        for (const auto& [_, departed] : m_departed_attesters) {
-            if (departed->GetInternalId() == p.first) dmn = departed;
-        }
         if (!dmn) {
             throw std::runtime_error(strprintf("%s: can't find an updated masternode, id=%d", __func__, p.first));
         }
-        auto newState = std::make_shared<CDeterministicMNState>(*dmn->pdmnState);
-        p.second.ApplyToState(*newState);
-        UpdateDepartedAttester(dmn->proTxHash, newState);
+        UpdateMN(*dmn, p.second);
     }
+    if (!diff.HasAttesterChanges()) return;
+
+    for (const auto& proTxHash : diff.goneAttesters) {
+        if (m_departed_attesters.find(proTxHash) == nullptr) {
+            throw std::runtime_error(strprintf("%s: can't find a departed attester, proTxHash=%s", __func__, proTxHash.ToString()));
+        }
+        m_departed_attesters = m_departed_attesters.erase(proTxHash);
+    }
+    for (const auto& dmn : diff.departedAttesters) {
+        if (mnMap.find(dmn->proTxHash) != nullptr || dmn->pdmnState->attKeys.empty()) {
+            throw std::runtime_error(strprintf("%s: %s cannot be a departed attester", __func__, dmn->proTxHash.ToString()));
+        }
+        m_departed_attesters = m_departed_attesters.set(dmn->proTxHash, dmn);
+    }
+    for (const auto& [key_id, start_height] : diff.usedAttKeys) {
+        const auto* on_record{m_used_att_keys.find(key_id)};
+        if (on_record != nullptr && *on_record != start_height) {
+            throw std::runtime_error(strprintf("%s: attestation key %s is on record with another start height", __func__,
+                                               key_id.ToString()));
+        }
+        m_used_att_keys = m_used_att_keys.set(key_id, start_height);
+    }
+    InvalidateSMLCache();
 }
 
 void CDeterministicMNList::ApplyDiffForSnapshot(const uint256& block_hash, int height,
@@ -445,6 +453,7 @@ void CDeterministicMNList::ApplyDiffForSnapshot(const uint256& block_hash, int h
                                                 const CDeterministicMNListDiff& diff)
 {
     if (height < 0) throw std::runtime_error("negative historical MN-list height");
+    if (diff.HasAttesterChanges()) throw std::runtime_error("historical MN-diff with attestation data");
     for (const auto& dmn : diff.addedMNs) {
         if (GetMNByInternalId(dmn->GetInternalId()) || GetMN(dmn->proTxHash)) {
             throw std::runtime_error("historical MN-diff addition reuses an existing identity");
@@ -487,15 +496,11 @@ void CDeterministicMNList::ApplyDiffForSnapshot(const uint256& block_hash, int h
 CDeterministicMNList CDeterministicMNList::Renumbered(const std::function<uint64_t(const CDeterministicMN&)>& new_id,
                                                      uint32_t total_registered_count) const
 {
+    if (HasAttestationKeys()) throw std::runtime_error("a masternode list with attestation keys is not renumbered");
     CDeterministicMNList result{blockHash, nHeight, total_registered_count};
     ForEachMNShared(/*onlyValid=*/false, [&](const CDeterministicMNCPtr& dmn) {
         result.AddMN(std::make_shared<CDeterministicMN>(*dmn, new_id(*dmn)), /*fBumpTotalCount=*/false);
     });
-    for (const auto& [proTxHash, dmn] : m_departed_attesters) {
-        result.m_departed_attesters =
-            result.m_departed_attesters.set(proTxHash, std::make_shared<CDeterministicMN>(*dmn, new_id(*dmn)));
-    }
-    result.m_used_att_keys = m_used_att_keys;
     return result;
 }
 
@@ -864,6 +869,10 @@ bool CDeterministicMNManager::AdoptNumbering(const node::BlockManager& blockman,
             }
             CDeterministicMNList list;
             if (!it->GetValue(list)) return false;
+            if (list.HasAttestationKeys()) {
+                LogPrintf("ERROR: %s: a masternode list with attestation keys cannot adopt another numbering\n", __func__);
+                return false;
+            }
             batch.Write(key, list.Renumbered([&](const CDeterministicMN& dmn) { return new_id(dmn.GetInternalId()); },
                                              static_cast<uint32_t>(list.GetTotalRegisteredCount() - own_total + validated_total)));
         }
@@ -872,7 +881,7 @@ bool CDeterministicMNManager::AdoptNumbering(const node::BlockManager& blockman,
             std::pair<std::string, uint256> key;
             if (!it->GetKey(key) || key.first != DB_LIST_DIFF) break;
             CDeterministicMNListDiff diff;
-            if (!it->GetValue(diff)) return false;
+            if (!it->GetValue(diff) || diff.HasAttesterChanges()) return false;
             CDeterministicMNListDiff renumbered;
             for (const auto& dmn : diff.addedMNs) {
                 renumbered.addedMNs.push_back(std::make_shared<CDeterministicMN>(*dmn, new_id(dmn->GetInternalId())));
@@ -922,11 +931,13 @@ bool CDeterministicMNManager::ProcessBlock(gsl::not_null<const CBlockIndex*> pin
 
         LOCK(cs);
 
-        diff = oldList.BuildDiff(newList);
-        // What is stored and applied again also says how the departed attesters changed; what
+        // What is stored and applied again also says how the attestation data changed; what
         // listeners get names masternodes only.
-        CDeterministicMNListDiff stored_diff{diff};
-        oldList.AddDepartedAttesterUpdates(newList, stored_diff);
+        auto stored_diff{oldList.BuildStoredDiff(newList)};
+        diff = stored_diff;
+        diff.departedAttesters.clear();
+        diff.goneAttesters.clear();
+        diff.usedAttKeys.clear();
 
         // A WriteDerived mismatch is local EvoDB corruption, not a statement
         // about the block: abort the node with M_ERROR instead of marking the
@@ -1726,8 +1737,7 @@ std::vector<std::pair<uint256, CDeterministicMNListDiff>> CDeterministicMNManage
             next_list.SetBlockHash(pIndex->GetBlockHash());
 
             // Calculate the diff between current and next
-            CDeterministicMNListDiff recalc_diff = current_list.BuildDiff(next_list);
-            current_list.AddDepartedAttesterUpdates(next_list, recalc_diff);
+            CDeterministicMNListDiff recalc_diff = current_list.BuildStoredDiff(next_list);
             recalc_diff.nHeight = nHeight;
             // Store in temporary vector for this snapshot pair
             temp_diffs.emplace_back(pIndex->GetBlockHash(), recalc_diff);

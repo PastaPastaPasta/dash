@@ -195,8 +195,9 @@ private:
     MnHashSet m_consecutively_paid;
 
     // Attestation keys (DEPLOYMENT_PQCL). Both maps are empty until a key is registered, and a
-    // list with both empty is stored as it was before they existed. Neither is part of a list
-    // diff: they follow from AddMN, UpdateMN and RemoveMN.
+    // list with both empty is stored as it was before they existed. A stored diff names every
+    // change to them (BuildStoredDiff): what a block did to them does not follow from the state
+    // of the masternodes before and after it.
     //
     // Masternodes that left this list while their attestation keys were frozen. Nothing an
     // operator, owner or collateral key signs may take a seat in an attestation quorum after the
@@ -555,9 +556,10 @@ public:
     void PoSeDecrease(const CDeterministicMN& dmn) EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
 
     [[nodiscard]] CDeterministicMNListDiff BuildDiff(const CDeterministicMNList& to) const;
-    /** Completes the diff from this list to the list of the next block, `to`, with what
-     *  ApplyDiff cannot derive about the departed attesters. Only for diffs that are stored. */
-    void AddDepartedAttesterUpdates(const CDeterministicMNList& to, CDeterministicMNListDiff& diffRet) const;
+    /** The diff from this list to the list of the next block, `to`, with the changes to the
+     *  departed attesters and to the attestation key ids on record. ApplyDiff of it on this
+     *  list gives `to`. */
+    [[nodiscard]] CDeterministicMNListDiff BuildStoredDiff(const CDeterministicMNList& to) const;
     /**
      * Apply Diff modifies current object.
      * It is more efficient than creating a copy due to heavy copy constructor.
@@ -585,7 +587,7 @@ public:
     void UpdateMN(const CDeterministicMN& oldDmn, const CDeterministicMNStateDiff& stateDiff)
         EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
     /** @param retain_attester keep a masternode whose attestation keys are frozen as a departed
-     *  attester. False only where a list is taken apart to be put together again. */
+     *  attester. False where a diff is applied: a stored diff names the departed attesters. */
     void RemoveMN(const uint256& proTxHash, bool retain_attester = true) EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
 
     template <typename T>
@@ -812,9 +814,27 @@ public:
     std::unordered_map<uint64_t, CDeterministicMNStateDiff, StaticSaltedHasher> updatedMNs;
     std::set<uint64_t> removedMns;
 
+    // Attestation data (DEPLOYMENT_PQCL), only in a diff that is stored (BuildStoredDiff), each
+    // in ascending order: the departed attesters that are new or changed, by full entry; those
+    // that gave up their last key, by proTxHash; the key ids registered, with start height.
+    std::vector<CDeterministicMNCPtr> departedAttesters;
+    std::vector<uint256> goneAttesters;
+    std::vector<std::pair<uint256, int32_t>> usedAttKeys;
+
+    //! Written in place of the count of added masternodes, which follows it, when the
+    //! attestation data follows the removed masternodes. No vector has that many elements.
+    static constexpr uint64_t SER_ATTESTERS_MARK{std::numeric_limits<uint64_t>::max()};
+
+    [[nodiscard]] bool HasAttesterChanges() const
+    {
+        return !departedAttesters.empty() || !goneAttesters.empty() || !usedAttKeys.empty();
+    }
+
     template<typename Stream>
     void Serialize(Stream& s) const
     {
+        const bool attesters{HasAttesterChanges()};
+        if (attesters) WriteCompactSize(s, SER_ATTESTERS_MARK);
         s << addedMNs;
 
         WriteCompactSize(s, updatedMNs.size());
@@ -833,6 +853,7 @@ public:
         for (const auto& internalId : removedMns) {
             WriteVarInt<Stream, VarIntMode::DEFAULT, uint64_t>(s, internalId);
         }
+        if (attesters) s << departedAttesters << goneAttesters << usedAttKeys;
     }
 
     template <typename Stream>
@@ -856,8 +877,19 @@ private:
         addedMNs.clear();
         updatedMNs.clear();
         removedMns.clear();
+        departedAttesters.clear();
+        goneAttesters.clear();
+        usedAttKeys.clear();
 
-        for (size_t to_read = ReadCompactSize(s); to_read > 0; --to_read) {
+        uint64_t added{ReadCompactSize(s, /*range_check=*/false)};
+        const bool attesters{added == SER_ATTESTERS_MARK};
+        if (attesters) {
+            if (isLegacyFormat) throw std::ios_base::failure("attestation data in a legacy masternode list diff");
+            added = ReadCompactSize(s);
+        } else if (added > MAX_SIZE) {
+            throw std::ios_base::failure("ReadCompactSize(): size too large");
+        }
+        for (size_t to_read = added; to_read > 0; --to_read) {
             addedMNs.push_back(std::make_shared<CDeterministicMN>(deserialize, s));
         }
 
@@ -881,12 +913,18 @@ private:
             uint64_t internalId = ReadVarInt<Stream, VarIntMode::DEFAULT, uint64_t>(s);
             removedMns.emplace(internalId);
         }
+        if (!attesters) return;
+
+        for (size_t to_read = ReadCompactSize(s); to_read > 0; --to_read) {
+            departedAttesters.push_back(std::make_shared<CDeterministicMN>(deserialize, s));
+        }
+        s >> goneAttesters >> usedAttKeys;
     }
 
 public:
     bool HasChanges() const
     {
-        return !addedMNs.empty() || !updatedMNs.empty() || !removedMns.empty();
+        return !addedMNs.empty() || !updatedMNs.empty() || !removedMns.empty() || HasAttesterChanges();
     }
 };
 
