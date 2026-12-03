@@ -711,6 +711,10 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
         if (auto dmn = DMNManager().GetListAtChainTip().GetMN(proTx.proTxHash)) {
             newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
         }
+        // It changes who can act as the operator, like a change of the BLS operator key: one such
+        // transaction per masternode is in the mempool at a time, and block assembly puts the
+        // masternode's pending service updates before it
+        newit->isKeyChangeProTx = true;
     } else if (tx.nType == TRANSACTION_PROVIDER_DISSOLVE) {
         // Registering in mapProTxRefs makes removeProTxSpentCollateralConflicts evict pending
         // updates for the masternode (and any competing dissolution) when a ProDisTx confirms
@@ -1178,6 +1182,9 @@ std::optional<uint256> CTxMemPool::GetKeyChangeTarget(const CTxMemPoolEntry& ent
         if (!opt_proTx) return std::nullopt;
         proTxHash = opt_proTx->proTxHash;
         new_key = opt_proTx->pubKeyOperator;
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx);
+        return opt_proTx ? std::make_optional(opt_proTx->proTxHash) : std::nullopt;
     } else {
         return std::nullopt;
     }

@@ -528,6 +528,19 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
 {
     const int nHeight = pindexPrev->nHeight + 1;
 
+    // The per-transaction checks see the masternode list of the previous block, so a signature
+    // by an operator key was checked against the keys the masternode had there. If an earlier
+    // transaction of this block replaced or removed one of them (the owner changed operators,
+    // the operator revoked, a P-384 key was set), the signer no longer acts for the masternode.
+    // A rule of the P-384 deployment, in force from its first stage.
+    const auto operator_still_in_charge = [&](const uint256& proTxHash) {
+        if (llmq::GetP384BaseStage(pindexPrev, m_chainman) < llmq::P384Stage::KEYS) return true;
+        const auto before{m_dmnman.GetListForBlock(pindexPrev).GetMN(proTxHash)};
+        const auto now{newList.GetMN(proTxHash)};
+        return before && now && before->pdmnState->pubKeyOperator == now->pdmnState->pubKeyOperator &&
+               before->pdmnState->pubKeyOperatorP384 == now->pdmnState->pubKeyOperatorP384;
+    };
+
     if (!tx.IsSpecialTxVersion()) {
         // only interested in special TXs
         return true;
@@ -661,6 +674,9 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
         if (opt_proTx->nType != dmn->nType) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-type-mismatch");
         }
+        if (!operator_still_in_charge(opt_proTx->proTxHash)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-stale-auth");
+        }
 
         auto newState = std::make_shared<CDeterministicMNState>(*dmn->pdmnState);
         const uint16_t current_version{static_cast<uint16_t>(newState->nVersion)};
@@ -771,6 +787,9 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
         if (!dmn) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-hash");
         }
+        if (!operator_still_in_charge(opt_proTx->proTxHash)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-stale-auth");
+        }
         auto newState = std::make_shared<CDeterministicMNState>(*dmn->pdmnState);
         const uint16_t old_version{static_cast<uint16_t>(newState->nVersion)};
         // ResetOperatorFields() drops nVersion back to LegacyBLS. Post-v24 the state version must be
@@ -806,6 +825,12 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
         if (const auto holder{newList.GetUniquePropertyMN(opt_proTx->pubKeyP384)};
             holder && holder->proTxHash != opt_proTx->proTxHash) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-dup-p384-key");
+        }
+        // Set by an operator key (the BLS key for a first key, or the P-384 key it replaces): not
+        // after that key, or the key it may not replace, changed in this block. The owners'
+        // authority does not change with the operator.
+        if (opt_proTx->IsOperatorAuth() && !operator_still_in_charge(opt_proTx->proTxHash)) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-stale-auth");
         }
         auto newState = std::make_shared<CDeterministicMNState>(*dmn->pdmnState);
         newState->pubKeyOperatorP384 = opt_proTx->pubKeyP384;

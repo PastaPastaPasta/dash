@@ -622,7 +622,19 @@ void BlockAssembler::addPackageTxs(const CTxMemPool& mempool, int& nPackagesSele
     // could not be put first, did not fit or did not pass TestPackageTransactions() then (which can
     // change while the template is built), may come up later.
     std::set<uint256> keyChangedMNs;
-    const auto serviceUpdateTarget = [](const CTransaction& tx) -> std::optional<uint256> {
+    // With the P-384 deployment a block is invalid if a transaction signed by an operator key
+    // follows a change of the masternode's operator keys in it (bad-protx-stale-auth), and a
+    // revocation or a P-384 key set by an operator key are such transactions too.
+    const bool p384_rules{special_tx_rules.p384_keys};
+    const auto serviceUpdateTarget = [p384_rules](const CTransaction& tx) -> std::optional<uint256> {
+        if (p384_rules && tx.nType == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
+            const auto opt_proTx = GetTxPayload<CProUpRevTx>(tx);
+            return opt_proTx ? std::make_optional(opt_proTx->proTxHash) : std::nullopt;
+        }
+        if (p384_rules && tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+            const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx);
+            return opt_proTx && opt_proTx->IsOperatorAuth() ? std::make_optional(opt_proTx->proTxHash) : std::nullopt;
+        }
         if (tx.nType != TRANSACTION_PROVIDER_UPDATE_SERVICE) return std::nullopt;
         const auto opt_proTx = GetTxPayload<CProUpServTx>(tx);
         return opt_proTx ? std::make_optional(opt_proTx->proTxHash) : std::nullopt;
