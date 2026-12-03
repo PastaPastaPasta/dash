@@ -41,13 +41,25 @@ Manager::Manager(ChainstateManager& chainman, CDeterministicMNManager& dmnman, c
     m_chainman{chainman},
     m_chainlocks{chainlocks},
     m_keep_certificates{options.keep_certificates},
+    m_options{options},
     m_quorums{dmnman},
-    m_chain_id{ChainId(chainman.GetConsensus())},
-    m_db{std::make_unique<CDBWrapper>(DBParams{.path = options.db_path,
-                                               .cache_bytes = size_t{1} << 20,
-                                               .memory_only = options.memory_only,
-                                               .wipe_data = options.wipe})}
+    m_chain_id{ChainId(chainman.GetConsensus())}
 {
+    if (options.wipe && !options.memory_only) {
+        std::error_code ec;
+        fs::remove_all(options.db_path, ec);
+    }
+}
+
+CDBWrapper* Manager::OpenDb(bool create) const
+{
+    if (m_db) return m_db.get();
+    // A node that has never stored a certificate has no database: with the deployment
+    // inactive nothing is created in the data directory.
+    if (!create && !m_options.memory_only && !fs::exists(m_options.db_path)) return nullptr;
+    m_db = std::make_unique<CDBWrapper>(
+        DBParams{.path = m_options.db_path, .cache_bytes = size_t{1} << 20, .memory_only = m_options.memory_only});
+    return m_db.get();
 }
 
 Manager::~Manager() = default;
@@ -104,7 +116,10 @@ void Manager::Start()
         LOCK(m_mutex);
         int32_t best_height{-1};
         CChainLockCert cert;
-        if (!m_db->Read(DB_BEST, best_height) || !m_db->Read(std::make_pair(DB_CERT, best_height), cert)) return;
+        CDBWrapper* const db{OpenDb(/*create=*/false)};
+        if (db == nullptr || !db->Read(DB_BEST, best_height) || !db->Read(std::make_pair(DB_CERT, best_height), cert)) {
+            return;
+        }
         best = std::make_shared<const CChainLockCert>(std::move(cert));
     }
     // What is on disk was verified when it was stored. It still has to name a block of this
@@ -136,12 +151,13 @@ void Manager::AddPending(Pending&& pending)
 
 void Manager::WriteCertificate(const CChainLockCert& cert)
 {
-    CDBBatch batch{*m_db};
+    CDBWrapper& db{*OpenDb(/*create=*/true)};
+    CDBBatch batch{db};
     batch.Write(std::make_pair(DB_CERT, cert.nHeight), cert);
     batch.Write(DB_BEST, cert.nHeight);
     if (m_keep_certificates > 0) {
         int32_t pruned_below{0};
-        m_db->Read(DB_PRUNED_BELOW, pruned_below);
+        db.Read(DB_PRUNED_BELOW, pruned_below);
         const int32_t keep_from{cert.nHeight - m_keep_certificates};
         // Bounded per call, so that a long gap is worked off over several certificates.
         for (int i = 0; i < 64 && pruned_below < keep_from; ++i, ++pruned_below) {
@@ -150,7 +166,7 @@ void Manager::WriteCertificate(const CChainLockCert& cert)
         batch.Write(DB_PRUNED_BELOW, pruned_below);
     }
     // Synced: after a restart the lock must still be there to be enforced.
-    m_db->WriteBatch(batch, /*fSync=*/true);
+    db.WriteBatch(batch, /*fSync=*/true);
 }
 
 void Manager::Prune(int tip_height)
@@ -399,7 +415,8 @@ CertCPtr Manager::GetCertificateForHeight(int height) const
     LOCK(m_mutex);
     if (m_best_cert && m_best_cert->nHeight == height) return m_best_cert;
     CChainLockCert cert;
-    if (!m_db->Read(std::make_pair(DB_CERT, int32_t{height}), cert)) return nullptr;
+    CDBWrapper* const db{OpenDb(/*create=*/false)};
+    if (db == nullptr || !db->Read(std::make_pair(DB_CERT, int32_t{height}), cert)) return nullptr;
     return std::make_shared<const CChainLockCert>(std::move(cert));
 }
 

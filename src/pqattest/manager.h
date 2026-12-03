@@ -150,6 +150,8 @@ private:
     void AddPending(Pending&& pending) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void WriteCertificate(const CChainLockCert& cert) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** The certificate database, or null if there is none and `create` is false. */
+    CDBWrapper* OpenDb(bool create) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     [[nodiscard]] const CBlockIndex* LookupBlock(const uint256& hash) const;
     /** Whether the block that selects the quorum of `pindex` has been connected here, so
      *  that its masternode list exists unless this node does not keep it. */
@@ -161,11 +163,13 @@ private:
     chainlock::Chainlocks& m_chainlocks;
     chainlock::ChainlockHandler* m_clhandler{nullptr};
     const int m_keep_certificates;
+    const Options m_options;
     QuorumManager m_quorums;
     const uint256 m_chain_id;
 
     mutable Mutex m_mutex;
-    std::unique_ptr<CDBWrapper> m_db GUARDED_BY(m_mutex);
+    //! Opened when first needed, see OpenDb()
+    mutable std::unique_ptr<CDBWrapper> m_db GUARDED_BY(m_mutex);
     CertCPtr m_best_cert GUARDED_BY(m_mutex);
     //! Recent certificates by inventory id, for getdata
     std::map<uint256, CertCPtr> m_certs GUARDED_BY(m_mutex);
