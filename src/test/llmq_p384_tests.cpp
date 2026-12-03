@@ -399,7 +399,26 @@ BOOST_AUTO_TEST_CASE(key_registration_payload)
         BOOST_CHECK(stream.empty() && read.vchSig == by_owner.vchSig);
     }
 
-    for (const uint16_t version : {uint16_t{0}, uint16_t{4}}) {
+    // By the share owners of a shared masternode: a count and that many compact signatures
+    CProUpP384Tx by_share_owners{by_owner};
+    by_share_owners.nVersion = CProUpP384Tx::VERSION_SHARE_OWNERS_AUTH;
+    by_share_owners.vchSigs.assign(3, CompactSignature{});
+    by_share_owners.vchSigs[1][7] = 0x42;
+    BOOST_CHECK(by_share_owners.IsTriviallyValid(state) && !by_share_owners.IsOperatorAuth());
+    BOOST_CHECK_EQUAL(Ser(by_share_owners).size(), 2U + 32 + p384::POINT_SIZE + 32 + tvrf::ECDSA_SIG_SIZE + 1 + 3 * 65);
+    {
+        DataStream stream{Ser(by_share_owners)};
+        CProUpP384Tx read;
+        stream >> read;
+        BOOST_CHECK(stream.empty() && read.vchSigs == by_share_owners.vchSigs && read.vchSig.empty());
+    }
+    // the signatures authorise the payload and are no part of what they sign
+    BOOST_CHECK(::SerializeSigHash(by_share_owners) != sig_hash);
+    by_share_owners.vchSigs.clear();
+    by_share_owners.nVersion = CProUpP384Tx::VERSION_OWNER_AUTH;
+    BOOST_CHECK(::SerializeSigHash(by_share_owners) == ::SerializeSigHash(by_owner));
+
+    for (const uint16_t version : {uint16_t{0}, uint16_t{5}}) {
         CProUpP384Tx wrong_version{payload};
         wrong_version.nVersion = version;
         TxValidationState version_state;
