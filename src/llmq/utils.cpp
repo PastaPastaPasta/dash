@@ -91,10 +91,13 @@ arith_uint256 calculateQuorumScore(const CDeterministicMNCPtr& dmn, const uint25
 uint256 ModifierFromBlock(const Consensus::LLMQParams& llmq_params, const CBlock& block, const CBlockIndex& work_index)
 {
     // From the shadow stage of the P-384 deployment the coinbase also carries the VRF output of a
-    // P-384 ChainLock. It joins the BLS signature in the modifier: both are fixed by the block
-    // they sign, so the modifier stays unpredictable while either scheme holds, and it keeps
-    // changing when BLS ChainLocks stop and the coinbase repeats the last one.
-    const auto p384_output{GetCoinbaseP384Output(block, work_index.nHeight)};
+    // P-384 ChainLock. For the P-384 quorum types it joins the BLS signature in the modifier: both
+    // are fixed by the block they sign, so the modifier stays unpredictable while either scheme
+    // holds, and it keeps changing when BLS ChainLocks stop and the coinbase repeats the last one.
+    // The BLS quorum types keep their modifier, which light clients compute from the BLS
+    // signature alone.
+    const auto p384_output{Consensus::IsLLMQTypeP384(llmq_params.type) ? GetCoinbaseP384Output(block, work_index.nHeight)
+                                                                        : std::nullopt};
     if (const auto chainlock{GetNonNullCoinbaseChainlock(block, work_index.nHeight)}) {
         if (p384_output) {
             return ::SerializeHash(std::make_tuple(llmq_params.type, work_index.nHeight, chainlock->first, Span{*p384_output}));
