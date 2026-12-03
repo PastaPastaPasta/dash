@@ -10,6 +10,7 @@ locked by the P-384 quorums, with a version 2 lock that carries a certificate.
 """
 
 import random
+import time
 
 from test_framework.messages import hash256, msg_generic, ser_compact_size, ser_string, ser_uint256, tx_from_hex
 from test_framework.p2p import P2PInterface
@@ -81,11 +82,14 @@ class LLMQP384InstantSendTest(DashTestFramework):
         assert 'scheme' not in lock
         assert_equal(len(lock['signature']), 192)
 
-        self.log.info("From the exclusive stage a transaction gets a P-384 lock")
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
         self.wait_for_sporks_same()
         self.bump_mocktime(10 * 60 + 1)
-        self.generate(node, EXCLUSIVE_HEIGHT - 1 - node.getblockcount())
+        self.generate(node, EXCLUSIVE_HEIGHT - 2 - node.getblockcount())
+        self.test_bls_lock_in_flight_at_the_switch()
+
+        self.log.info("From the exclusive stage a transaction gets a P-384 lock")
+        assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 1)
         txid = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_instantlock(txid)
         for other in self.nodes:
@@ -126,6 +130,40 @@ class LLMQP384InstantSendTest(DashTestFramework):
         assert_equal(node.getrawtransaction(other_txid, True)['confirmations'], 1)
         self.wait_for_chainlocked_block_all_nodes(node.getbestblockhash())
         assert_equal(node.getbestchainlock()['deciding'], 'p384tvrf')
+
+    def test_bls_lock_in_flight_at_the_switch(self):
+        """Two blocks before the exclusive stage the BLS quorums lock. A node that holds a BLS lock and not
+        yet its transaction when the last block before the stage arrives does not install the lock; a node
+        that installed it before keeps it."""
+        node, target = self.nodes[0], self.nodes[1]
+        connected = [n for i, n in enumerate(self.nodes) if i != 1]
+        self.log.info("A BLS lock that still waits for its transaction when the switch comes is not installed")
+        assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 2)
+        self.isolate_node(1)
+        target.setnetworkactive(True)
+        peer = target.add_p2p_connection(P2PInterface())
+        txid = node.sendtoaddress(node.getnewaddress(), 1)
+        self.wait_for_instantlock(txid, nodes=connected)
+        [lock] = node.getislocks([txid])
+        assert 'scheme' not in lock
+        raw_lock = bytes.fromhex(lock['hex'])
+        request_id = self.lock_request(txid)[0][::-1].hex()
+        peer.send_message(msg_generic(b"isdlock", raw_lock))
+        # verified and kept: the target has the BLS quorum's signature for the request, and no transaction
+        self.wait_until(lambda: target.quorum('hasrecsig', LLMQ_TEST_DIP0024, request_id, txid), timeout=20)
+        assert txid not in target.getrawmempool()
+        # the last block before the stage brings the transaction
+        last = self.generate(node, 1, sync_fun=lambda: self.sync_blocks(connected))[0]
+        assert txid in node.getblock(last)['tx']
+        with target.assert_debug_log([f"AttachISLockToTx -- txid={txid}"], timeout=20):
+            assert_equal(target.submitblock(node.getblock(last, 0)), None)
+        # more than the lock worker needs for the lock that was just put back in its queue
+        time.sleep(1)
+        assert_equal(target.getislocks([txid]), ["None"])
+        assert_equal(node.getislocks([txid])[0]['hex'], raw_lock.hex())
+        target.disconnect_p2ps()
+        self.reconnect_isolated_node(1, 0)
+        self.sync_blocks()
 
     def test_locks_from_a_peer(self):
         node = self.nodes[0]
