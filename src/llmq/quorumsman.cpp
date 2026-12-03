@@ -647,20 +647,30 @@ CQuorumCPtr CQuorumManager::GetQuorum(Consensus::LLMQType llmqType, const uint25
     return GetQuorum(llmqType, pQuorumBaseBlockIndex, chain);
 }
 
+// A quorum is cached under its hash, and a reorganisation can mine another commitment for the same
+// quorum hash, with other valid members and so another quorum key. A cached P-384 quorum is used
+// only while the block that mined its commitment is the one the chain has. (The quorum types of
+// the base keep their cached quorum, as they do without this deployment.)
+static bool IsCachedQuorumCurrent(const CQuorum& quorum, const uint256& mined_in)
+{
+    return !quorum.IsP384() || quorum.minedBlockHash == mined_in;
+}
+
 CQuorumCPtr CQuorumManager::GetQuorum(Consensus::LLMQType llmqType, gsl::not_null<const CBlockIndex*> pQuorumBaseBlockIndex, bool populate_cache) const
 {
     auto quorumHash = pQuorumBaseBlockIndex->GetBlockHash();
 
     // we must check this before we look into the cache. Reorgs might have happened which would mean we might have
     // cached quorums which are not in the active chain anymore
-    if (!HasQuorum(llmqType, quorumBlockProcessor, quorumHash)) {
+    const auto mined_in{WITH_LOCK(::cs_main, return quorumBlockProcessor.MinedCommitmentBlock(llmqType, quorumHash, m_chainman.ActiveChain()))};
+    if (!mined_in) {
         return nullptr;
     }
 
     CQuorumPtr pQuorum;
     {
         LOCK(m_cs_maps);
-        if (mapQuorumsCache.get(llmqType, quorumHash, pQuorum)) {
+        if (mapQuorumsCache.get(llmqType, quorumHash, pQuorum) && IsCachedQuorumCurrent(*pQuorum, *mined_in)) {
             return pQuorum;
         }
     }
@@ -675,12 +685,13 @@ CQuorumCPtr CQuorumManager::GetQuorum(Consensus::LLMQType llmqType,
     AssertLockHeld(::cs_main);
 
     const auto quorumHash = pQuorumBaseBlockIndex->GetBlockHash();
-    if (!HasQuorum(llmqType, quorumBlockProcessor, quorumHash, chain)) {
+    const auto mined_in{quorumBlockProcessor.MinedCommitmentBlock(llmqType, quorumHash, chain)};
+    if (!mined_in) {
         return nullptr;
     }
 
     CQuorumPtr pQuorum;
-    if (LOCK(m_cs_maps); mapQuorumsCache.get(llmqType, quorumHash, pQuorum)) {
+    if (LOCK(m_cs_maps); mapQuorumsCache.get(llmqType, quorumHash, pQuorum) && IsCachedQuorumCurrent(*pQuorum, *mined_in)) {
         return pQuorum;
     }
 

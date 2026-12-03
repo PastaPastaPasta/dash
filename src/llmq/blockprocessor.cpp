@@ -752,6 +752,12 @@ bool CQuorumBlockProcessor::HasMinedCommitment(Consensus::LLMQType llmqType, con
 bool CQuorumBlockProcessor::HasMinedCommitment(Consensus::LLMQType llmqType, const uint256& quorumHash,
                                                 const CChain& chain) const
 {
+    return MinedCommitmentBlock(llmqType, quorumHash, chain).has_value();
+}
+
+std::optional<uint256> CQuorumBlockProcessor::MinedCommitmentBlock(Consensus::LLMQType llmqType, const uint256& quorumHash,
+                                                                   const CChain& chain) const
+{
     AssertLockHeld(::cs_main);
 
     uint256 mined_block_hash;
@@ -782,7 +788,7 @@ bool CQuorumBlockProcessor::HasMinedCommitment(Consensus::LLMQType llmqType, con
     }
 
     const CBlockIndex* mined_block = m_chainman.m_blockman.LookupBlockIndex(mined_block_hash);
-    return mined_block != nullptr && chain.Contains(mined_block);
+    return mined_block != nullptr && chain.Contains(mined_block) ? std::make_optional(mined_block_hash) : std::nullopt;
 }
 
 bool CQuorumBlockProcessor::ProvenNeverMined(Consensus::LLMQType llmqType,

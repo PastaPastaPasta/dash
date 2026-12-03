@@ -213,6 +213,10 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!minableCommitmentsCs);
     bool HasMinedCommitment(Consensus::LLMQType llmqType, const uint256& quorumHash, const CChain& chain) const
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !minableCommitmentsCs);
+    //! The block of `chain` that mined the commitment of this quorum, if one did. After a
+    //! reorganisation it can be another block, with another commitment, for the same quorum hash.
+    std::optional<uint256> MinedCommitmentBlock(Consensus::LLMQType llmqType, const uint256& quorumHash, const CChain& chain) const
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !minableCommitmentsCs);
     std::pair<CFinalCommitment, uint256> GetMinedCommitment(Consensus::LLMQType llmqType, const uint256& quorumHash) const;
     //! Whether this chainstate's state was seeded from a snapshot.
     bool FromSnapshot() const { return m_origin.FromSnapshot(); }
