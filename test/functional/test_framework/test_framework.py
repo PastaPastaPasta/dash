@@ -1771,6 +1771,8 @@ class DashTestFramework(BitcoinTestFramework):
         node_info = self.add_dynamically_node(self.extra_args[0])
 
         args = ['-masternodeblsprivkey=%s' % created_mn_info.keyOperator] + node_info.extra_args
+        if created_mn_info.keyOperatorP384:
+            args.append('-masternodep384privkey=%s' % created_mn_info.keyOperatorP384)
         self.start_node(mn_idx, args)
 
         for mn_info in self.mninfo: # type: MasternodeInfo
@@ -1797,6 +1799,8 @@ class DashTestFramework(BitcoinTestFramework):
 
     def dynamically_prepare_masternode(self, idx, evo=False, rnd=None) -> MasternodeInfo:
         mn = MasternodeInfo(evo=evo, legacy=(not softfork_active(self.nodes[0], 'v19')))
+        if self.p384_keys:
+            mn.keyOperatorP384 = self.nodes[0].p384('generate')['secret']
 
         node_p2p_port = p2p_port(idx)
         platform_node_id = hash160(b'%d' % rnd).hex() if rnd is not None else hash160(b'%d' % node_p2p_port).hex()

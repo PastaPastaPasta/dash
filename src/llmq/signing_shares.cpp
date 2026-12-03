@@ -827,7 +827,9 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuoru
     std::ranges::sort(evals, {}, [](const auto& entry) { return entry.first; });
     evals.resize(threshold);
 
-    const auto cert{tvrf::BuildCertificate(quorum.members.size(), threshold, evals)};
+    // The signer set has the size of the quorum type, like the bit sets of the commitment, also when
+    // the quorum has fewer members
+    const auto cert{tvrf::BuildCertificate(static_cast<size_t>(quorum.params.size), threshold, evals)};
     if (!cert) {
         LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- failed to build certificate. id=%s, msgHash=%s\n", __func__,
                  id.ToString(), msgHash.ToString());
