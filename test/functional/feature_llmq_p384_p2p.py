@@ -208,6 +208,20 @@ class LLMQP384P2PTest(DashTestFramework):
         stored = target.quorum("getrecsig", LLMQ_P384_CHAINLOCKS, request_id[::-1].hex(), msg_hash[::-1].hex())
         assert_equal(stored['sig'], cert.hex())
 
+        self.log.info("Many valid certificates for one request in one burst are verified once")
+        request_id, msg_hash = self.new_request()
+        sign_hash = self.sign_hash(request_id, msg_hash)
+        variants = [self.certificate(sign_hash, signers) for _ in range(6)]
+        assert_equal(len(set(variants)), 6)
+        several = [f"verified recovered sig(s). count={count}," for count in range(2, 7)]
+        with target.assert_debug_log(["verified recovered sig(s). count=1,"], unexpected_msgs=several, timeout=20):
+            for variant in variants:
+                peer.send_message(self.recovered_sig(request_id, msg_hash, variant))
+            self.wait_until(lambda: self.has_recsig(target, request_id, msg_hash), timeout=20)
+            peer.sync_with_ping()
+            self.bump_mocktime(1)
+        assert peer.is_connected
+
         self.log.info("A recovered signature of a quorum the node does not know is dropped")
         request_id, msg_hash = self.new_request()
         unknown = self.recovered_sig(request_id, msg_hash, self.certificate(self.sign_hash(request_id, msg_hash), signers),
@@ -233,6 +247,20 @@ class LLMQP384P2PTest(DashTestFramework):
         self.expect_ban(target, self.recovered_sig(request_id, msg_hash, self.certificate(sign_hash, signers[:-1])), log)
         self.expect_ban(target, self.recovered_sig(request_id, msg_hash, self.certificate(sign_hash, signers + [self.llmq_size - 1])), log)
         assert not self.has_recsig(target, request_id, msg_hash)
+
+        self.log.info("A valid certificate is kept when the same peer sends an invalid one right after it")
+        kept_id, kept_hash = self.new_request()
+        bad_id, bad_hash = self.new_request()
+        kept = self.recovered_sig(kept_id, kept_hash, self.certificate(self.sign_hash(kept_id, kept_hash), signers))
+        bad_cert = self.certificate(self.sign_hash(bad_id, bad_hash), signers)
+        bad = self.recovered_sig(bad_id, bad_hash, bad_cert[:-1] + bytes([bad_cert[-1] ^ 1]))
+        peer = target.add_p2p_connection(P2PInterface())
+        with target.assert_debug_log([log], timeout=20):
+            peer.send_message(kept)
+            peer.send_message(bad)
+        peer.wait_for_disconnect()
+        self.wait_until(lambda: self.has_recsig(target, kept_id, kept_hash), timeout=20)
+        assert not self.has_recsig(target, bad_id, bad_hash)
 
         self.log.info("A certificate that is not an encoding of one is refused without work")
         peer = target.add_p2p_connection(P2PInterface())

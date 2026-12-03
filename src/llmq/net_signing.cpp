@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <ranges>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace llmq {
 std::vector<CBatchedSigShares> UnserializeBatchedSigShares(DataStream& vRecv, bool p384)
@@ -244,17 +245,26 @@ bool NetSigning::ProcessPendingRecoveredSigs()
     // craftable by individual entities, making the rogue public key attack impossible
     CBLSBatchVerifier<NodeId, uint256> batchVerifier(false, false);
 
+    // The certificates that verified in this batch, and the requests they answer. Every valid
+    // certificate for a request is the same recovered signature (see CRecoveredSig::GetHash), and
+    // a member can make any number of them, so once one has verified the others are not checked.
+    std::unordered_set<const CRecoveredSig*> p384_verified;
+    Uint256HashSet p384_verified_requests;
+
     size_t verifyCount = 0;
     for (const auto& [nodeId, v] : recSigsByNode) {
         for (const auto& recSig : v) {
             const auto& quorum = quorums.at(std::make_pair(recSig->getLlmqType(), recSig->getQuorumHash()));
             if (recSig->IsP384()) {
+                if (p384_verified_requests.count(recSig->GetHash()) != 0) continue;
                 // A certificate is checked on its own, and a peer's first bad one ends its turn
                 verifyCount++;
                 if (recSig->p384Cert == nullptr || !quorum->VerifyP384(recSig->buildSignHash().Get(), *recSig->p384Cert)) {
                     batchVerifier.badSources.emplace(nodeId);
                     break;
                 }
+                p384_verified.insert(recSig.get());
+                p384_verified_requests.insert(recSig->GetHash());
                 continue;
             }
             // we didn't verify the lazy signature until now
@@ -278,13 +288,18 @@ bool NetSigning::ProcessPendingRecoveredSigs()
 
     Uint256HashSet processed;
     for (const auto& [nodeId, v] : recSigsByNode) {
-        if (batchVerifier.badSources.count(nodeId)) {
+        const bool bad_source{batchVerifier.badSources.count(nodeId) != 0};
+        if (bad_source) {
             LogPrint(BCLog::LLMQ, "NetSigning::%s -- invalid recSig from other node, banning peer=%d\n", __func__, nodeId);
             BanNode(nodeId, /*mark_shares_banned=*/false);
-            continue;
         }
 
         for (const auto& recSig : v) {
+            // A BLS signature was verified in a batch with the others of its sender, so a bad sender
+            // taints all of its signatures. A certificate was verified on its own or not at all.
+            if (recSig->IsP384() ? p384_verified.count(recSig.get()) == 0 : bad_source) {
+                continue;
+            }
             if (!processed.emplace(recSig->GetHash()).second) {
                 continue;
             }
