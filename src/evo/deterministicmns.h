@@ -966,8 +966,6 @@ private:
     const evo::StateOrigin& m_origin;
 
     Uint256HashMap<CDeterministicMNList> mnListsCache GUARDED_BY(cs);
-    //! Whether the database is known to carry the mark of this build's attestation data format
-    bool m_attestation_format_marked GUARDED_BY(cs){false};
     Uint256HashMap<CDeterministicMNListDiff> mnListDiffsCache GUARDED_BY(cs);
     const CBlockIndex* tipIndex GUARDED_BY(cs) {nullptr};
     const CBlockIndex* m_initial_snapshot_index GUARDED_BY(cs) {nullptr};
@@ -1061,7 +1059,8 @@ public:
     //! The format of the attestation data (DEPLOYMENT_PQCL) that this build stores and reads
     static constexpr uint32_t ATTESTATION_FORMAT{3};
     /** Puts on record that this database holds its attestation data in this build's format.
-     *  Called for every block connected with the deployment active; writes once. */
+     *  Called for every block connected with the deployment active, inside that block's
+     *  database transaction; writes when the mark is not there. */
     void MarkAttestationFormat() EXCLUSIVE_LOCKS_REQUIRED(!cs);
     /** Whether this build can read the attestation data in this database. `active_at_tip` says
      *  that the tip was connected with the deployment active: such a database carries the mark

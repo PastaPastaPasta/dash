@@ -885,13 +885,13 @@ bool CDeterministicMNManager::SeedListForBlock(const CDeterministicMNList& list)
 
 void CDeterministicMNManager::MarkAttestationFormat()
 {
+    // Asked of the database every time: this runs inside the block's database transaction, and
+    // a block that fails to connect takes the mark back out with everything else it wrote.
     LOCK(cs);
-    if (m_attestation_format_marked) return;
     uint32_t format{0};
     if (!m_evoDb.Read(DB_ATTESTATION_FORMAT, format) || format != ATTESTATION_FORMAT) {
         m_evoDb.Write(DB_ATTESTATION_FORMAT, ATTESTATION_FORMAT);
     }
-    m_attestation_format_marked = true;
 }
 
 bool CDeterministicMNManager::CanReadAttestationData(bool active_at_tip)

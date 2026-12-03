@@ -14,6 +14,7 @@
 #include <evo/deterministicmns.h>
 #include <evo/dmnstate.h>
 #include <evo/evochainstate.h>
+#include <evo/evodb.h>
 #include <evo/netinfo.h>
 #include <evo/simplifiedmns.h>
 #include <evo/smldiff.h>
@@ -1391,7 +1392,23 @@ BOOST_FIXTURE_TEST_CASE(attestation_data_format_is_marked, TestChainV19Setup)
     auto& dmnman{*Assert(m_node.chainman)->ActiveEvo().dmnman};
     BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/false));
     BOOST_CHECK(!dmnman.CanReadAttestationData(/*active_at_tip=*/true));
-    dmnman.MarkAttestationFormat();
+    // The mark is written with the block that needs it. A block that fails to connect takes it
+    // back out with the rest of its database transaction, and the next block puts it there again.
+    CEvoDB& evodb{*Assert(m_node.chainman)->ActiveEvo().evodb};
+    {
+        LOCK(::cs_main);
+        auto failed_block{evodb.BeginTransaction()};
+        dmnman.MarkAttestationFormat();
+        BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+        failed_block->Rollback();
+    }
+    BOOST_CHECK(!dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+    {
+        LOCK(::cs_main);
+        auto next_block{evodb.BeginTransaction()};
+        dmnman.MarkAttestationFormat();
+        next_block->Commit();
+    }
     BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/true));
     BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/false));
     dmnman.MarkAttestationFormat();
