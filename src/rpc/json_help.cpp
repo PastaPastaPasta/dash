@@ -389,7 +389,10 @@ RPCResult AttestationKeyJsonHelp(const std::string& key)
                 {RPCResult::Type::NUM, "xmssHeight", /*optional=*/true, "XMSS tree height"},
                 {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last block height an XMSS key can attest"},
                 {RPCResult::Type::STR_HEX, "pubKey", /*optional=*/true,
-                 "The public key. Not in simplified list entries, which name a key by its id"},
+                 "The public key; for XMSS the RFC 8391 key followed by the key's SLH-DSA management key. Not in "
+                 "simplified list entries, which name a key by its id"},
+                {RPCResult::Type::NUM, "registeredHeight", /*optional=*/true,
+                 "In a masternode's state: the height of the block that put the key into its slot"},
             }};
 }
 } // namespace pqattest

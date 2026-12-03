@@ -32,7 +32,7 @@ struct Registration {
     {
         s >> proTxHash >> key;
         const uint64_t size{ReadCompactSize(s)};
-        if (size > MAX_SIGNATURE_SIZE) throw std::ios_base::failure("proof of possession too large");
+        if (size > MAX_MANAGEMENT_SIGNATURE_SIZE) throw std::ios_base::failure("proof of possession too large");
         vchPopSig.resize(size);
         s.read(MakeWritableByteSpan(vchPopSig));
     }
@@ -55,7 +55,7 @@ struct Authorization {
     {
         s >> authType >> expiryHeight;
         const uint64_t size{ReadCompactSize(s)};
-        if (size > MAX_SIGNATURE_SIZE) throw std::ios_base::failure("authorisation too large");
+        if (size > MAX_MANAGEMENT_SIGNATURE_SIZE) throw std::ios_base::failure("authorisation too large");
         vchSig.resize(size);
         s.read(MakeWritableByteSpan(vchSig));
     }

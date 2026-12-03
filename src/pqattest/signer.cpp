@@ -71,8 +71,8 @@ void Signer::Attest(const CBlockIndex& tip)
         attestation.blockHash = tip.GetBlockHash();
         attestation.proTxHash = seat.dmn->proTxHash;
         attestation.scheme = registered.SchemeByte();
-        const SignError error{m_keystore.SignAttestation(*key, registered, ChainId(m_chainman.GetConsensus()),
-                                                         tip.nHeight, tip.GetBlockHash(), attestation.vchSig)};
+        const SignError error{
+            m_keystore.SignAttestation(*key, registered, tip.nHeight, tip.GetBlockHash(), attestation.vchSig)};
         if (error != SignError::OK) {
             if (!attested) outcome = strprintf("not signed: %s", SignErrorString(error));
             continue;

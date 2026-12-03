@@ -24,7 +24,9 @@ namespace pqattest {
 
 enum class Scheme : uint8_t {
     MLDSA65 = 1, //!< ML-DSA-65, FIPS 204, pure mode with a context string
-    XMSS = 2,    //!< XMSS-SHA2_h_256, RFC 8391, single tree, h in {10, 16, 20}
+    //! XMSS-SHA2_h_256, RFC 8391, single tree, h in {10, 16, 20}, for attestations, with an
+    //! SLH-DSA-SHA2-192s key (FIPS 205) for every other signature of the same holder
+    XMSS = 2,
 };
 
 [[nodiscard]] bool IsValidScheme(uint8_t value);
@@ -122,8 +124,6 @@ using NodeReader = std::function<bool(int level, uint32_t index, Span<uint8_t> o
                                  Span<const uint8_t> msg, std::vector<uint8_t>& sig);
 } // namespace xmss
 
-/** Whether `pubkey` is a well-formed public key of `scheme` (length, and for
- *  XMSS a supported OID). Neither scheme has invalid encodings beyond that. */
 namespace slhdsa {
 //! Security parameter n of SLH-DSA-SHA2-192s
 inline constexpr size_t N{24};
@@ -151,11 +151,25 @@ inline constexpr size_t MAX_CONTEXT_SIZE{255};
                           Span<const uint8_t> sig);
 } // namespace slhdsa
 
+/** A Scheme::XMSS public key is two keys: the RFC 8391 key that attests, then the SLH-DSA key
+ *  that signs everything else for the same holder (its management key). */
+inline constexpr size_t XMSS_SCHEME_PUBKEY_SIZE{xmss::PUBKEY_SIZE + slhdsa::PUBKEY_SIZE};
+/** The RFC 8391 part of a Scheme::XMSS public key, empty if the length is not that of one. */
+[[nodiscard]] Span<const uint8_t> XmssAttestationPart(Span<const uint8_t> pubkey);
+/** The SLH-DSA part of a Scheme::XMSS public key, empty if the length is not that of one. */
+[[nodiscard]] Span<const uint8_t> XmssManagementPart(Span<const uint8_t> pubkey);
+
+/** Whether `pubkey` is a well-formed public key of `scheme` (length, and for
+ *  XMSS a supported OID). Neither scheme has invalid encodings beyond that. */
 [[nodiscard]] bool IsWellFormedPubKey(Scheme scheme, Span<const uint8_t> pubkey);
-/** Exact signature length for a well-formed public key, 0 otherwise. */
+/** Exact length of an attestation signature for a well-formed public key, 0 otherwise. */
 [[nodiscard]] size_t SignatureSize(Scheme scheme, Span<const uint8_t> pubkey);
-//! Largest signature of any supported scheme and parameter set
+/** Exact length of a key-management signature of a scheme. */
+[[nodiscard]] size_t ManagementSignatureSize(Scheme scheme);
+//! Largest attestation signature of any supported scheme and parameter set
 inline constexpr size_t MAX_SIGNATURE_SIZE{mldsa65::SIG_SIZE};
+//! Largest key-management signature of any supported scheme
+inline constexpr size_t MAX_MANAGEMENT_SIGNATURE_SIZE{slhdsa::SIG_SIZE};
 //! Largest public key of any supported scheme
 inline constexpr size_t MAX_PUBKEY_SIZE{mldsa65::PUBKEY_SIZE};
 

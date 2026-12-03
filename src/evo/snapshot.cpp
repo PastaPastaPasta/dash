@@ -114,7 +114,7 @@ void ValidateCanonicalMNInvariants(const CDeterministicMNList& list)
         max_internal_id = std::max(max_internal_id, dmn.GetInternalId());
         prefixes.push_back(ReadLE64(dmn.proTxHash.begin()));
         if (dmn.pdmnState->HasAttestationData()) {
-            // Neither the departed attesters nor the key ids on record are in this format
+            // The departed attesters are not in this format
             throw std::ios_base::failure("canonical MN list with attestation keys");
         }
         if (dmn.pdmnState->payouts.size() > EVO_SNAPSHOT_MAX_PAYOUT_SHARES ||

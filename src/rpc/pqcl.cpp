@@ -212,6 +212,9 @@ RPCHelpMan pqcl_status()
                 {RPCResult::Type::NUM, "displacedLocks",
                  "Times a higher certificate replaced the best one without being on its chain"},
                 {RPCResult::Type::NUM, "localKeys", "Attestation keys in this node's keystore"},
+                {RPCResult::Type::ARR, "keysWithTwin",
+                 "Keys of this node that another node was seen signing with; they do not attest until restart",
+                 {{RPCResult::Type::STR_HEX, "", "Key id"}}},
                 {RPCResult::Type::STR, "signer", /*optional=*/true,
                  "Masternodes only: outcome of the last attestation attempt"},
             }},
@@ -250,7 +253,13 @@ RPCHelpMan pqcl_status()
                     ret.pushKV("tipQuorum", q);
                 }
             }
-            ret.pushKV("localKeys", static_cast<uint64_t>(EnsureKeyStore(node).All().size()));
+            const auto local_keys{EnsureKeyStore(node).All()};
+            ret.pushKV("localKeys", static_cast<uint64_t>(local_keys.size()));
+            UniValue twins{UniValue::VARR};
+            for (const auto& key : local_keys) {
+                if (key->GetInfo().twin_detected) twins.push_back(key->GetId().ToString());
+            }
+            ret.pushKV("keysWithTwin", twins);
             if (node.pqcl_signer) ret.pushKV("signer", node.pqcl_signer->LastStatus());
             return ret;
         },
@@ -267,16 +276,15 @@ UniValue KeyToJson(const NodeContext& node, const pqattest::SigningKey& key)
     const auto info{key.GetInfo()};
     obj.pushKV("attestedHeights", static_cast<uint64_t>(info.attested_heights));
     if (info.highest_attested_height) obj.pushKV("highestAttestedHeight", *info.highest_attested_height);
-    obj.pushKV("managementLeavesUsed", static_cast<uint64_t>(info.management_leaves_used));
     obj.pushKV("journalLost", info.journal_lost);
     if (info.floor) obj.pushKV("floor", *info.floor);
+    obj.pushKV("twinDetected", info.twin_detected);
+    obj.pushKV("journalFailed", info.journal_failed);
+    if (key.XmssHeight()) obj.pushKV("tree", info.tree);
+    obj.pushKV("startHeight", key.Registered().StartHeight());
+    if (key.Registered().XmssHeight()) obj.pushKV("lastHeight", key.Registered().LastHeight());
     if (const auto holder{pqattest::FindAttestationKeyHolder(TipList(node), key.GetId())}) {
         obj.pushKV("proTxHash", holder->proTxHash.ToString());
-        const auto* registered{holder->pdmnState->attKeys.Get(static_cast<uint8_t>(key.GetScheme()))};
-        if (registered != nullptr && registered->GetId() == key.GetId()) {
-            obj.pushKV("startHeight", registered->StartHeight());
-            if (registered->XmssHeight()) obj.pushKV("lastHeight", registered->LastHeight());
-        }
     }
     return obj;
 }
@@ -288,13 +296,16 @@ const std::vector<RPCResult> KEY_RESULT{
     {RPCResult::Type::STR_HEX, "pubKey", "The public key"},
     {RPCResult::Type::NUM, "attestedHeights", "Block heights this key has attested according to its journal"},
     {RPCResult::Type::NUM, "highestAttestedHeight", /*optional=*/true, "Highest of them"},
-    {RPCResult::Type::NUM, "managementLeavesUsed", "XMSS management leaves used, of 16"},
-    {RPCResult::Type::BOOL, "journalLost",
-     "The signing journal was missing when the key was loaded: management leaves are disabled"},
+    {RPCResult::Type::BOOL, "journalLost", "The signing journal was missing when the key was loaded"},
     {RPCResult::Type::NUM, "floor", /*optional=*/true, "Heights below this are not attested unless the journal has them"},
+    {RPCResult::Type::BOOL, "twinDetected",
+     "An attestation by this key that this node did not make was seen: another node signs with a copy of the "
+     "key. This node does not attest with it until it is restarted"},
+    {RPCResult::Type::BOOL, "journalFailed", "A journal write failed beyond repair: no attestation until restart"},
+    {RPCResult::Type::STR, "tree", /*optional=*/true, "XMSS: state of the tree cache: ok, rebuilding or failed"},
+    {RPCResult::Type::NUM, "startHeight", "First height the key attests: fixed when an XMSS key is generated, 0 for ML-DSA"},
+    {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last height an XMSS key can attest"},
     {RPCResult::Type::STR_HEX, "proTxHash", /*optional=*/true, "The masternode the key is registered for at the tip"},
-    {RPCResult::Type::NUM, "startHeight", /*optional=*/true, "First height the registered key attests"},
-    {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last height a registered XMSS key can attest"},
 };
 
 RPCHelpMan pqcl_keygen()
@@ -304,12 +315,16 @@ RPCHelpMan pqcl_keygen()
         "Generates an attestation key and stores it in this node's keystore (<datadir>/pqcl/keys).\n"
         "An XMSS key is a tree of 2^height one-time keys, one per block height it will attest, and computing\n"
         "it takes about 2^height * 0.8 ms of CPU time: seconds for 10, a minute for 16, a quarter of an hour for 20.\n"
-        "The key never leaves this node. Never copy a key directory to a second running node.\n",
+        "The key is made for this chain and, XMSS, for one start height: neither can be changed afterwards.\n"
+        "The key never leaves this node. Never run a second node with a copy of a key directory.\n",
         {
             {"scheme", RPCArg::Type::STR, RPCArg::Optional::NO, "\"mldsa65\" or \"xmss\""},
             {"xmss_height", RPCArg::Type::NUM, RPCArg::Default{16},
-             "XMSS tree height: 10, 16 or 20. The key attests 2^height - 16 consecutive block heights."},
+             "XMSS tree height: 10, 16 or 20. The key attests 2^height consecutive block heights."},
             {"threads", RPCArg::Type::NUM, RPCArg::DefaultHint{"up to 4"}, "Threads used to compute an XMSS tree"},
+            {"start_height", RPCArg::Type::NUM, RPCArg::DefaultHint{"the next block"},
+             "XMSS only: the block height the key's first one-time key stands for. Heights before the\n"
+             "registration is mined are lost, and a registration is refused more than 4032 blocks before it."},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", KEY_RESULT},
         RPCExamples{HelpExampleCli("pqcl", "keygen xmss 20") + HelpExampleCli("pqcl", "keygen mldsa65")},
@@ -324,8 +339,16 @@ RPCHelpMan pqcl_keygen()
             const int threads{request.params[2].isNull() ? pqattest::DefaultKeyThreads() : request.params[2].getInt<int>()};
             if (threads < 1 || threads > 64)
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "threads must be between 1 and 64");
+            int start_height{0};
+            if (*scheme == pqattest::Scheme::XMSS) {
+                const CBlockIndex* const tip{ActiveTip(node)};
+                start_height = request.params[3].isNull() ? (tip ? tip->nHeight + 1 : 0) : request.params[3].getInt<int>();
+                if (start_height < 0) throw JSONRPCError(RPC_INVALID_PARAMETER, "start_height must not be negative");
+            } else if (!request.params[3].isNull() && request.params[3].getInt<int>() != 0) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "start_height must be 0 for a stateless scheme");
+            }
             std::string error;
-            const auto key{EnsureKeyStore(node).Generate(*scheme, xmss_height, threads, error,
+            const auto key{EnsureKeyStore(node).Generate(*scheme, xmss_height, start_height, threads, error,
                                                          [] { return ShutdownRequested(); })};
             if (!key) throw JSONRPCError(RPC_MISC_ERROR, "Key generation failed: " + error);
             return KeyToJson(node, *key);
@@ -359,33 +382,6 @@ std::shared_ptr<pqattest::SigningKey> EnsureKey(const NodeContext& node, const U
     return key;
 }
 
-/** The chain is the record of a key's registration that cannot be lost or restored from a
- *  backup: every key id that was ever registered, with its start height. A journal that does not
- *  know what the chain knows is older than the chain, and would hand out a management leaf a
- *  second time or bind the key's leaves to other heights. Management leaves are then switched off
- *  for good.
- *  Returns the start height the key was registered with, if it ever was. */
-std::optional<int32_t> CheckJournalAgainstChain(const NodeContext& node, pqattest::SigningKey& key)
-{
-    const CDeterministicMNList tip_list{TipList(node)};
-    const std::optional<int32_t> registered_start{tip_list.GetUsedAttestationKey(key.GetId())};
-    if (!registered_start || key.GetScheme() != pqattest::Scheme::XMSS) return registered_start;
-
-    bool stale{key.BoundStartHeight() != registered_start || key.GetInfo().management_leaves_used == 0};
-    if (const auto holder{pqattest::FindAttestationKeyHolder(tip_list, key.GetId())}; holder && !stale) {
-        const auto* const registered{holder->pdmnState->attKeys.Get(static_cast<uint8_t>(key.GetScheme()))};
-        stale = !key.HasManagementRecord(pqattest::PopHash(pqattest::ChainId(EnsureChainman(node).GetConsensus()),
-                                                           holder->proTxHash, *CHECK_NONFATAL(registered)));
-    }
-    if (stale && !key.GetInfo().journal_lost) {
-        key.DisableManagement();
-        throw JSONRPCError(RPC_MISC_ERROR,
-                           "The journal of this key has no record of the key's own registration: it is older than the "
-                           "chain. The key's management leaves are switched off; it can still attest.");
-    }
-    return registered_start;
-}
-
 //! Last block height an authorisation by an attestation key is good for
 int32_t ParseAuthExpiry(const NodeContext& node, const UniValue& param)
 {
@@ -407,14 +403,11 @@ RPCHelpMan pqcl_registration()
         "Creates the registration of one of this node's attestation keys for a masternode: the key, the\n"
         "first block height it attests, and its proof of possession. The result goes to a wallet's\n"
         "\"protx pqcl_register\", which pays for the transaction and has it authorised.\n"
-        "For XMSS this uses one of the key's 16 management leaves the first time it is called with a given\n"
-        "masternode and start height; repeating the call returns the same registration.\n",
+        "The proof is signed by the key itself (ML-DSA) or by its management key (XMSS). Neither keeps\n"
+        "state: the call can be repeated, also for another masternode. A key is registered once on a chain.\n",
         {
             {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The masternode"},
             {"keyId", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The key, as listed by \"pqcl listkeys\""},
-            {"start_height", RPCArg::Type::NUM,
-             RPCArg::DefaultHint{"for XMSS the height the key is bound to, else the next block; 0 for ML-DSA"},
-             "XMSS only: the block height bound to the key's first attestation leaf"},
         },
         RPCResult{RPCResult::Type::OBJ,
                   "",
@@ -432,39 +425,13 @@ RPCHelpMan pqcl_registration()
             pqattest::Registration registration;
             registration.proTxHash = ParseHashV(request.params[0], "proTxHash");
             const auto key{EnsureKey(node, request.params[1])};
-            const bool is_xmss{key->GetScheme() == pqattest::Scheme::XMSS};
-            int start_height{0};
-            if (!request.params[2].isNull()) {
-                start_height = request.params[2].getInt<int>();
-                if (start_height < 0 || (!is_xmss && start_height != 0)) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                       "start_height must be 0 for a stateless scheme and not negative otherwise");
-                }
-            }
-            // Before anything is written: a journal that does not know what the chain knows about
-            // this key is not trusted, and a key the chain knows is not registered again.
-            if (CheckJournalAgainstChain(node, *key)) {
+            // Consensus refuses a key that sits in a slot; saying so here saves a fee.
+            if (const auto holder{pqattest::FindAttestationKeyHolder(TipList(node), key->GetId())}) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                   "This key has been registered on this chain before. A key is registered once: "
-                                   "generate a new key.");
+                                   strprintf("This key is registered for masternode %s. A key sits in one slot at a time.",
+                                             holder->proTxHash.ToString()));
             }
-            if (request.params[2].isNull() && is_xmss) {
-                if (const auto bound{key->BoundStartHeight()}) {
-                    start_height = *bound;
-                } else {
-                    const CBlockIndex* const tip{ActiveTip(node)};
-                    start_height = tip ? tip->nHeight + 1 : 0;
-                }
-            }
-            // The start height says which block height each leaf stands for. Asked again, the key
-            // gives the same registration and spends no further management leaf.
-            if (is_xmss && key->BindStartHeight(start_height) != pqattest::SignError::OK) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                   strprintf("this key is bound to start height %d; generate a new key for another one",
-                                             key->BoundStartHeight().value_or(-1)));
-            }
-            registration.key = pqattest::CAttestationKey{static_cast<uint8_t>(key->GetScheme()), start_height,
-                                                         key->PubKey()};
+            registration.key = key->Registered();
             const uint256 pop_hash{pqattest::PopHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash,
                                                      registration.key)};
             if (const auto error{key->SignManagement(pop_hash, registration.vchPopSig)}; error != pqattest::SignError::OK) {
@@ -488,7 +455,7 @@ RPCHelpMan pqcl_authorize()
         "Signs the replacement of a masternode's registered attestation key with the key it replaces, which\n"
         "must be in this node's keystore. This is how a key is rotated once registration by operator key\n"
         "is frozen. Pass the result to \"protx pqcl_register\" in place of the operator key.\n"
-        "For XMSS this uses a management leaf of the replaced key.\n"
+        "An XMSS key signs this with its management key, which keeps no state.\n"
         "The authorisation is good until a block height and for nothing else than this replacement; whoever\n"
         "holds it can pay for the transaction.\n",
         {
@@ -512,13 +479,13 @@ RPCHelpMan pqcl_authorize()
             const auto key{EnsureKeyStore(node).Get(current->GetId())};
             if (!key)
                 throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "the key to be replaced is not in this node's keystore");
-            (void)CheckJournalAgainstChain(node, *key);
             pqattest::Authorization authorization;
             authorization.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
             authorization.expiryHeight = ParseAuthExpiry(node, request.params[1]);
-            const uint256 rotate_hash{pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()),
-                                                           registration->proTxHash, current->GetId(), registration->key,
-                                                           authorization.expiryHeight)};
+            const uint256 rotate_hash{
+                pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()), registration->proTxHash, current->GetId(),
+                                     dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()), registration->key,
+                                     authorization.expiryHeight)};
             if (const auto error{key->SignManagement(rotate_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
             }
@@ -534,7 +501,7 @@ RPCHelpMan pqcl_exit()
         "Signs, with a registered attestation key of this node, that the key leaves its masternode's slot.\n"
         "From the freeze on the slot stays empty for good and the masternode is no longer selected for\n"
         "attestation quorums of that scheme. Pass both results to \"protx pqcl_register\".\n"
-        "For XMSS this uses a management leaf of the key.\n",
+        "An XMSS key signs this with its management key, which keeps no state.\n",
         {
             {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The masternode"},
             {"keyId", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The key, as listed by \"pqcl listkeys\""},
@@ -561,13 +528,13 @@ RPCHelpMan pqcl_exit()
             if (current == nullptr || current->GetId() != key->GetId()) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "the key is not registered for this masternode");
             }
-            (void)CheckJournalAgainstChain(node, *key);
             registration.key = *current;
             pqattest::Authorization authorization;
             authorization.authType = CProUpAttTx::AUTH_EXIT;
             authorization.expiryHeight = ParseAuthExpiry(node, request.params[2]);
-            const uint256 exit_hash{pqattest::ExitHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash,
-                                                       current->GetId(), authorization.expiryHeight)};
+            const uint256 exit_hash{
+                pqattest::ExitHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash, current->GetId(),
+                                   dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()), authorization.expiryHeight)};
             if (const auto error{key->SignManagement(exit_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
             }

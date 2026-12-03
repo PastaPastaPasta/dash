@@ -407,6 +407,10 @@ private:
     std::map<COutPoint, uint256> mapProTxCollaterals;
     std::map<uint256, int /* expiry height */> mapAssetUnlockExpiry; // tx hash -> height (version 1 only)
     std::map<uint256, int32_t> m_att_update_expiry; // ProUpAttTx hash -> last height its authorisation is good for
+    // Attestation key updates answer to attestation keys from the freeze on, so they are
+    // indexed apart from the transactions that an operator, owner or collateral key can evict.
+    std::map<uint256, uint256> m_att_updates; // proTxHash -> the one pending ProUpAttTx of that masternode
+    std::map<uint256, uint256> m_att_key_ids; // key id a pending ProUpAttTx registers -> that ProUpAttTx
     /** Instance hash (see CTransaction::GetInstanceHash) -> txid of version 2+ asset unlocks.
      *  Relay identifies the re-signed instances of one withdrawal by instance hash. */
     std::map<uint256, uint256> m_asset_unlock_instances GUARDED_BY(cs);

@@ -441,7 +441,7 @@ CDeterministicMNList CSpecialTxProcessor::BeginListForBlock(gsl::not_null<const 
     // The freeze of DEPLOYMENT_PQCL takes effect in the list itself: from this block on a
     // masternode that holds attestation keys keeps them, and its seat in attestation quorums,
     // whatever its operator, owner or collateral key signs.
-    if (newList.HasAttestationKeys() && pqattest::GetStages(pindexPrev, m_chainman).freeze == nHeight) {
+    if (pqattest::GetStages(pindexPrev, m_chainman).freeze == nHeight) {
         std::vector<CDeterministicMNCPtr> holders;
         newList.ForEachMNShared(/*onlyValid=*/false, [&](const CDeterministicMNCPtr& dmn) {
             if (!dmn->pdmnState->attKeys.empty() && !dmn->pdmnState->attKeysFrozen) holders.push_back(dmn);

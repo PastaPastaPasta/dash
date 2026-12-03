@@ -2212,7 +2212,8 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                                    .wipe = fReindex || fReindexChainState,
                                    .keep_certificates = static_cast<int>(args.GetIntArg("-pqclkeepcerts", pqattest::DEFAULT_KEEP_CERTIFICATES))});
     node.pqcl_manager->SetChainlockHandler(node.clhandler.get());
-    node.pqcl_keystore = std::make_unique<pqattest::KeyStore>(args.GetDataDirNet() / "pqcl" / "keys");
+    node.pqcl_keystore = std::make_unique<pqattest::KeyStore>(args.GetDataDirNet() / "pqcl" / "keys",
+                                                              pqattest::ChainId(chainman.GetConsensus()));
     for (const std::string& key_error : node.pqcl_keystore->LoadAll(pqattest::DefaultKeyThreads())) {
         InitWarning(strprintf(_("Attestation key not loaded: %s"), key_error));
     }

@@ -50,7 +50,7 @@ public:
     uint256 proTxHash;
     pqattest::CAttestationKey key;
     uint256 inputsHash; // replay protection
-    //! Proof of possession: `key` signs pqattest::PopHash
+    //! Proof of possession: `key` signs pqattest::PopHash (an XMSS key through its management key)
     std::vector<uint8_t> vchPopSig;
     uint8_t authType{AUTH_OPERATOR};
     //! Last block height an authorisation by an attestation key is good for. Such an
@@ -95,7 +95,7 @@ private:
     static void ReadWriteSig(Stream& s, std::vector<uint8_t>& sig)
     {
         const uint64_t size{ReadCompactSize(s)};
-        if (size > pqattest::MAX_SIGNATURE_SIZE) throw std::ios_base::failure("attestation signature too large");
+        if (size > pqattest::MAX_MANAGEMENT_SIGNATURE_SIZE) throw std::ios_base::failure("management signature too large");
         sig.resize(size);
         s.read(MakeWritableByteSpan(sig));
     }

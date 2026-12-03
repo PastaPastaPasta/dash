@@ -71,6 +71,14 @@ struct XmssKey {
         pubkey = xmss::MakePubKey(height, seed, Span{root, xmss::HASH_SIZE});
     }
 
+    //! The key as it is registered: followed by a management key, which no attestation looks at
+    [[nodiscard]] std::vector<uint8_t> SchemeKey() const
+    {
+        std::vector<uint8_t> scheme_key{pubkey};
+        scheme_key.resize(XMSS_SCHEME_PUBKEY_SIZE, 0x6b);
+        return scheme_key;
+    }
+
     std::vector<uint8_t> Sign(uint32_t leaf, const uint256& msg) const
     {
         const xmss::NodeReader reader{[this](int level, uint32_t index, Span<uint8_t> out) {
@@ -131,6 +139,57 @@ void MldsaVerifyBench(benchmark::Bench& bench)
     });
 }
 
+struct SlhDsaKey {
+    std::vector<uint8_t> pubkey;
+    SecureVector seckey;
+};
+
+SlhDsaKey MakeSlhDsaKey(uint32_t n)
+{
+    std::vector<uint8_t> seed(slhdsa::SEED_SIZE, 0x3c);
+    WriteLE32(seed.data(), n);
+    SlhDsaKey key;
+    const bool ok{slhdsa::KeyGen(seed, key.pubkey, key.seckey)};
+    assert(ok);
+    return key;
+}
+
+void SlhDsaKeyGen(benchmark::Bench& bench)
+{
+    uint32_t n{0};
+    bench.run([&] {
+        const SlhDsaKey key{MakeSlhDsaKey(n++)};
+        ankerl::nanobench::doNotOptimizeAway(key.pubkey.data());
+    });
+}
+
+/** What a registration, a rotation or an exit of an XMSS key costs its holder */
+void SlhDsaSignBench(benchmark::Bench& bench)
+{
+    const SlhDsaKey key{MakeSlhDsaKey(1)};
+    uint32_t n{0};
+    bench.epochs(3).epochIterations(1).run([&] {
+        std::vector<uint8_t> sig;
+        const uint256 msg{(HashWriter{} << n++).GetHash()};
+        const bool ok{slhdsa::Sign(key.seckey, HashBytes(msg), Context(), {}, sig)};
+        assert(ok);
+        ankerl::nanobench::doNotOptimizeAway(sig.data());
+    });
+}
+
+/** What each of the one or two management signatures of a ProUpAttTx costs every node */
+void SlhDsaVerifyBench(benchmark::Bench& bench)
+{
+    const SlhDsaKey key{MakeSlhDsaKey(1)};
+    std::vector<uint8_t> sig;
+    const bool signed_ok{slhdsa::Sign(key.seckey, HashBytes(BLOCK), Context(), {}, sig)};
+    assert(signed_ok);
+    bench.run([&] {
+        const bool ok{slhdsa::Verify(key.pubkey, HashBytes(BLOCK), Context(), sig)};
+        assert(ok);
+    });
+}
+
 void XmssKeyGen(benchmark::Bench& bench, int height)
 {
     // One thread: this is the CPU time of the tree, which threads only divide.
@@ -143,10 +202,10 @@ void XmssKeyGen(benchmark::Bench& bench, int height)
 void XmssSign(benchmark::Bench& bench, int height)
 {
     const XmssKey key{height, /*threads=*/4};
-    uint32_t leaf{XMSS_MANAGEMENT_LEAVES};
+    uint32_t leaf{0};
     bench.run([&] {
         const auto sig{key.Sign(leaf, BLOCK)};
-        leaf = XMSS_MANAGEMENT_LEAVES + (leaf + 1) % 512;
+        leaf = (leaf + 1) % 512;
         ankerl::nanobench::doNotOptimizeAway(sig.data());
     });
 }
@@ -161,7 +220,7 @@ void XmssVerify(benchmark::Bench& bench, int height)
     if (height == 10) {
         const XmssKey key{height, /*threads=*/4};
         pubkey = key.pubkey;
-        sig = key.Sign(XMSS_MANAGEMENT_LEAVES, BLOCK);
+        sig = key.Sign(0, BLOCK);
         expect = true;
     } else {
         pubkey = xmss::MakePubKey(height, std::vector<uint8_t>(xmss::SEED_SIZE, 0x5a), std::vector<uint8_t>(32, 0x11));
@@ -205,7 +264,7 @@ void CertVerifyMldsa(benchmark::Bench& bench, int size, int threshold)
 void CertVerifyXmss(benchmark::Bench& bench, int size, int threshold)
 {
     const XmssKey key{10, /*threads=*/4};
-    const CAttestationKey registered{static_cast<uint8_t>(Scheme::XMSS), CYCLE, key.pubkey};
+    const CAttestationKey registered{static_cast<uint8_t>(Scheme::XMSS), CYCLE, key.SchemeKey()};
     const Quorum quorum{MakeQuorum(Scheme::XMSS, size, threshold, {registered})};
     CChainLockCert cert;
     cert.scheme = quorum.scheme;
@@ -223,26 +282,50 @@ void CertVerifyXmss(benchmark::Bench& bench, int size, int threshold)
     });
 }
 
-void SelectFrom(benchmark::Bench& bench, int masternodes)
+CAttestationKey ListKey(Scheme scheme, uint32_t n)
+{
+    std::vector<uint8_t> pubkey(scheme == Scheme::XMSS ? XMSS_SCHEME_PUBKEY_SIZE : mldsa65::PUBKEY_SIZE, 0x22);
+    if (scheme == Scheme::XMSS) {
+        pubkey[0] = pubkey[1] = pubkey[2] = 0;
+        pubkey[3] = 3;
+    }
+    WriteLE32(pubkey.data() + 8, n);
+    return CAttestationKey{static_cast<uint8_t>(scheme), 0, pubkey};
+}
+
+CDeterministicMNList ListWithKeys(Scheme scheme, int masternodes)
 {
     CDeterministicMNList list;
-    std::vector<uint8_t> pubkey(xmss::PUBKEY_SIZE, 0x22);
-    pubkey[0] = pubkey[1] = pubkey[2] = 0;
-    pubkey[3] = 3;
     for (int i = 0; i < masternodes; ++i) {
         const uint256 protx{(HashWriter{} << std::string{"bench"} << i).GetHash()};
         auto state{std::make_shared<CDeterministicMNState>()};
         state->netInfo = NetInfoInterface::MakeNetInfo(state->nVersion);
         WriteLE32(state->keyIDOwner.begin(), i + 1);
         state->UpdateConfirmedHash(protx, (HashWriter{} << protx).GetHash());
-        WriteLE32(pubkey.data() + 8, i);
-        state->attKeys.Set(CAttestationKey{static_cast<uint8_t>(Scheme::XMSS), 0, pubkey});
+        state->attKeys.Set(ListKey(scheme, i), 0);
         auto mn{std::make_shared<CDeterministicMN>(i)};
         mn->proTxHash = protx;
         mn->collateralOutpoint = COutPoint{protx, 0};
         mn->pdmnState = state;
         list.AddMN(mn);
     }
+    return list;
+}
+
+//! The whole list as it is stored every 576 blocks
+void StoreList(benchmark::Bench& bench, Scheme scheme, int masternodes)
+{
+    const CDeterministicMNList list{ListWithKeys(scheme, masternodes)};
+    bench.minEpochIterations(20).run([&] {
+        DataStream stream{};
+        stream << list;
+        assert(!stream.empty());
+    });
+}
+
+void SelectFrom(benchmark::Bench& bench, int masternodes)
+{
+    const CDeterministicMNList list{ListWithKeys(Scheme::XMSS, masternodes)};
     const uint256 modifier{QuorumModifier(Consensus::PQ_100_75.type, BLOCK)};
     bench.minEpochIterations(20).run([&] {
         const auto members{SelectMembers(Consensus::PQ_100_75, static_cast<uint8_t>(Scheme::XMSS), list, modifier, CYCLE)};
@@ -254,6 +337,9 @@ void SelectFrom(benchmark::Bench& bench, int masternodes)
 static void PQAttest_MLDSA65_KeyGen(benchmark::Bench& bench) { MldsaKeyGen(bench); }
 static void PQAttest_MLDSA65_Sign(benchmark::Bench& bench) { MldsaSignBench(bench); }
 static void PQAttest_MLDSA65_Verify(benchmark::Bench& bench) { MldsaVerifyBench(bench); }
+static void PQAttest_SLHDSA192s_KeyGen(benchmark::Bench& bench) { SlhDsaKeyGen(bench); }
+static void PQAttest_SLHDSA192s_Sign(benchmark::Bench& bench) { SlhDsaSignBench(bench); }
+static void PQAttest_SLHDSA192s_Verify(benchmark::Bench& bench) { SlhDsaVerifyBench(bench); }
 static void PQAttest_XMSS_KeyGen_h10(benchmark::Bench& bench) { XmssKeyGen(bench, 10); }
 static void PQAttest_XMSS_KeyGen_h16(benchmark::Bench& bench) { XmssKeyGen(bench, 16); }
 static void PQAttest_XMSS_KeyGen_h20(benchmark::Bench& bench) { XmssKeyGen(bench, 20); }
@@ -273,10 +359,15 @@ static void PQAttest_CertVerify_XMSS_38of50(benchmark::Bench& bench) { CertVerif
 static void PQAttest_CertVerify_XMSS_75of100(benchmark::Bench& bench) { CertVerifyXmss(bench, 100, 75); }
 static void PQAttest_CertVerify_XMSS_240of400(benchmark::Bench& bench) { CertVerifyXmss(bench, 400, 240); }
 static void PQAttest_SelectQuorum_100of3000(benchmark::Bench& bench) { SelectFrom(bench, 3000); }
+static void PQAttest_StoreList_3000_MLDSA65(benchmark::Bench& bench) { StoreList(bench, Scheme::MLDSA65, 3000); }
+static void PQAttest_StoreList_3000_XMSS(benchmark::Bench& bench) { StoreList(bench, Scheme::XMSS, 3000); }
 
 BENCHMARK(PQAttest_MLDSA65_KeyGen, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_MLDSA65_Sign, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_MLDSA65_Verify, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_SLHDSA192s_KeyGen, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_SLHDSA192s_Sign, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_SLHDSA192s_Verify, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_XMSS_KeyGen_h10, benchmark::PriorityLevel::HIGH)
 // Minutes of CPU time each: only when asked for by name or with -priority-level=low
 BENCHMARK(PQAttest_XMSS_KeyGen_h16, benchmark::PriorityLevel::LOW)
@@ -297,3 +388,5 @@ BENCHMARK(PQAttest_CertVerify_XMSS_38of50, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_XMSS_75of100, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_XMSS_240of400, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_SelectQuorum_100of3000, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_StoreList_3000_MLDSA65, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_StoreList_3000_XMSS, benchmark::PriorityLevel::HIGH)

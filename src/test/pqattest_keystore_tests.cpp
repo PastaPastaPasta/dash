@@ -10,11 +10,19 @@
 
 #include <boost/test/unit_test.hpp>
 
+#ifndef WIN32
+#include <csignal>
+#include <sys/resource.h>
+#include <unistd.h>
+#endif
+
+#include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <memory>
 #include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 using namespace pqattest;
@@ -22,19 +30,25 @@ using namespace pqattest;
 namespace {
 constexpr int HEIGHT{10};
 constexpr int START{5000};
-constexpr int LAST{START + (1 << HEIGHT) - static_cast<int>(XMSS_MANAGEMENT_LEAVES) - 1};
+constexpr int LAST{START + (1 << HEIGHT) - 1};
 const uint256 CHAIN_ID{uint256S("c0ffee")};
+const uint256 OTHER_CHAIN_ID{uint256S("decaf")};
 //! Bytes of one journal record and of the journal header (magic and key id)
-constexpr size_t RECORD_SIZE{45};
+constexpr size_t RECORD_SIZE{41};
 constexpr size_t HEADER_SIZE{36};
 
 uint256 BlockHash(uint32_t n) { return (HashWriter{} << std::string{"pqattest_keystore_tests"} << n).GetHash(); }
 
+SigningKey::Binding Binding(Scheme scheme, int32_t start = START)
+{
+    return {CHAIN_ID, scheme == Scheme::XMSS ? start : 0};
+}
+
 std::unique_ptr<SigningKey> NewKey(const fs::path& dir, Scheme scheme, uint8_t seed_byte = 1)
 {
-    const SecureVector seed(scheme == Scheme::XMSS ? xmss::SEED_SIZE : mldsa65::SEED_SIZE, seed_byte);
+    const SecureVector seed(SigningKey::SeedSize(scheme), seed_byte);
     std::string error;
-    auto key{SigningKey::GenerateFromSeed(dir, scheme, HEIGHT, seed, /*threads=*/2, error)};
+    auto key{SigningKey::GenerateFromSeed(dir, scheme, HEIGHT, Binding(scheme), seed, /*threads=*/2, error)};
     BOOST_REQUIRE_MESSAGE(key, error);
     return key;
 }
@@ -42,22 +56,19 @@ std::unique_ptr<SigningKey> NewKey(const fs::path& dir, Scheme scheme, uint8_t s
 std::unique_ptr<SigningKey> LoadKey(const fs::path& dir)
 {
     std::string error;
-    auto key{SigningKey::Load(dir, /*threads=*/2, error)};
+    auto key{SigningKey::Load(dir, CHAIN_ID, /*threads=*/2, error)};
     BOOST_REQUIRE_MESSAGE(key, error);
     return key;
 }
 
-CAttestationKey Registered(const SigningKey& key, int32_t start = START)
-{
-    return CAttestationKey{static_cast<uint8_t>(key.GetScheme()), key.GetScheme() == Scheme::XMSS ? start : 0,
-                           key.PubKey()};
-}
+//! The key as a registration with another start height would name it
+CAttestationKey Shifted(const SigningKey& key, int32_t start) { return {static_cast<uint8_t>(key.GetScheme()), start, key.PubKey()}; }
 
 std::string Sign(SigningKey& key, const CAttestationKey& registered, int32_t height, uint32_t block,
                  std::vector<uint8_t>* out = nullptr)
 {
     std::vector<uint8_t> sig;
-    const SignError error{key.SignAttestation(registered, CHAIN_ID, height, BlockHash(block), sig)};
+    const SignError error{key.SignAttestation(registered, height, BlockHash(block), sig)};
     if (error == SignError::OK) {
         BOOST_CHECK(VerifyAttestation(registered, CHAIN_ID, height, BlockHash(block), sig));
     } else {
@@ -77,22 +88,20 @@ BOOST_AUTO_TEST_CASE(one_message_per_height)
     for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
         const fs::path dir{m_args.GetDataDirBase() / fs::u8path(strprintf("one-per-height-%d", static_cast<int>(scheme)))};
         auto key{NewKey(dir, scheme)};
-        const CAttestationKey registered{Registered(*key)};
+        const CAttestationKey registered{key->Registered()};
         BOOST_CHECK_EQUAL(*key->Floor(), 0);
         BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE);
-        // An XMSS key records the start height it is first used with, once.
-        const size_t binding{scheme == Scheme::XMSS ? 1U : 0U};
 
         std::vector<uint8_t> first, again;
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 7, 1, &first), "ok");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (1 + binding) * RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
         // The same block again: a signature, and no second record.
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 7, 1, &again), "ok");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (1 + binding) * RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
         if (scheme == Scheme::XMSS) BOOST_CHECK(first == again);
         // Another block at that height: refused, whatever the order of arrival.
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 7, 2), "already signed a different message");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (1 + binding) * RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 8, 2), "ok");
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 6, 3), "ok");
 
@@ -122,119 +131,148 @@ BOOST_AUTO_TEST_CASE(one_message_per_height)
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 14, 1), "height is below the restart floor");
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 15, 1), "ok");
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 20, 1), "ok");
-        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + (5 + binding) * RECORD_SIZE);
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 5 * RECORD_SIZE);
     }
 }
 
-BOOST_AUTO_TEST_CASE(xmss_leaves_are_never_reused)
+BOOST_AUTO_TEST_CASE(every_xmss_leaf_stands_for_one_height)
 {
     const fs::path dir{m_args.GetDataDirBase() / "xmss-leaves"};
     auto key{NewKey(dir, Scheme::XMSS)};
-    const CAttestationKey registered{Registered(*key)};
+    const CAttestationKey registered{key->Registered()};
     BOOST_CHECK_EQUAL(*key->XmssHeight(), HEIGHT);
+    BOOST_CHECK_EQUAL(registered.StartHeight(), START);
     BOOST_CHECK_EQUAL(registered.LastHeight(), LAST);
+    BOOST_CHECK_EQUAL(registered.PubKey().size(), XMSS_SCHEME_PUBKEY_SIZE);
 
-    // The key's range: nothing before its start height, the last leaf at its last height, nothing after.
+    // The key's range: nothing before its start height, the first leaf at it, the last leaf at
+    // its last height, nothing after. No leaf is set aside for anything else.
     BOOST_CHECK_EQUAL(Sign(*key, registered, START - 1, 1), "key does not cover this height");
     std::vector<uint8_t> sig;
     BOOST_CHECK_EQUAL(Sign(*key, registered, START, 1, &sig), "ok");
-    BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), XMSS_MANAGEMENT_LEAVES);
+    BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), 0U);
     BOOST_CHECK_EQUAL(Sign(*key, registered, LAST, 1, &sig), "ok");
     BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), (uint32_t{1} << HEIGHT) - 1);
     BOOST_CHECK_EQUAL(Sign(*key, registered, LAST + 1, 1), "key does not cover this height");
 
-    // Registered again from another start height, the same leaves would stand for other
-    // heights: the key attests under the start height it was first used with and no other.
-    BOOST_CHECK_EQUAL(*key->BoundStartHeight(), START);
-    const CAttestationKey shifted{Registered(*key, START - 3)};
+    // The start height is the key's own. The public key commits to it and to the chain: the
+    // same bytes under another start height or on another chain are not a key anyone may
+    // register, and the signer does not know them as its own.
+    BOOST_CHECK(registered.IsBoundTo(CHAIN_ID));
+    BOOST_CHECK(!registered.IsBoundTo(OTHER_CHAIN_ID));
+    const CAttestationKey shifted{Shifted(*key, START - 3)};
+    BOOST_CHECK(shifted.IsWellFormed() && shifted.GetId() == registered.GetId());
+    BOOST_CHECK(!shifted.IsBoundTo(CHAIN_ID));
     BOOST_CHECK_EQUAL(*shifted.LeafForHeight(START - 3), *registered.LeafForHeight(START));
-    BOOST_CHECK_EQUAL(Sign(*key, shifted, START - 3, 1), "key is bound to another start height");
-    BOOST_CHECK_EQUAL(Sign(*key, shifted, START + 5, 1), "key is bound to another start height");
-    BOOST_CHECK(key->BindStartHeight(START - 3) == SignError::START_HEIGHT_MISMATCH);
-    BOOST_CHECK(key->BindStartHeight(START) == SignError::OK);
-    BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 1), "ok");
+    BOOST_CHECK_EQUAL(Sign(*key, shifted, START - 3, 1), "key does not cover this height");
+    BOOST_CHECK_EQUAL(Sign(*key, shifted, START + 5, 1), "key does not cover this height");
+    // Nor is the key with another management key in its place.
+    std::vector<uint8_t> other_management{registered.PubKey()};
+    other_management.back() ^= 1;
+    const CAttestationKey rebound{static_cast<uint8_t>(Scheme::XMSS), START, other_management};
+    BOOST_CHECK(rebound.IsWellFormed() && !rebound.IsBoundTo(CHAIN_ID));
+    BOOST_CHECK_EQUAL(Sign(*key, rebound, START + 5, 1), "key does not cover this height");
 
-    // Sixteen management messages, each under its own leaf; the same message keeps its leaf.
-    std::set<uint32_t> leaves;
-    std::vector<uint8_t> first_management;
-    for (uint32_t i = 0; i < XMSS_MANAGEMENT_LEAVES; ++i) {
-        BOOST_REQUIRE(key->SignManagement(BlockHash(100 + i), sig) == SignError::OK);
-        BOOST_CHECK(VerifyManagement(registered, BlockHash(100 + i), sig));
-        BOOST_CHECK(leaves.insert(*xmss::LeafIndex(sig)).second);
-        BOOST_CHECK_LT(*xmss::LeafIndex(sig), XMSS_MANAGEMENT_LEAVES);
-        if (i == 0) first_management = sig;
-    }
-    BOOST_CHECK_EQUAL(key->GetInfo().management_leaves_used, XMSS_MANAGEMENT_LEAVES);
-    BOOST_CHECK(key->SignManagement(BlockHash(100), sig) == SignError::OK);
-    BOOST_CHECK(sig == first_management);
-    BOOST_CHECK(key->SignManagement(BlockHash(999), sig) == SignError::NO_MANAGEMENT_LEAF);
-    BOOST_CHECK(sig.empty());
+    // An attestation is valid for its own height only: the leaf says which.
+    BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 1, &sig), "ok");
+    BOOST_CHECK(VerifyAttestation(registered, CHAIN_ID, START + 1, BlockHash(1), sig));
+    BOOST_CHECK(!VerifyAttestation(registered, CHAIN_ID, START + 2, BlockHash(1), sig));
+    BOOST_CHECK(!VerifyAttestation(shifted, CHAIN_ID, START + 1, BlockHash(1), sig));
+    BOOST_CHECK(!VerifyAttestation(registered, OTHER_CHAIN_ID, START + 1, BlockHash(1), sig));
+    // And it is nothing but an attestation: no XMSS signature is a key-management signature.
+    BOOST_CHECK(!VerifyManagement(registered, AttestationHash(CHAIN_ID, START + 1, BlockHash(1)), sig));
 
     // All of it holds after a restart.
     key.reset();
     key = LoadKey(dir);
     key->SetFloor(START);
-    BOOST_CHECK_EQUAL(key->GetInfo().management_leaves_used, XMSS_MANAGEMENT_LEAVES);
-    BOOST_CHECK(key->SignManagement(BlockHash(100), sig) == SignError::OK);
-    BOOST_CHECK(sig == first_management);
-    BOOST_CHECK(key->SignManagement(BlockHash(999), sig) == SignError::NO_MANAGEMENT_LEAF);
-    BOOST_CHECK_EQUAL(*key->BoundStartHeight(), START);
-    BOOST_CHECK_EQUAL(Sign(*key, shifted, START + 6, 1), "key is bound to another start height");
+    BOOST_CHECK(key->Registered() == registered);
+    BOOST_CHECK_EQUAL(Sign(*key, shifted, START + 6, 1), "key does not cover this height");
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 2), "already signed a different message");
     BOOST_CHECK_EQUAL(Sign(*key, registered, LAST, 2), "already signed a different message");
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 2, 1), "ok");
-    BOOST_CHECK(key->HasManagementRecord(BlockHash(100)));
-    BOOST_CHECK(!key->HasManagementRecord(BlockHash(999)));
-    // An attestation is not a management record, whatever its message.
-    BOOST_CHECK(!key->HasManagementRecord(AttestationHash(CHAIN_ID, START + 2, BlockHash(1))));
+
+    // A key generated for another start height is another key.
+    std::string error;
+    const SecureVector seed(SigningKey::SeedSize(Scheme::XMSS), 1);
+    const auto later{SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / "xmss-leaves-later", Scheme::XMSS, HEIGHT,
+                                                  {CHAIN_ID, START + 1}, seed, 2, error)};
+    BOOST_REQUIRE_MESSAGE(later, error);
+    BOOST_CHECK(later->GetId() != key->GetId());
+    BOOST_CHECK(later->Registered().IsBoundTo(CHAIN_ID));
 }
 
-BOOST_AUTO_TEST_CASE(start_height_is_bound_before_the_first_signature)
+BOOST_AUTO_TEST_CASE(management_signatures_need_no_record)
 {
-    const fs::path dir{m_args.GetDataDirBase() / "xmss-binding"};
-    auto key{NewKey(dir, Scheme::XMSS)};
-    BOOST_CHECK(!key->BoundStartHeight());
-    // Preparing a registration binds the key; so does the first attestation.
-    BOOST_CHECK(key->BindStartHeight(START) == SignError::OK);
-    BOOST_CHECK(key->BindStartHeight(START) == SignError::OK);
-    BOOST_CHECK(key->BindStartHeight(START + 1) == SignError::START_HEIGHT_MISMATCH);
-    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
-    key.reset();
-    key = LoadKey(dir);
-    key->SetFloor(START);
-    BOOST_CHECK_EQUAL(*key->BoundStartHeight(), START);
-    BOOST_CHECK_EQUAL(Sign(*key, Registered(*key, START + 1), START + 4, 1), "key is bound to another start height");
-    BOOST_CHECK_EQUAL(Sign(*key, Registered(*key, START), START + 4, 1), "ok");
+    // What made a restored journal dangerous: a key-management message signed with a one-time
+    // key that the journal no longer showed as used. Management messages are signed by a
+    // stateless key now, so there is nothing a journal could forget.
+    for (const Scheme scheme : {Scheme::XMSS, Scheme::MLDSA65}) {
+        const fs::path dir{m_args.GetDataDirBase() / fs::u8path(strprintf("management-%d", static_cast<int>(scheme)))};
+        auto key{NewKey(dir, scheme)};
+        const CAttestationKey registered{key->Registered()};
+        const fs::path journal_backup{dir / "journal.backup"};
+        fs::copy_file(dir / "journal.dat", journal_backup, fs::copy_options::none);
 
-    // A stateless key has no leaves to bind.
-    auto mldsa{NewKey(m_args.GetDataDirBase() / "mldsa-binding", Scheme::MLDSA65)};
-    BOOST_CHECK(mldsa->BindStartHeight(7) == SignError::OK);
-    BOOST_CHECK(!mldsa->BoundStartHeight());
+        // More messages than an XMSS key ever had management leaves, and no trace of them
+        std::vector<std::vector<uint8_t>> sigs;
+        for (uint32_t i = 0; i < 20; ++i) {
+            std::vector<uint8_t> sig;
+            BOOST_REQUIRE(key->SignManagement(BlockHash(100 + i), sig) == SignError::OK);
+            BOOST_CHECK_EQUAL(sig.size(), ManagementSignatureSize(scheme));
+            BOOST_CHECK(VerifyManagement(registered, BlockHash(100 + i), sig));
+            BOOST_CHECK(!VerifyManagement(registered, BlockHash(99), sig));
+            sigs.push_back(std::move(sig));
+        }
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE);
 
-    // Management leaves can be switched off for good.
-    std::vector<uint8_t> sig;
-    BOOST_CHECK(key->SignManagement(BlockHash(100), sig) == SignError::OK);
-    key->DisableManagement();
-    BOOST_CHECK(key->GetInfo().journal_lost);
-    BOOST_CHECK(key->SignManagement(BlockHash(101), sig) == SignError::NO_MANAGEMENT_LEAF);
-    key.reset();
-    key = LoadKey(dir);
-    BOOST_CHECK(key->GetInfo().journal_lost);
-    BOOST_CHECK(key->SignManagement(BlockHash(101), sig) == SignError::NO_MANAGEMENT_LEAF);
+        // The journal as it was before any of them, and no journal at all: the key signs the
+        // same messages and others, and every signature made before and after stays valid.
+        for (const bool remove_journal : {false, true}) {
+            key.reset();
+            fs::remove(dir / "journal.dat");
+            if (!remove_journal) fs::copy_file(journal_backup, dir / "journal.dat", fs::copy_options::none);
+            key = LoadKey(dir);
+            BOOST_CHECK_EQUAL(key->GetInfo().journal_lost, remove_journal);
+            for (uint32_t i : {100U, 119U, 500U}) {
+                std::vector<uint8_t> sig;
+                BOOST_REQUIRE(key->SignManagement(BlockHash(i), sig) == SignError::OK);
+                BOOST_CHECK(VerifyManagement(registered, BlockHash(i), sig));
+            }
+        }
+        for (uint32_t i = 0; i < 20; ++i)
+            BOOST_CHECK(VerifyManagement(registered, BlockHash(100 + i), sigs[i]));
+
+        // A second copy of the key, loaded while the first is: both sign, different messages.
+        const fs::path twin_dir{dir + "-twin"};
+        fs::copy(dir, twin_dir, fs::copy_options::recursive);
+        const auto twin{LoadKey(twin_dir)};
+        std::vector<uint8_t> a;
+        std::vector<uint8_t> b;
+        BOOST_REQUIRE(key->SignManagement(BlockHash(700), a) == SignError::OK);
+        BOOST_REQUIRE(twin->SignManagement(BlockHash(701), b) == SignError::OK);
+        BOOST_CHECK(VerifyManagement(registered, BlockHash(700), a) && VerifyManagement(registered, BlockHash(701), b));
+
+        if (scheme == Scheme::XMSS) {
+            // The management key is the one the public key names, and no other key signs for it.
+            const auto other{NewKey(m_args.GetDataDirBase() / "management-other", Scheme::XMSS, /*seed_byte=*/2)};
+            BOOST_REQUIRE(other->SignManagement(BlockHash(100), b) == SignError::OK);
+            BOOST_CHECK(!VerifyManagement(registered, BlockHash(100), b));
+            BOOST_CHECK(slhdsa::Verify(XmssManagementPart(other->PubKey()), Span{BlockHash(100)}, MakeUCharSpan(MLDSA_CONTEXT), b));
+        }
+    }
 }
 
 BOOST_AUTO_TEST_CASE(damaged_files)
 {
     const fs::path dir{m_args.GetDataDirBase() / "damaged"};
     auto key{NewKey(dir, Scheme::XMSS)};
-    const CAttestationKey registered{Registered(*key)};
+    const CAttestationKey registered{key->Registered()};
     std::vector<uint8_t> sig_before;
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 1, &sig_before), "ok");
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 2, 1), "ok");
-    std::vector<uint8_t> management;
-    BOOST_REQUIRE(key->SignManagement(BlockHash(100), management) == SignError::OK);
     key.reset();
-    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 4 * RECORD_SIZE);
+    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 2 * RECORD_SIZE);
 
     // A record cut short by a crash was never followed by a signature: it is dropped.
     {
@@ -242,7 +280,7 @@ BOOST_AUTO_TEST_CASE(damaged_files)
         journal << std::string(RECORD_SIZE - 7, '\x01');
     }
     key = LoadKey(dir);
-    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 4 * RECORD_SIZE);
+    BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 2 * RECORD_SIZE);
     BOOST_CHECK(!key->GetInfo().journal_lost);
     BOOST_CHECK_EQUAL(key->GetInfo().attested_heights, 2U);
     key->SetFloor(START + 3);
@@ -254,21 +292,21 @@ BOOST_AUTO_TEST_CASE(damaged_files)
         std::ofstream journal{dir / "journal.dat", std::ios::binary | std::ios::app};
         journal << std::string(RECORD_SIZE, '\0');
     }
-    const uintmax_t intact_size{HEADER_SIZE + 5 * RECORD_SIZE};
+    const uintmax_t intact_size{HEADER_SIZE + 3 * RECORD_SIZE};
     BOOST_CHECK_EQUAL(JournalSize(dir), intact_size + RECORD_SIZE);
     key = LoadKey(dir);
     BOOST_CHECK_EQUAL(JournalSize(dir), intact_size);
     BOOST_CHECK_EQUAL(key->GetInfo().attested_heights, 3U);
     key.reset();
     // A whole last record that is neither is a record that may have signed something:
-    // dropping it would free its leaf, so the key refuses to load until the file is put right.
+    // dropping it would free its height, so the key refuses to load until the file is put right.
     {
         std::ofstream journal{dir / "journal.dat", std::ios::binary | std::ios::app};
         journal << std::string(RECORD_SIZE, '\x01');
     }
     {
         std::string load_error;
-        BOOST_CHECK(SigningKey::Load(dir, 2, load_error) == nullptr);
+        BOOST_CHECK(SigningKey::Load(dir, CHAIN_ID, 2, load_error) == nullptr);
         BOOST_CHECK(!load_error.empty());
     }
     fs::resize_file(dir / "journal.dat", intact_size);
@@ -297,11 +335,11 @@ BOOST_AUTO_TEST_CASE(damaged_files)
         journal << "x";
     }
     std::string error;
-    BOOST_CHECK(SigningKey::Load(dir, 2, error) == nullptr);
+    BOOST_CHECK(SigningKey::Load(dir, CHAIN_ID, 2, error) == nullptr);
     BOOST_CHECK(!error.empty());
 
     // Without a journal the key works again, with what cannot be known switched off:
-    // no management leaves, and no height below the floor its user sets.
+    // no height below the floor its user sets.
     fs::remove(dir / "journal.dat");
     key = LoadKey(dir);
     BOOST_CHECK(key->GetInfo().journal_lost);
@@ -310,14 +348,10 @@ BOOST_AUTO_TEST_CASE(damaged_files)
     key->SetFloor(START + 10);
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 2, 2), "height is below the restart floor");
     BOOST_CHECK_EQUAL(Sign(*key, registered, START + 10, 1), "ok");
-    std::vector<uint8_t> sig;
-    BOOST_CHECK(key->SignManagement(BlockHash(100), sig) == SignError::NO_MANAGEMENT_LEAF);
-    BOOST_CHECK(key->SignManagement(BlockHash(101), sig) == SignError::NO_MANAGEMENT_LEAF);
     key.reset();
     // The loss is on record: it is still known after the next restart.
     key = LoadKey(dir);
     BOOST_CHECK(key->GetInfo().journal_lost);
-    BOOST_CHECK(key->SignManagement(BlockHash(101), sig) == SignError::NO_MANAGEMENT_LEAF);
     BOOST_CHECK_EQUAL(key->GetInfo().attested_heights, 1U);
     key.reset();
 
@@ -337,15 +371,52 @@ BOOST_AUTO_TEST_CASE(damaged_files)
         key_file.seekp(20);
         key_file << "x";
     }
-    BOOST_CHECK(SigningKey::Load(dir, 2, error) == nullptr);
-    BOOST_CHECK(SigningKey::Load(m_args.GetDataDirBase() / "no-such-key", 2, error) == nullptr);
+    BOOST_CHECK(SigningKey::Load(dir, CHAIN_ID, 2, error) == nullptr);
+    BOOST_CHECK(SigningKey::Load(m_args.GetDataDirBase() / "no-such-key", CHAIN_ID, 2, error) == nullptr);
     // A key is never generated over an existing one.
-    const SecureVector seed(xmss::SEED_SIZE, 9);
-    BOOST_CHECK(SigningKey::GenerateFromSeed(other_dir, Scheme::XMSS, HEIGHT, seed, 2, error) == nullptr);
-    BOOST_CHECK(SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / "bad-height", Scheme::XMSS, 11, seed, 2, error) ==
-                nullptr);
-    BOOST_CHECK(SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / "bad-seed", Scheme::MLDSA65, 0, seed, 2, error) ==
-                nullptr);
+    const SecureVector seed(SigningKey::SeedSize(Scheme::XMSS), 9);
+    const auto generate = [&](const char* name, Scheme scheme, int height, const SigningKey::Binding& binding) {
+        return SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / name, scheme, height, binding, seed, 2, error);
+    };
+    BOOST_CHECK(generate("damaged-other", Scheme::XMSS, HEIGHT, Binding(Scheme::XMSS)) == nullptr);
+    BOOST_CHECK(generate("bad-height", Scheme::XMSS, 11, Binding(Scheme::XMSS)) == nullptr);
+    BOOST_CHECK(generate("bad-seed", Scheme::MLDSA65, 0, Binding(Scheme::MLDSA65)) == nullptr);
+    BOOST_CHECK(generate("bad-start", Scheme::XMSS, HEIGHT, {CHAIN_ID, -1}) == nullptr);
+    BOOST_CHECK(generate("bad-mldsa-start", Scheme::MLDSA65, 0, {CHAIN_ID, 5}) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(a_key_belongs_to_one_chain)
+{
+    // The chain is written into the key file when the key is made, and an XMSS public key
+    // commits to it. A key directory moved to a node of another network is not loaded there,
+    // with or without its journal.
+    for (const Scheme scheme : {Scheme::XMSS, Scheme::MLDSA65}) {
+        const fs::path dir{m_args.GetDataDirBase() / fs::u8path(strprintf("one-chain-%d", static_cast<int>(scheme)))};
+        const uint256 id{NewKey(dir, scheme)->GetId()};
+        std::string error;
+        BOOST_CHECK(SigningKey::Load(dir, OTHER_CHAIN_ID, 2, error) == nullptr);
+        BOOST_CHECK(error.find("another network") != std::string::npos);
+        fs::remove(dir / "journal.dat");
+        BOOST_CHECK(SigningKey::Load(dir, OTHER_CHAIN_ID, 2, error) == nullptr);
+        const auto key{LoadKey(dir)};
+        BOOST_CHECK(key->GetId() == id && key->ChainId() == CHAIN_ID);
+    }
+    // A store of another chain does not take the key in either.
+    const fs::path store_dir{m_args.GetDataDirBase() / "pqcl" / "one-chain"};
+    uint256 id;
+    {
+        KeyStore store{store_dir, CHAIN_ID};
+        std::string error;
+        const auto key{store.Generate(Scheme::MLDSA65, 0, 0, 2, error)};
+        BOOST_REQUIRE_MESSAGE(key, error);
+        id = key->GetId();
+    }
+    KeyStore other{store_dir, OTHER_CHAIN_ID};
+    BOOST_CHECK_EQUAL(other.LoadAll(2).size(), 1U);
+    BOOST_CHECK(other.Get(id) == nullptr);
+    KeyStore same{store_dir, CHAIN_ID};
+    BOOST_CHECK(same.LoadAll(2).empty());
+    BOOST_CHECK(same.Get(id) != nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(key_store_directory)
@@ -353,14 +424,16 @@ BOOST_AUTO_TEST_CASE(key_store_directory)
     const fs::path dir{m_args.GetDataDirBase() / "pqcl" / "keys"};
     uint256 mldsa_id, xmss_id;
     {
-        KeyStore store{dir};
+        KeyStore store{dir, CHAIN_ID};
         BOOST_CHECK(store.LoadAll(2).empty());
         BOOST_CHECK(store.All().empty());
         std::string error;
-        const auto mldsa{store.Generate(Scheme::MLDSA65, 0, 2, error)};
+        const auto mldsa{store.Generate(Scheme::MLDSA65, 0, 0, 2, error)};
         BOOST_REQUIRE_MESSAGE(mldsa, error);
-        const auto xmss_key{store.Generate(Scheme::XMSS, HEIGHT, 2, error)};
+        const auto xmss_key{store.Generate(Scheme::XMSS, HEIGHT, START, 2, error)};
         BOOST_REQUIRE_MESSAGE(xmss_key, error);
+        BOOST_CHECK(xmss_key->Registered().IsBoundTo(CHAIN_ID));
+        BOOST_CHECK_EQUAL(xmss_key->Registered().StartHeight(), START);
         mldsa_id = mldsa->GetId();
         xmss_id = xmss_key->GetId();
         BOOST_CHECK(mldsa_id != xmss_id);
@@ -369,15 +442,15 @@ BOOST_AUTO_TEST_CASE(key_store_directory)
         // A key made in this process cannot have signed anything in an earlier one
         BOOST_CHECK_EQUAL(*mldsa->Floor(), 0);
         BOOST_CHECK(fs::is_directory(dir / fs::u8path(xmss_id.ToString())));
-        BOOST_CHECK(store.Generate(Scheme::XMSS, 12, 2, error) == nullptr);
+        BOOST_CHECK(store.Generate(Scheme::XMSS, 12, START, 2, error) == nullptr);
         // An interrupted generation leaves nothing behind that would load.
-        BOOST_CHECK(store.Generate(Scheme::XMSS, HEIGHT, 2, error, [] { return true; }) == nullptr);
+        BOOST_CHECK(store.Generate(Scheme::XMSS, HEIGHT, START, 2, error, [] { return true; }) == nullptr);
     }
     fs::create_directories(dir / "tmp-leftover");
     fs::create_directories(dir / "not-a-key");
     // A copy of a key's directory would be a second journal for the same key.
     fs::copy(dir / fs::u8path(xmss_id.ToString()), dir / "copy-of-a-key", fs::copy_options::recursive);
-    KeyStore store{dir};
+    KeyStore store{dir, CHAIN_ID};
     const auto errors{store.LoadAll(2)};
     BOOST_CHECK_EQUAL(errors.size(), 2U);
     BOOST_CHECK_EQUAL(store.All().size(), 2U);
@@ -392,17 +465,17 @@ BOOST_AUTO_TEST_CASE(one_block_per_height_across_the_keys_of_a_node)
 {
     // A masternode's key is replaced on one of two branches. Each key's journal is clean for a
     // height the other key attested: the rule is kept by the store they are both in.
-    KeyStore store{m_args.GetDataDirBase() / "pqcl" / "two-keys"};
+    KeyStore store{m_args.GetDataDirBase() / "pqcl" / "two-keys", CHAIN_ID};
     std::string error;
-    const auto old_key{store.Generate(Scheme::MLDSA65, 0, 2, error)};
+    const auto old_key{store.Generate(Scheme::MLDSA65, 0, 0, 2, error)};
     BOOST_REQUIRE_MESSAGE(old_key, error);
-    const auto new_key{store.Generate(Scheme::XMSS, HEIGHT, 2, error)};
+    const auto new_key{store.Generate(Scheme::XMSS, HEIGHT, START, 2, error)};
     BOOST_REQUIRE_MESSAGE(new_key, error);
     for (const auto& key : {old_key, new_key})
         key->SetFloor(0);
     const auto sign = [&](const std::shared_ptr<SigningKey>& key, int32_t height, uint32_t block) {
         std::vector<uint8_t> sig;
-        const SignError result{store.SignAttestation(*key, Registered(*key), CHAIN_ID, height, BlockHash(block), sig)};
+        const SignError result{store.SignAttestation(*key, key->Registered(), height, BlockHash(block), sig)};
         BOOST_CHECK_EQUAL(sig.empty(), result != SignError::OK);
         return SignErrorString(result);
     };
@@ -441,29 +514,169 @@ BOOST_AUTO_TEST_CASE(a_damaged_tree_file_costs_no_leaf)
         auto key{LoadKey(dir)};
         BOOST_CHECK(key->GetId() == id);
         key->SetFloor(0);
-        const CAttestationKey registered{Registered(*key)};
+        const CAttestationKey registered{key->Registered()};
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + static_cast<int32_t>(node % 64), 1), "ok");
-        std::vector<uint8_t> sig;
-        BOOST_CHECK(key->SignManagement(BlockHash(900), sig) == SignError::OK);
-        BOOST_CHECK(VerifyManagement(registered, BlockHash(900), sig));
-        BOOST_CHECK_EQUAL(key->GetInfo().management_leaves_used, 1U);
     }
-    // Damage while the key is in use: the signature fails its self-check, the tree is computed
-    // again and the same leaf signs the same message.
+    // Damage while the key is in use: the signature fails its self-check and the tree is computed
+    // again, on a thread of its own. The caller is told so at once and nothing else waits. When
+    // the tree is back the same leaf signs the same message.
+    const auto wait_for_tree = [](SigningKey& key) {
+        for (int i = 0; i < 1200 && key.GetInfo().tree == "rebuilding"; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        return key.GetInfo().tree;
+    };
     {
         auto key{LoadKey(dir)};
         key->SetFloor(0);
-        const CAttestationKey registered{Registered(*key)};
+        const CAttestationKey registered{key->Registered()};
+        BOOST_CHECK_EQUAL(key->GetInfo().tree, "ok");
         flip((leaves + 40) * 32);
         flip(80 * 32);
         flip(81 * 32);
-        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 80 - 16, 7), "ok");
-        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 81 - 16, 7), "ok");
+        const auto journal_before{JournalSize(dir)};
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 80, 7), "the XMSS tree cache is being computed again");
+        // The height is on record for that block, and stays so
+        BOOST_CHECK(key->AttestedMessage(START + 80) == AttestationHash(CHAIN_ID, START + 80, BlockHash(7)));
+        BOOST_CHECK_EQUAL(JournalSize(dir), journal_before + RECORD_SIZE);
+        // A management signature does not need the tree
         std::vector<uint8_t> sig;
         BOOST_CHECK(key->SignManagement(BlockHash(901), sig) == SignError::OK);
-        BOOST_CHECK(VerifyManagement(registered, BlockHash(901), sig));
-        BOOST_CHECK_EQUAL(key->GetInfo().management_leaves_used, 2U);
+        BOOST_CHECK_EQUAL(wait_for_tree(*key), "ok");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 80, 8), "already signed a different message");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 80, 7, &sig), "ok");
+        BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), 80U);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 81, 7), "ok");
+        BOOST_CHECK_EQUAL(JournalSize(dir), journal_before + 2 * RECORD_SIZE);
+
+        // Once per process. A tree that fails again after it was computed anew is not what is
+        // wrong, and computing it for every attempt would be all the node does.
+        // (the node next to a leaf is on the leaf's path to the root)
+        flip(91 * 32);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 90, 7), "the XMSS tree cache could not be computed again; restart the node");
+        BOOST_CHECK_EQUAL(key->GetInfo().tree, "failed");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 91, 7), "the XMSS tree cache could not be computed again; restart the node");
+        // The restart finds the damage when it loads the key, and the height on record signs
+        key.reset();
+        key = LoadKey(dir);
+        key->SetFloor(START + 200);
+        BOOST_CHECK_EQUAL(key->GetInfo().tree, "ok");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 90, 7, &sig), "ok");
+        BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), 90U);
     }
+#ifndef WIN32
+    // A tree that cannot be written again: one attempt, then nothing until restart
+    if (geteuid() != 0) {
+        auto key{LoadKey(dir)};
+        key->SetFloor(0);
+        const CAttestationKey registered{key->Registered()};
+        flip(101 * 32);
+        fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 100, 7), "the XMSS tree cache is being computed again");
+        BOOST_CHECK_EQUAL(wait_for_tree(*key), "failed");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 100, 7), "the XMSS tree cache could not be computed again; restart the node");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 101, 7), "the XMSS tree cache could not be computed again; restart the node");
+        fs::permissions(dir, fs::perms::owner_all);
+    }
+#endif
+}
+
+#ifndef WIN32
+BOOST_AUTO_TEST_CASE(a_failed_journal_write_is_undone)
+{
+    // The file system takes the first 20 bytes of a record and refuses the rest. The key signs
+    // nothing for that height, the torn bytes are taken out of the file again, and the next
+    // record is written where a record belongs: the journal loads at the next start.
+    for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
+        const fs::path dir{m_args.GetDataDirBase() / fs::u8path(strprintf("journal-write-%d", static_cast<int>(scheme)))};
+        auto key{NewKey(dir, scheme)};
+        const CAttestationKey registered{key->Registered()};
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 1, 1), "ok");
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + RECORD_SIZE);
+
+        struct rlimit old_limit;
+        BOOST_REQUIRE_EQUAL(getrlimit(RLIMIT_FSIZE, &old_limit), 0);
+        const auto old_handler{std::signal(SIGXFSZ, SIG_IGN)};
+        struct rlimit limit{old_limit};
+        limit.rlim_cur = HEADER_SIZE + RECORD_SIZE + 20;
+        BOOST_REQUIRE_EQUAL(setrlimit(RLIMIT_FSIZE, &limit), 0);
+        std::vector<uint8_t> sig;
+        const SignError failed{key->SignAttestation(registered, START + 2, BlockHash(1), sig)};
+        const auto size_after_failure{JournalSize(dir)};
+        BOOST_REQUIRE_EQUAL(setrlimit(RLIMIT_FSIZE, &old_limit), 0);
+        std::signal(SIGXFSZ, old_handler);
+
+        BOOST_CHECK(failed == SignError::IO_ERROR);
+        BOOST_CHECK(sig.empty());
+        BOOST_CHECK_EQUAL(size_after_failure, HEADER_SIZE + RECORD_SIZE);
+        BOOST_CHECK(!key->AttestedMessage(START + 2));
+        BOOST_CHECK(!key->GetInfo().journal_failed);
+
+        // Nothing was signed for the height, so another block may still be
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 2, 2), "ok");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 3, 1), "ok");
+        BOOST_CHECK_EQUAL(JournalSize(dir), HEADER_SIZE + 3 * RECORD_SIZE);
+        key.reset();
+        key = LoadKey(dir);
+        BOOST_CHECK_EQUAL(key->GetInfo().attested_heights, 3U);
+        BOOST_CHECK(!key->GetInfo().journal_lost);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 2, 1), "already signed a different message");
+    }
+}
+#endif
+
+BOOST_AUTO_TEST_CASE(a_second_signer_is_noticed)
+{
+    for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
+        const fs::path dir{m_args.GetDataDirBase() / fs::u8path(strprintf("twin-%d", static_cast<int>(scheme)))};
+        auto key{NewKey(dir, scheme)};
+        const CAttestationKey registered{key->Registered()};
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 5, 1), "ok");
+        // What this key attested comes back from the network: that is no second signer
+        BOOST_CHECK(!key->ObserveAttestation(START + 5, BlockHash(1)));
+        BOOST_CHECK(!key->GetInfo().twin_detected);
+
+        // After a restart, below the floor: an attestation the journal does not have may be
+        // this key's own from before the journal was lost. Nothing new is signed down there.
+        key.reset();
+        fs::remove(dir / "journal.dat");
+        key = LoadKey(dir);
+        BOOST_CHECK(!key->ObserveAttestation(START + 5, BlockHash(1)));
+        key->SetFloor(START + 20);
+        BOOST_CHECK(!key->ObserveAttestation(START + 5, BlockHash(1)));
+        BOOST_CHECK(!key->ObserveAttestation(START + 19, BlockHash(3)));
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 20, 1), "ok");
+        BOOST_CHECK(!key->ObserveAttestation(START + 20, BlockHash(1)));
+
+        // At or above the floor every attestation of this key is in its journal first. One
+        // that is not was made elsewhere: the key stops, and says so once.
+        BOOST_CHECK(key->ObserveAttestation(START + 21, BlockHash(1)));
+        BOOST_CHECK(!key->ObserveAttestation(START + 22, BlockHash(1)));
+        BOOST_CHECK(key->GetInfo().twin_detected);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 23, 1), "another signer is using this key");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 20, 1), "another signer is using this key");
+        BOOST_CHECK(!key->AttestedMessage(START + 23));
+        // Management signatures have no state that a second signer could hurt
+        std::vector<uint8_t> sig;
+        BOOST_CHECK(key->SignManagement(BlockHash(100), sig) == SignError::OK);
+
+        // Until the node is restarted. If the other signer is still there it is noticed again:
+        // here by another block at a height this key has on record.
+        key.reset();
+        key = LoadKey(dir);
+        key->SetFloor(START + 30);
+        BOOST_CHECK(!key->GetInfo().twin_detected);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 30, 1), "ok");
+        BOOST_CHECK(key->ObserveAttestation(START + 20, BlockHash(2)));
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 31, 1), "another signer is using this key");
+    }
+    // A store passes it on to the key it is about, and knows nothing of other keys
+    KeyStore store{m_args.GetDataDirBase() / "pqcl" / "twin-store", CHAIN_ID};
+    std::string error;
+    const auto key{store.Generate(Scheme::MLDSA65, 0, 0, 2, error)};
+    BOOST_REQUIRE_MESSAGE(key, error);
+    BOOST_CHECK(!store.ObserveAttestation(BlockHash(77), 10, BlockHash(1)));
+    BOOST_CHECK(store.ObserveAttestation(key->GetId(), 10, BlockHash(1)));
+    BOOST_CHECK(key->GetInfo().twin_detected);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

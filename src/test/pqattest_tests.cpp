@@ -3,9 +3,12 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <chain.h>
+#include <chainlock/chainlock.h>
 #include <chainlock/clsig.h>
 #include <chainparams.h>
 #include <consensus/amount.h>
+#include <consensus/consensus.h>
+#include <consensus/tx_check.h>
 #include <consensus/validation.h>
 #include <evo/cbtx.h>
 #include <evo/deterministicmns.h>
@@ -19,17 +22,24 @@
 #include <node/protocol_version.h>
 #include <pqattest/attkey.h>
 #include <pqattest/certificate.h>
+#include <pqattest/deployment.h>
 #include <pqattest/keystore.h>
+#include <pqattest/manager.h>
 #include <pqattest/params.h>
 #include <pqattest/protx.h>
+#include <pqattest/protx_check.h>
 #include <pqattest/quorum.h>
 #include <pqattest/registration.h>
+#include <primitives/transaction.h>
 #include <protocol_ser_params.h>
+#include <script/script.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
 #include <util/fs.h>
+#include <util/string.h>
 #include <validation.h>
+#include <versionbits.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -54,22 +64,31 @@ struct TestKey {
 
 TestKey MakeKey(const fs::path& root, Scheme scheme, int index, int32_t start_height = 0)
 {
-    const SecureVector seed(scheme == Scheme::XMSS ? xmss::SEED_SIZE : mldsa65::SEED_SIZE, static_cast<uint8_t>(index + 1));
+    const SecureVector seed(SigningKey::SeedSize(scheme), static_cast<uint8_t>(index + 1));
     std::string error;
     auto signer{SigningKey::GenerateFromSeed(root / fs::u8path(strprintf("key-%d-%d", static_cast<int>(scheme), index)),
-                                             scheme, XMSS_TEST_HEIGHT, seed, /*threads=*/2, error)};
+                                             scheme, XMSS_TEST_HEIGHT, {CHAIN_ID, scheme == Scheme::XMSS ? start_height : 0},
+                                             seed, /*threads=*/2, error)};
     BOOST_REQUIRE_MESSAGE(signer, error);
-    CAttestationKey registered{static_cast<uint8_t>(scheme), scheme == Scheme::XMSS ? start_height : 0, signer->PubKey()};
-    BOOST_REQUIRE(registered.IsWellFormed());
+    CAttestationKey registered{signer->Registered()};
+    BOOST_REQUIRE(registered.IsBoundTo(CHAIN_ID));
     return {std::move(signer), std::move(registered)};
 }
 
-std::vector<uint8_t> Attest(TestKey& key, int32_t height, const uint256& block_hash, const uint256& chain_id = CHAIN_ID)
+std::vector<uint8_t> Attest(TestKey& key, int32_t height, const uint256& block_hash)
 {
     std::vector<uint8_t> sig;
-    BOOST_REQUIRE_EQUAL(SignErrorString(key.signer->SignAttestation(key.registered, chain_id, height, block_hash, sig)),
-                        "ok");
+    BOOST_REQUIRE_EQUAL(SignErrorString(key.signer->SignAttestation(key.registered, height, block_hash, sig)), "ok");
     return sig;
+}
+
+//! Bytes with the shape of a Scheme::XMSS public key of a tree height
+std::vector<uint8_t> XmssShapedKey(int height, uint8_t fill = 0x22)
+{
+    std::vector<uint8_t> pub(XMSS_SCHEME_PUBKEY_SIZE, fill);
+    pub[0] = pub[1] = pub[2] = 0;
+    pub[3] = static_cast<uint8_t>(*xmss::OidForHeight(height));
+    return pub;
 }
 
 Quorum MakeQuorum(const Consensus::PQQuorumParams& params, Scheme scheme, int cycle_height, const std::vector<TestKey>& keys)
@@ -145,20 +164,16 @@ BOOST_AUTO_TEST_CASE(attestation_key_rules)
     BOOST_CHECK(!mldsa.LeafForHeight(5));
 
     for (const int height : {10, 16, 20}) {
-        std::vector<uint8_t> pub(xmss::PUBKEY_SIZE, 0x22);
-        const uint32_t oid{*xmss::OidForHeight(height)};
-        pub[0] = 0;
-        pub[1] = 0;
-        pub[2] = 0;
-        pub[3] = static_cast<uint8_t>(oid);
+        std::vector<uint8_t> pub{XmssShapedKey(height)};
         const CAttestationKey key{2, 1000, pub};
         BOOST_REQUIRE(key.IsWellFormed());
         BOOST_CHECK_EQUAL(*key.XmssHeight(), height);
         BOOST_CHECK_EQUAL(key.SignatureSize(), xmss::SigSize(height));
-        const int64_t heights{(int64_t{1} << height) - XMSS_MANAGEMENT_LEAVES};
+        // Every leaf stands for a block height: none is set aside for anything else
+        const int64_t heights{int64_t{1} << height};
         BOOST_CHECK_EQUAL(key.LastHeight(), 1000 + heights - 1);
         BOOST_CHECK(!key.LeafForHeight(999));
-        BOOST_CHECK_EQUAL(*key.LeafForHeight(1000), XMSS_MANAGEMENT_LEAVES);
+        BOOST_CHECK_EQUAL(*key.LeafForHeight(1000), 0U);
         BOOST_CHECK_EQUAL(*key.LeafForHeight(static_cast<int>(key.LastHeight())), (uint32_t{1} << height) - 1);
         BOOST_CHECK(!key.LeafForHeight(static_cast<int>(key.LastHeight()) + 1));
         BOOST_CHECK(key.CoversHeights(1000, static_cast<int>(key.LastHeight())));
@@ -169,17 +184,29 @@ BOOST_AUTO_TEST_CASE(attestation_key_rules)
         // The start height is where the key is used, not what the key is.
         BOOST_CHECK(CAttestationKey(2, 5, pub).GetId() == key.GetId());
         BOOST_CHECK(CAttestationKey(2, 5, pub) != key);
+        // The RFC 8391 key alone, without the management key behind it, is not a key of the scheme
+        BOOST_CHECK(!CAttestationKey(2, 1000, std::vector<uint8_t>(pub.begin(), pub.begin() + xmss::PUBKEY_SIZE)).IsWellFormed());
+        pub.push_back(0);
+        BOOST_CHECK(!CAttestationKey(2, 1000, pub).IsWellFormed());
+        pub.pop_back();
+        // Well-formed is not bound: the SEED of these bytes names no chain and no start height
+        BOOST_CHECK(!key.IsBoundTo(CHAIN_ID));
+        const uint256 seed{XmssPublicSeed(CHAIN_ID, 1000, XmssManagementPart(pub))};
+        std::copy(seed.begin(), seed.end(), pub.begin() + xmss::OID_SIZE + xmss::HASH_SIZE);
+        BOOST_CHECK(CAttestationKey(2, 1000, pub).IsBoundTo(CHAIN_ID));
+        BOOST_CHECK(!CAttestationKey(2, 1001, pub).IsBoundTo(CHAIN_ID));
+        BOOST_CHECK(!CAttestationKey(2, 1000, pub).IsBoundTo(TestHash(1)));
         pub[3] = 0x7f;
         BOOST_CHECK(!CAttestationKey(2, 1000, pub).IsWellFormed());
+        BOOST_CHECK(!CAttestationKey(2, 1000, pub).IsBoundTo(CHAIN_ID));
     }
+    // A stateless key has nothing to bind
+    BOOST_CHECK(mldsa.IsBoundTo(CHAIN_ID) && mldsa.IsBoundTo(TestHash(1)));
     // A key near the end of the height range must not overflow.
-    std::vector<uint8_t> pub(xmss::PUBKEY_SIZE, 0x22);
-    pub[0] = pub[1] = pub[2] = 0;
-    pub[3] = static_cast<uint8_t>(*xmss::OidForHeight(20));
-    const CAttestationKey late{2, std::numeric_limits<int32_t>::max() - 5, pub};
+    const CAttestationKey late{2, std::numeric_limits<int32_t>::max() - 5, XmssShapedKey(20)};
     BOOST_CHECK(late.IsWellFormed());
     BOOST_CHECK(late.CoversHeights(std::numeric_limits<int32_t>::max() - 5, std::numeric_limits<int32_t>::max()));
-    BOOST_CHECK_EQUAL(*late.LeafForHeight(std::numeric_limits<int32_t>::max()), XMSS_MANAGEMENT_LEAVES + 5);
+    BOOST_CHECK_EQUAL(*late.LeafForHeight(std::numeric_limits<int32_t>::max()), 5U);
 
     // The same bytes under another scheme are another key.
     BOOST_CHECK(CAttestationKey(1, 0, mldsa_pub).GetId() != CAttestationKey(2, 0, mldsa_pub).GetId());
@@ -188,7 +215,7 @@ BOOST_AUTO_TEST_CASE(attestation_key_rules)
 BOOST_AUTO_TEST_CASE(attestation_key_serialization)
 {
     const CAttestationKey mldsa{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)};
-    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    std::vector<uint8_t> xmss_pub(XMSS_SCHEME_PUBKEY_SIZE, 0x22);
     xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
     xmss_pub[3] = 1;
     const CAttestationKey xmss_key{2, 77, xmss_pub};
@@ -217,32 +244,47 @@ BOOST_AUTO_TEST_CASE(attestation_key_serialization)
 
     CAttestationKeySet set;
     BOOST_CHECK(set.empty());
-    set.Set(xmss_key);
-    set.Set(mldsa);
+    set.Set(xmss_key, 410);
+    set.Set(mldsa, 400);
     BOOST_REQUIRE_EQUAL(set.size(), 2U);
     BOOST_CHECK_EQUAL(set.Keys()[0]->SchemeByte(), 1);
     BOOST_CHECK_EQUAL(set.Keys()[1]->SchemeByte(), 2);
     BOOST_CHECK(*set.Get(2) == xmss_key);
     BOOST_CHECK(set.Get(3) == nullptr);
+    // A slot knows since when it holds its key
+    BOOST_CHECK_EQUAL(set.SinceHeight(1), 400);
+    BOOST_CHECK_EQUAL(set.SinceHeight(2), 410);
+    BOOST_CHECK_EQUAL(set.SinceHeight(3), -1);
     const CAttestationKey replacement{2, 99, xmss_pub};
-    set.Set(replacement);
+    set.Set(replacement, 420);
     BOOST_REQUIRE_EQUAL(set.size(), 2U);
     BOOST_CHECK(*set.Get(2) == replacement);
+    BOOST_CHECK_EQUAL(set.SinceHeight(1), 400);
+    BOOST_CHECK_EQUAL(set.SinceHeight(2), 420);
 
     const auto set_bytes{Ser(set)};
     DataStream stream{set_bytes};
     CAttestationKeySet read;
     stream >> read;
     BOOST_CHECK(read == set);
+    BOOST_CHECK_EQUAL(read.SinceHeight(2), 420);
+    // The same key in the same slot since another height is another state of the slot
+    CAttestationKeySet later{set};
+    later.Set(replacement, 421);
+    BOOST_CHECK(later != set);
+    later.Remove(2);
+    BOOST_CHECK_EQUAL(later.size(), 1U);
+    BOOST_CHECK_EQUAL(later.SinceHeight(2), -1);
+    BOOST_CHECK_EQUAL(later.SinceHeight(1), 400);
 
     // One encoding per set: neither reordered, nor with a scheme twice, nor more than MAX_KEYS.
     DataStream reordered{};
     WriteCompactSize(reordered, 2);
-    reordered << xmss_key << mldsa;
+    reordered << xmss_key << int32_t{1} << mldsa << int32_t{1};
     BOOST_CHECK(!Deserializes<CAttestationKeySet>(MakeUCharSpan(reordered)));
     DataStream repeated{};
     WriteCompactSize(repeated, 2);
-    repeated << mldsa << mldsa;
+    repeated << mldsa << int32_t{1} << mldsa << int32_t{1};
     BOOST_CHECK(!Deserializes<CAttestationKeySet>(MakeUCharSpan(repeated)));
     DataStream many{};
     WriteCompactSize(many, CAttestationKeySet::MAX_KEYS + 1);
@@ -268,18 +310,22 @@ BOOST_AUTO_TEST_CASE(signed_messages_are_domain_separated)
     distinct(PopHash(c, b, key));
     distinct(PopHash(a, c, key));
     distinct(PopHash(a, b, other_key));
-    distinct(RotateHash(a, b, key.GetId(), other_key, 500));
-    distinct(RotateHash(c, b, key.GetId(), other_key, 500));
-    distinct(RotateHash(a, c, key.GetId(), other_key, 500));
-    distinct(RotateHash(a, b, other_key.GetId(), other_key, 500));
-    distinct(RotateHash(a, b, key.GetId(), key, 500));
+    distinct(RotateHash(a, b, key.GetId(), 90, other_key, 500));
+    distinct(RotateHash(c, b, key.GetId(), 90, other_key, 500));
+    distinct(RotateHash(a, c, key.GetId(), 90, other_key, 500));
+    distinct(RotateHash(a, b, other_key.GetId(), 90, other_key, 500));
+    distinct(RotateHash(a, b, key.GetId(), 90, key, 500));
     // An authorisation by an attestation key is good until one height and for one thing
-    distinct(RotateHash(a, b, key.GetId(), other_key, 501));
-    distinct(ExitHash(a, b, key.GetId(), 500));
-    distinct(ExitHash(c, b, key.GetId(), 500));
-    distinct(ExitHash(a, c, key.GetId(), 500));
-    distinct(ExitHash(a, b, other_key.GetId(), 500));
-    distinct(ExitHash(a, b, key.GetId(), 501));
+    distinct(RotateHash(a, b, key.GetId(), 90, other_key, 501));
+    distinct(ExitHash(a, b, key.GetId(), 90, 500));
+    distinct(ExitHash(c, b, key.GetId(), 90, 500));
+    distinct(ExitHash(a, c, key.GetId(), 90, 500));
+    distinct(ExitHash(a, b, other_key.GetId(), 90, 500));
+    distinct(ExitHash(a, b, key.GetId(), 90, 501));
+    // And for one tenure of the key in its slot: a key that comes back to a slot it left does
+    // not answer for what it signed the time before
+    distinct(RotateHash(a, b, key.GetId(), 91, other_key, 500));
+    distinct(ExitHash(a, b, key.GetId(), 91, 500));
     distinct(DomainSignHash(a, "platform/vote", b, c));
     distinct(DomainSignHash(c, "platform/vote", b, c));
     distinct(DomainSignHash(a, "platform/votf", b, c));
@@ -289,13 +335,13 @@ BOOST_AUTO_TEST_CASE(signed_messages_are_domain_separated)
     distinct(DomainSignHash(a, "DashPQCL/attest/v1", b, c));
 
     // The start height of an XMSS key decides its leaves, so both proofs bind it.
-    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    std::vector<uint8_t> xmss_pub(XMSS_SCHEME_PUBKEY_SIZE, 0x22);
     xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
     xmss_pub[3] = 1;
     distinct(PopHash(a, b, CAttestationKey{2, 100, xmss_pub}));
     distinct(PopHash(a, b, CAttestationKey{2, 101, xmss_pub}));
-    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 100, xmss_pub}, 500));
-    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 101, xmss_pub}, 500));
+    distinct(RotateHash(a, b, key.GetId(), 90, CAttestationKey{2, 100, xmss_pub}, 500));
+    distinct(RotateHash(a, b, key.GetId(), 90, CAttestationKey{2, 101, xmss_pub}, 500));
 
     BOOST_CHECK(ChainId(Params().GetConsensus()) == Params().GenesisBlock().GetHash());
     const auto regtest{CreateChainParams(ArgsManager{}, ChainType::REGTEST)};
@@ -316,6 +362,7 @@ BOOST_AUTO_TEST_CASE(signature_rules_per_scheme)
         BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 601, block, sig));
         BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, other_block, sig));
         BOOST_CHECK(!VerifyAttestation(key.registered, TestHash(12), 600, block, sig));
+        BOOST_CHECK_EQUAL(key.registered.StartHeight(), scheme == Scheme::XMSS ? 500 : 0);
         auto bad{sig};
         bad.back() ^= 1;
         BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, block, bad));
@@ -330,6 +377,7 @@ BOOST_AUTO_TEST_CASE(signature_rules_per_scheme)
         const uint256 pop{PopHash(CHAIN_ID, TestHash(13), key.registered)};
         std::vector<uint8_t> pop_sig;
         BOOST_REQUIRE(key.signer->SignManagement(pop, pop_sig) == SignError::OK);
+        BOOST_CHECK_EQUAL(pop_sig.size(), ManagementSignatureSize(scheme));
         BOOST_CHECK(VerifyManagement(key.registered, pop, pop_sig));
         BOOST_CHECK(!VerifyManagement(key.registered, PopHash(CHAIN_ID, TestHash(14), key.registered), pop_sig));
 
@@ -348,11 +396,16 @@ BOOST_AUTO_TEST_CASE(signature_rules_per_scheme)
             const CAttestationKey shifted{2, 499, key.registered.PubKey()};
             BOOST_CHECK(!VerifyAttestation(shifted, CHAIN_ID, 600, block, sig));
             BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), *key.registered.LeafForHeight(600));
-            // A management leaf cannot attest, an attestation leaf cannot manage.
-            BOOST_CHECK(xmss::Verify(key.registered.PubKey(), Span{attest_msg.begin(), 32}, sig));
+            BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), 100U);
+            // The XMSS key attests and does nothing else; the management key does the rest and
+            // cannot attest.
+            BOOST_CHECK(xmss::Verify(XmssAttestationPart(key.registered.PubKey()), Span{attest_msg.begin(), 32}, sig));
             BOOST_CHECK(!VerifyManagement(key.registered, attest_msg, sig));
-            BOOST_CHECK_LT(*xmss::LeafIndex(pop_sig), XMSS_MANAGEMENT_LEAVES);
+            BOOST_CHECK_EQUAL(pop_sig.size(), slhdsa::SIG_SIZE);
             BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, block, pop_sig));
+            std::vector<uint8_t> management_attest;
+            BOOST_REQUIRE(key.signer->SignManagement(attest_msg, management_attest) == SignError::OK);
+            BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, block, management_attest));
         }
     }
 }
@@ -568,9 +621,9 @@ BOOST_AUTO_TEST_CASE(certificate_verification)
 
 BOOST_AUTO_TEST_CASE(quorum_member_selection)
 {
-    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    std::vector<uint8_t> xmss_pub(XMSS_SCHEME_PUBKEY_SIZE, 0x22);
     xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
-    xmss_pub[3] = 1; // height 10: 1008 block heights
+    xmss_pub[3] = 1; // height 10: 1024 block heights
     const auto mldsa_key = [](uint8_t n) { return CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, n)}; };
 
     constexpr int CYCLE{2400};
@@ -586,9 +639,9 @@ BOOST_AUTO_TEST_CASE(quorum_member_selection)
         if (xmss_start) {
             auto pub{xmss_pub};
             pub[10] = static_cast<uint8_t>(i);
-            state->attKeys.Set(CAttestationKey{2, *xmss_start, pub});
+            state->attKeys.Set(CAttestationKey{2, *xmss_start, pub}, 50);
         }
-        if (mldsa) state->attKeys.Set(mldsa_key(static_cast<uint8_t>(i)));
+        if (mldsa) state->attKeys.Set(mldsa_key(static_cast<uint8_t>(i)), 50);
         auto mn{std::make_shared<CDeterministicMN>(i, type)};
         mn->proTxHash = protx;
         mn->collateralOutpoint = COutPoint{protx, 0};
@@ -611,8 +664,8 @@ BOOST_AUTO_TEST_CASE(quorum_member_selection)
     add(index++, MnType::Regular, false, false, CYCLE, true);             // registration not confirmed
     add(index++, MnType::Regular, true, true, CYCLE, true);               // banned
     add(index++, MnType::Regular, true, false, CYCLE + 1, false);         // key starts after the cycle does
-    add(index++, MnType::Regular, true, false, CYCLE - 1008 + 23, false); // key ends one block before the cycle does
-    eligible_xmss.insert(add(index++, MnType::Regular, true, false, CYCLE - 1008 + 24, false)); // ends with the cycle
+    add(index++, MnType::Regular, true, false, CYCLE - 1024 + 23, false); // key ends one block before the cycle does
+    eligible_xmss.insert(add(index++, MnType::Regular, true, false, CYCLE - 1024 + 24, false)); // ends with the cycle
 
     const uint256 modifier{QuorumModifier(Consensus::LLMQType::LLMQ_PQ_TEST, TestHash(40))};
     const auto select = [&](int size, bool evo_only, uint8_t scheme, const uint256& mod) {
@@ -687,7 +740,7 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     constexpr int CYCLE{2400};
     const auto key_of = [](uint8_t n, int32_t start = 0) {
         return start == 0 ? CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, n)} : [&] {
-            std::vector<uint8_t> pub(xmss::PUBKEY_SIZE, n);
+            std::vector<uint8_t> pub(XMSS_SCHEME_PUBKEY_SIZE, n);
             pub[0] = pub[1] = pub[2] = 0;
             pub[3] = 1;
             return CAttestationKey{2, start, pub};
@@ -708,7 +761,11 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         list.AddMN(mn);
     }
     const auto plain_bytes{Ser(list)};
-    BOOST_CHECK(!list.HasAttestationKeys());
+    BOOST_CHECK(!list.HasAttestationData());
+    const auto holder_of = [](const CDeterministicMNList& l, const CAttestationKey& key) {
+        const auto holder{FindAttestationKeyHolder(l, key.GetId())};
+        return holder ? holder->proTxHash : uint256{};
+    };
 
     const auto update = [](CDeterministicMNList& l, const uint256& hash, const auto& change) {
         auto state{std::make_shared<CDeterministicMNState>(*l.GetListedMN(hash)->pdmnState)};
@@ -753,19 +810,36 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         return to;
     };
 
-    // Five of the six register a key. Every id is on record with its start height from then on.
+    // Five of the six register a key. A key sits in one slot, and the slot knows since when.
     list = next_block(list, [&](CDeterministicMNList& l) {
         for (int i = 0; i < 5; ++i)
-            update(l, protx[i], [&](auto& state) { state.attKeys.Set(key_of(i + 1)); });
+            update(l, protx[i], [&](auto& state) { state.attKeys.Set(key_of(i + 1), l.GetHeight()); });
     });
-    BOOST_CHECK(list.HasAttestationKeys());
-    BOOST_CHECK(list.GetUsedAttestationKey(key_of(1).GetId()) == 0);
-    BOOST_CHECK(!list.GetUsedAttestationKey(key_of(9).GetId()));
+    BOOST_CHECK(list.HasAttestationData());
+    BOOST_CHECK(holder_of(list, key_of(1)) == protx[0]);
+    BOOST_CHECK(holder_of(list, key_of(9)).IsNull());
+    BOOST_CHECK_EQUAL(list.GetMN(protx[0])->pdmnState->attKeys.SinceHeight(1), 2001);
     BOOST_CHECK(Ser(list).size() > plain_bytes.size());
     BOOST_CHECK(members(list, 5).size() == 5 && members(list, 6).empty());
 
+    // A slot whose key is replaced fifty times is stored at the size it had: the list holds the
+    // keys there are and nothing about the keys there were.
+    {
+        const size_t stored{Ser(list).size()};
+        CDeterministicMNList replaced{list};
+        for (uint8_t n = 100; n < 150; ++n) {
+            replaced = next_block(replaced, [&](CDeterministicMNList& l) {
+                update(l, protx[0], [&](auto& state) { state.attKeys.Set(key_of(n), l.GetHeight()); });
+            });
+            BOOST_CHECK_EQUAL(Ser(replaced).size(), stored);
+        }
+        BOOST_CHECK(holder_of(replaced, key_of(1)).IsNull() && holder_of(replaced, key_of(148)).IsNull());
+        BOOST_CHECK(holder_of(replaced, key_of(149)) == protx[0]);
+    }
+
     // Before the freeze the keys go with the operator, a ban costs the seat, and a masternode
-    // that leaves the list is gone. Its key id stays taken.
+    // that leaves the list is gone. A key that lost its slot is free: nothing but the list of
+    // the slots there are says which keys are taken, and no record of the past is kept.
     {
         const auto open{next_block(list, [&](CDeterministicMNList& l) {
             update(l, protx[0], [](auto& state) { state.BanIfNotBanned(2001); });
@@ -775,23 +849,28 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         BOOST_CHECK(members(open, 2) == (std::set<uint256>{protx[3], protx[4]}));
         BOOST_CHECK(members(open, 3).empty());
         BOOST_CHECK_EQUAL(open.GetDepartedAttestersCount(), 0U);
-        BOOST_CHECK(open.GetUsedAttestationKey(key_of(2).GetId()) && open.GetUsedAttestationKey(key_of(3).GetId()));
-        CDeterministicMNList again{open};
-        BOOST_CHECK_THROW(update(again, protx[1], [&](auto& state) { state.attKeys.Set(key_of(2)); }), std::runtime_error);
+        BOOST_CHECK(holder_of(open, key_of(2)).IsNull() && holder_of(open, key_of(3)).IsNull());
+        BOOST_CHECK(holder_of(open, key_of(4)) == protx[3]);
+        const auto again{next_block(open, [&](CDeterministicMNList& l) {
+            update(l, protx[1], [&](auto& state) { state.attKeys.Set(key_of(2), l.GetHeight()); });
+        })};
+        BOOST_CHECK(holder_of(again, key_of(2)) == protx[1]);
+        BOOST_CHECK_EQUAL(again.GetMN(protx[1])->pdmnState->attKeys.SinceHeight(1), 2003);
+        BOOST_CHECK(members(again, 3) == (std::set<uint256>{protx[1], protx[3], protx[4]}));
     }
 
-    // A key that was registered and lost within one block is on record all the same, whether the
-    // operator changed or the masternode left. The masternode's state before and after the
-    // block does not show it.
+    // A key that was registered and lost within one block leaves nothing behind, whether the
+    // operator changed or the masternode left: a stored diff needs no word about it.
     {
         const auto lost{next_block(list, [&](CDeterministicMNList& l) {
-            update(l, protx[3], [&](auto& state) { state.attKeys.Set(key_of(23)); });
+            update(l, protx[3], [&](auto& state) { state.attKeys.Set(key_of(23), l.GetHeight()); });
             update(l, protx[3], [](auto& state) { state.ResetOperatorAttestationKeys(); });
-            update(l, protx[4], [&](auto& state) { state.attKeys.Set(key_of(24)); });
+            update(l, protx[4], [&](auto& state) { state.attKeys.Set(key_of(24), l.GetHeight()); });
             l.RemoveMN(protx[4]);
         })};
-        BOOST_CHECK(lost.GetUsedAttestationKey(key_of(23).GetId()) && lost.GetUsedAttestationKey(key_of(24).GetId()));
+        BOOST_CHECK(holder_of(lost, key_of(23)).IsNull() && holder_of(lost, key_of(24)).IsNull());
         BOOST_CHECK(lost.GetMN(protx[3])->pdmnState->attKeys.empty());
+        BOOST_CHECK(!list.BuildStoredDiff(lost).HasAttesterChanges());
     }
 
     // A holder that leaves in the block of the freeze is frozen first
@@ -823,7 +902,7 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         });
         l.RemoveMN(protx[2]);
         // A rotation in the block the masternode leaves in is not lost on the way out
-        update(l, protx[3], [&](auto& state) { state.attKeys.Set(key_of(13)); });
+        update(l, protx[3], [&](auto& state) { state.attKeys.Set(key_of(13), l.GetHeight()); });
         l.RemoveMN(protx[3]);
     });
     BOOST_CHECK(members(list, 5) == (std::set<uint256>(protx.begin(), protx.begin() + 5)));
@@ -831,7 +910,9 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     BOOST_CHECK_EQUAL(list.GetDepartedAttestersCount(), 2U);
     BOOST_CHECK(list.GetMN(protx[2]) == nullptr && list.GetDepartedAttester(protx[2]) != nullptr);
     BOOST_CHECK(list.GetDepartedAttester(protx[3])->pdmnState->attKeys.Get(1)->GetId() == key_of(13).GetId());
-    BOOST_CHECK(list.GetUsedAttestationKey(key_of(13).GetId()));
+    // A key in the slot of a departed attester is taken like any other
+    BOOST_CHECK(holder_of(list, key_of(13)) == protx[3]);
+    BOOST_CHECK(holder_of(list, key_of(4)).IsNull());
     // A departed attester stays in the simplified list, as an entry that is not valid
     BOOST_CHECK_EQUAL(list.to_sml()->mnList.size(), 6U);
     BOOST_CHECK(list.to_sml()->CalcMerkleRoot() != sml_before);
@@ -860,8 +941,8 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     // Only the attestation key changes a frozen slot: it replaces itself, also for a holder that
     // is no longer a masternode, and it can give the slot up.
     list = next_block(list, [&](CDeterministicMNList& l) {
-        update(l, protx[2], [&](auto& state) { state.attKeys.Set(key_of(12)); });
-        update(l, protx[4], [&](auto& state) { state.attKeys.Set(key_of(14)); });
+        update(l, protx[2], [&](auto& state) { state.attKeys.Set(key_of(12), l.GetHeight()); });
+        update(l, protx[4], [&](auto& state) { state.attKeys.Set(key_of(14), l.GetHeight()); });
     });
     BOOST_CHECK(list.GetDepartedAttester(protx[2])->pdmnState->attKeys.Get(1)->GetId() == key_of(12).GetId());
     BOOST_CHECK(members(list, 5).size() == 5);
@@ -874,16 +955,28 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     BOOST_CHECK(list.GetMN(protx[0])->pdmnState->attKeysFrozen && list.GetMN(protx[0])->pdmnState->attKeys.empty());
     BOOST_CHECK(members(list, 3) == (std::set<uint256>{protx[1], protx[2], protx[4]}));
     BOOST_CHECK(members(list, 4).empty());
-    // No key comes back: not the one that left, not one that was replaced
-    for (const uint8_t used : {1, 3, 4, 13})
-        BOOST_CHECK(list.GetUsedAttestationKey(key_of(used).GetId()));
+    // The keys that left their slots are held by nobody; the three that are left are
+    for (const uint8_t gone : {1, 3, 4, 5, 13})
+        BOOST_CHECK(holder_of(list, key_of(gone)).IsNull());
+    BOOST_CHECK(holder_of(list, key_of(2)) == protx[1] && holder_of(list, key_of(12)) == protx[2] &&
+                holder_of(list, key_of(14)) == protx[4]);
+    // Without a departed attester the list is stored without the mark again
+    {
+        const auto no_departed{next_block(list, [&](CDeterministicMNList& l) {
+            update(l, protx[2], [](auto& state) { state.attKeys.Remove(1); });
+        })};
+        BOOST_CHECK_EQUAL(no_departed.GetDepartedAttestersCount(), 0U);
+        BOOST_CHECK_EQUAL(ReadLE32(Ser(no_departed).data() + 32), static_cast<uint32_t>(no_departed.GetHeight()));
+        BOOST_CHECK(no_departed.HasAttestationData());
+    }
+    BOOST_CHECK_EQUAL(ReadLE32(Ser(list).data() + 32), static_cast<uint32_t>(list.GetHeight()) | 0x40000000U);
 
     // A list on which no key was ever registered is stored byte for byte as before.
     {
         DataStream stream{plain_bytes};
         CDeterministicMNList read;
         stream >> read;
-        BOOST_CHECK(stream.empty() && Ser(read) == plain_bytes && !read.HasAttestationKeys());
+        BOOST_CHECK(stream.empty() && Ser(read) == plain_bytes && !read.HasAttestationData());
         BOOST_CHECK_EQUAL(ReadLE32(plain_bytes.data() + 32), 2000U);
     }
 }
@@ -896,11 +989,11 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
     const auto plain_bytes{Ser(plain)};
 
     CDeterministicMNState with_keys{plain};
-    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    std::vector<uint8_t> xmss_pub(XMSS_SCHEME_PUBKEY_SIZE, 0x22);
     xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
     xmss_pub[3] = 2;
     const CAttestationKey xmss_key{2, 900, xmss_pub};
-    with_keys.attKeys.Set(xmss_key);
+    with_keys.attKeys.Set(xmss_key, 880);
     const auto key_bytes{Ser(with_keys)};
     // Without keys nothing about the stored state changes; with keys only the keys and the
     // freeze marker are added.
@@ -972,8 +1065,8 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
     const auto network{ProtocolSerParams::Network(PROTOCOL_VERSION)};
     const auto entry_plain_bytes{Ser(network(entry))};
     pqattest::CAttestationKeySet entry_keys;
-    entry_keys.Set(xmss_key);
-    entry_keys.Set(CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)});
+    entry_keys.Set(xmss_key, 880);
+    entry_keys.Set(CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)}, 870);
     entry.attKeys = entry_keys.Refs();
     BOOST_CHECK_EQUAL(entry.attKeys.size(), 2U);
     BOOST_CHECK(entry.attKeys[1].keyId == xmss_key.GetId() && entry.attKeys[1].startHeight == 900);
@@ -990,11 +1083,15 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
         BOOST_CHECK_EQUAL(read.nVersion, entry.nVersion);
         BOOST_CHECK(read.CalcHash() == with);
     }
-    entry_keys.Set(CAttestationKey{2, 901, xmss_pub});
+    // Since when a key holds its slot is state of the full list, not of the simplified one
+    entry_keys.Set(xmss_key, 881);
+    entry.attKeys = entry_keys.Refs();
+    BOOST_CHECK(entry.CalcHash() == with);
+    entry_keys.Set(CAttestationKey{2, 901, xmss_pub}, 880);
     entry.attKeys = entry_keys.Refs();
     BOOST_CHECK(entry.CalcHash() != with);
     xmss_pub[20] ^= 1;
-    entry_keys.Set(CAttestationKey{2, 900, xmss_pub});
+    entry_keys.Set(CAttestationKey{2, 900, xmss_pub}, 880);
     entry.attKeys = entry_keys.Refs();
     BOOST_CHECK(entry.CalcHash() != with);
     entry.attKeys.clear();
@@ -1075,7 +1172,10 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     changed.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
     changed.vchAuthSig.clear();
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-size");
-    changed.vchAuthSig.assign(MAX_SIGNATURE_SIZE, 0);
+    // A key is replaced by a key of its scheme: the authorisation has that scheme's size
+    changed.vchAuthSig.assign(slhdsa::SIG_SIZE, 0);
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-size");
+    changed.vchAuthSig.assign(mldsa65::SIG_SIZE, 0);
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-expiry");
     changed.nAuthExpiry = 700;
     BOOST_CHECK_EQUAL(valid(changed), "ok");
@@ -1097,6 +1197,50 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     const auto reg_bytes{Ser(registration)};
     BOOST_CHECK(Deserializes<Registration>(reg_bytes));
     BOOST_CHECK(!Deserializes<Registration>(Span{reg_bytes}.first(reg_bytes.size() - 1)));
+
+    // An XMSS key's management signatures are SLH-DSA signatures: of the new key for its proof
+    // of possession, of the old key for its replacement. The largest payload is such a rotation.
+    CProUpAttTx rotation{payload};
+    rotation.key = CAttestationKey{2, 800, XmssShapedKey(20)};
+    BOOST_CHECK_EQUAL(valid(rotation), "bad-proupatt-pop-size");
+    rotation.vchPopSig.assign(slhdsa::SIG_SIZE, 0x33);
+    BOOST_CHECK_EQUAL(valid(rotation), "ok");
+    rotation.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+    rotation.nAuthExpiry = 900;
+    BOOST_CHECK_EQUAL(valid(rotation), "bad-proupatt-auth-size");
+    rotation.vchAuthSig.assign(xmss::SigSize(20), 0x44);
+    BOOST_CHECK_EQUAL(valid(rotation), "bad-proupatt-auth-size");
+    rotation.vchAuthSig.assign(slhdsa::SIG_SIZE, 0x44);
+    BOOST_CHECK_EQUAL(valid(rotation), "ok");
+    const auto rotation_bytes{Ser(rotation)};
+    BOOST_CHECK(Deserializes<CProUpAttTx>(rotation_bytes));
+    BOOST_CHECK_GT(rotation_bytes.size(), size_t{MAX_TX_EXTRA_PAYLOAD});
+    BOOST_CHECK_LE(rotation_bytes.size(), size_t{MAX_TX_EXTRA_PAYLOAD_ATTESTATION});
+    // The largest ML-DSA payload still fits the limit every other special transaction has
+    CProUpAttTx mldsa_rotation{payload};
+    mldsa_rotation.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+    mldsa_rotation.nAuthExpiry = 900;
+    mldsa_rotation.vchAuthSig.assign(mldsa65::SIG_SIZE, 0x44);
+    BOOST_CHECK_EQUAL(valid(mldsa_rotation), "ok");
+    BOOST_CHECK_LE(Ser(mldsa_rotation).size(), size_t{MAX_TX_EXTRA_PAYLOAD});
+    // The payload limit is the type's own
+    CMutableTransaction mtx;
+    mtx.nVersion = 3;
+    mtx.vin.emplace_back(COutPoint{TestHash(62), 0});
+    mtx.vout.emplace_back(1, CScript{} << OP_TRUE);
+    mtx.vExtraPayload.assign(rotation_bytes.begin(), rotation_bytes.end());
+    const auto check = [&](uint16_t type, size_t payload_size) {
+        mtx.nType = type;
+        mtx.vExtraPayload.resize(payload_size);
+        TxValidationState state;
+        return CheckTransaction(CTransaction{mtx}, state) ? std::string{"ok"} : state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_ATTESTATION, rotation_bytes.size()), "ok");
+    BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_ATTESTATION, MAX_TX_EXTRA_PAYLOAD_ATTESTATION), "ok");
+    BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_ATTESTATION, MAX_TX_EXTRA_PAYLOAD_ATTESTATION + 1),
+                      "bad-txns-payload-oversize");
+    BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_SERVICE, MAX_TX_EXTRA_PAYLOAD), "ok");
+    BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_SERVICE, MAX_TX_EXTRA_PAYLOAD + 1), "bad-txns-payload-oversize");
 }
 
 BOOST_AUTO_TEST_CASE(retired_coinbase_field_is_checked_as_written)

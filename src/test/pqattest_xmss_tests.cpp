@@ -62,8 +62,20 @@ BOOST_AUTO_TEST_CASE(parameters)
     BOOST_CHECK(!xmss::HeightFromPubKey(pubkey));
     pubkey[3] = 2;
     BOOST_CHECK(xmss::HeightFromPubKey(pubkey) == 16);
-    BOOST_CHECK(IsWellFormedPubKey(Scheme::XMSS, pubkey));
-    BOOST_CHECK_EQUAL(SignatureSize(Scheme::XMSS, pubkey), 2692U);
+    // A key of the scheme is this key followed by the SLH-DSA key that manages it
+    BOOST_CHECK(!IsWellFormedPubKey(Scheme::XMSS, pubkey));
+    BOOST_CHECK(XmssAttestationPart(pubkey).empty() && XmssManagementPart(pubkey).empty());
+    std::vector<uint8_t> scheme_key{pubkey};
+    scheme_key.resize(XMSS_SCHEME_PUBKEY_SIZE, 0x77);
+    BOOST_CHECK(IsWellFormedPubKey(Scheme::XMSS, scheme_key));
+    BOOST_CHECK_EQUAL(SignatureSize(Scheme::XMSS, scheme_key), 2692U);
+    BOOST_CHECK(std::ranges::equal(XmssAttestationPart(scheme_key), pubkey));
+    BOOST_CHECK_EQUAL(XmssManagementPart(scheme_key).size(), slhdsa::PUBKEY_SIZE);
+    BOOST_CHECK_EQUAL(ManagementSignatureSize(Scheme::XMSS), slhdsa::SIG_SIZE);
+    BOOST_CHECK_EQUAL(ManagementSignatureSize(Scheme::MLDSA65), mldsa65::SIG_SIZE);
+    scheme_key.push_back(0);
+    BOOST_CHECK(!IsWellFormedPubKey(Scheme::XMSS, scheme_key));
+    BOOST_CHECK_EQUAL(SignatureSize(Scheme::XMSS, scheme_key), 0U);
     pubkey.push_back(0);
     BOOST_CHECK(!xmss::HeightFromPubKey(pubkey));
     BOOST_CHECK(!IsWellFormedPubKey(Scheme::XMSS, pubkey));

@@ -386,19 +386,10 @@ CDeterministicMNListDiff CDeterministicMNList::BuildStoredDiff(const CDeterminis
                             diffRet.departedAttesters.push_back(to_entry.second);
                         }
                     }));
-    const auto not_forgotten = [](const auto& entry) {
-        throw std::runtime_error(
-            strprintf("BuildStoredDiff: the record of attestation key %s changed", entry.first.ToString()));
-    };
-    immer::diff(
-        m_used_att_keys, to.m_used_att_keys,
-        immer::make_differ([&](const auto& added) { diffRet.usedAttKeys.emplace_back(added.first, added.second); },
-                           not_forgotten, [&](const auto& from, const auto&) { not_forgotten(from); }));
 
     std::sort(diffRet.departedAttesters.begin(), diffRet.departedAttesters.end(),
               [](const auto& a, const auto& b) { return a->proTxHash < b->proTxHash; });
     std::sort(diffRet.goneAttesters.begin(), diffRet.goneAttesters.end());
-    std::sort(diffRet.usedAttKeys.begin(), diffRet.usedAttKeys.end());
     return diffRet;
 }
 
@@ -439,14 +430,6 @@ void CDeterministicMNList::ApplyDiff(gsl::not_null<const CBlockIndex*> pindex, c
                 strprintf("%s: %s cannot be a departed attester", __func__, dmn->proTxHash.ToString()));
         }
         m_departed_attesters = m_departed_attesters.set(dmn->proTxHash, dmn);
-    }
-    for (const auto& [key_id, start_height] : diff.usedAttKeys) {
-        const auto* on_record{m_used_att_keys.find(key_id)};
-        if (on_record != nullptr && *on_record != start_height) {
-            throw std::runtime_error(strprintf("%s: attestation key %s is on record with another start height",
-                                               __func__, key_id.ToString()));
-        }
-        m_used_att_keys = m_used_att_keys.set(key_id, start_height);
     }
     InvalidateSMLCache();
 }
@@ -499,25 +482,12 @@ void CDeterministicMNList::ApplyDiffForSnapshot(const uint256& block_hash, int h
 CDeterministicMNList CDeterministicMNList::Renumbered(const std::function<uint64_t(const CDeterministicMN&)>& new_id,
                                                      uint32_t total_registered_count) const
 {
-    if (HasAttestationKeys()) throw std::runtime_error("a masternode list with attestation keys is not renumbered");
+    if (HasAttestationData()) throw std::runtime_error("a masternode list with attestation keys is not renumbered");
     CDeterministicMNList result{blockHash, nHeight, total_registered_count};
     ForEachMNShared(/*onlyValid=*/false, [&](const CDeterministicMNCPtr& dmn) {
         result.AddMN(std::make_shared<CDeterministicMN>(*dmn, new_id(*dmn)), /*fBumpTotalCount=*/false);
     });
     return result;
-}
-
-void CDeterministicMNList::NoteAttestationKeys(const pqattest::CAttestationKeySet& before,
-                                               const pqattest::CAttestationKeySet& after)
-{
-    for (const auto& key : after.Keys()) {
-        if (before.HasId(key->GetId())) continue;
-        if (m_used_att_keys.find(key->GetId())) {
-            throw std::runtime_error(
-                strprintf("%s: attestation key %s is registered a second time", __func__, key->GetId().ToString()));
-        }
-        m_used_att_keys = m_used_att_keys.set(key->GetId(), key->StartHeight());
-    }
 }
 
 CDeterministicMNCPtr CDeterministicMNList::MakeDepartedAttester(const CDeterministicMN& dmn, int height)
@@ -537,7 +507,6 @@ void CDeterministicMNList::UpdateDepartedAttester(const uint256& proTxHash,
     if (old == nullptr) {
         throw std::runtime_error(strprintf("%s: no departed attester with proTxHash=%s", __func__, proTxHash.ToString()));
     }
-    NoteAttestationKeys((*old)->pdmnState->attKeys, pdmnState->attKeys);
     if (pdmnState->attKeys.empty()) {
         m_departed_attesters = m_departed_attesters.erase(proTxHash);
     } else {
@@ -705,7 +674,6 @@ void CDeterministicMNList::UpdateMN(const CDeterministicMN& oldDmn, const std::s
         }
     }
 
-    NoteAttestationKeys(oldState->attKeys, pdmnState->attKeys);
     dmn->pdmnState = pdmnState;
     if (oldState->confirmedHash.IsNull() != pdmnState->confirmedHash.IsNull()) {
         m_unconfirmed = pdmnState->confirmedHash.IsNull() ? m_unconfirmed.insert(dmn->proTxHash)
@@ -872,7 +840,7 @@ bool CDeterministicMNManager::AdoptNumbering(const node::BlockManager& blockman,
             }
             CDeterministicMNList list;
             if (!it->GetValue(list)) return false;
-            if (list.HasAttestationKeys()) {
+            if (list.HasAttestationData()) {
                 LogPrintf("ERROR: %s: a masternode list with attestation keys cannot adopt another numbering\n", __func__);
                 return false;
             }
@@ -940,7 +908,6 @@ bool CDeterministicMNManager::ProcessBlock(gsl::not_null<const CBlockIndex*> pin
         diff = stored_diff;
         diff.departedAttesters.clear();
         diff.goneAttesters.clear();
-        diff.usedAttKeys.clear();
 
         // A WriteDerived mismatch is local EvoDB corruption, not a statement
         // about the block: abort the node with M_ERROR instead of marking the

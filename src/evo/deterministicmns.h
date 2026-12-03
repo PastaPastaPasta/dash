@@ -161,7 +161,6 @@ public:
     using MnInternalIdMap = immer::map<uint64_t, uint256>;
     using MnUniquePropertyMap = immer::map<uint256, std::pair<uint256, uint32_t>, ImmerHasher>;
     using MnHashSet = immer::set<uint256, ImmerHasher>;
-    using AttKeyIdMap = immer::map<uint256, int32_t, ImmerHasher>;
 
     struct Counts {
         size_t m_total_evo{0};
@@ -194,25 +193,20 @@ private:
     MnHashSet m_penalized;
     MnHashSet m_consecutively_paid;
 
-    // Attestation keys (DEPLOYMENT_PQCL). Both maps are empty until a key is registered, and a
-    // list with both empty is stored as it was before they existed. A stored diff names every
-    // change to them (BuildStoredDiff): what a block did to them does not follow from the state
-    // of the masternodes before and after it.
+    // Attestation keys (DEPLOYMENT_PQCL). The map is empty until a frozen key holder leaves the
+    // list, and a list without it is stored as it was before it existed. A stored diff names
+    // every change to it (BuildStoredDiff): what a block did to it does not follow from the
+    // state of the masternodes before and after it.
     //
     // Masternodes that left this list while their attestation keys were frozen. Nothing an
     // operator, owner or collateral key signs may take a seat in an attestation quorum after the
     // freeze, and spending the collateral is such a signature: the masternode goes, its seat
     // stays here, shown in the simplified list as a banned entry.
     MnMap m_departed_attesters;
-    // Every attestation key id that was ever registered, with its start height. A key is
-    // registered once on a chain: an XMSS key under a second start height would bind each of its
-    // one-time leaves to two block heights.
-    AttKeyIdMap m_used_att_keys;
 
-    //! Set in the serialized height when the attestation maps follow the masternodes
+    //! Set in the serialized height when the departed attesters follow the masternodes
     static constexpr int SER_ATTESTERS_FLAG{0x40000000};
 
-    void NoteAttestationKeys(const pqattest::CAttestationKeySet& before, const pqattest::CAttestationKeySet& after);
     [[nodiscard]] static CDeterministicMNCPtr MakeDepartedAttester(const CDeterministicMN& dmn, int height);
 
     // This SML could be null
@@ -252,8 +246,7 @@ public:
         m_unconfirmed(other.m_unconfirmed),
         m_penalized(other.m_penalized),
         m_consecutively_paid(other.m_consecutively_paid),
-        m_departed_attesters(other.m_departed_attesters),
-        m_used_att_keys(other.m_used_att_keys)
+        m_departed_attesters(other.m_departed_attesters)
     {
         LOCK(other.m_cached_sml_mutex);
         m_cached_sml = other.m_cached_sml;
@@ -274,7 +267,6 @@ public:
             m_penalized = other.m_penalized;
             m_consecutively_paid = other.m_consecutively_paid;
             m_departed_attesters = other.m_departed_attesters;
-            m_used_att_keys = other.m_used_att_keys;
 
             LOCK2(m_cached_sml_mutex, other.m_cached_sml_mutex);
             m_cached_sml = other.m_cached_sml;
@@ -285,7 +277,7 @@ public:
     template<typename Stream>
     void Serialize(Stream& s) const
     {
-        const bool attesters{nHeight >= 0 && HasAttestationKeys()};
+        const bool attesters{nHeight >= 0 && !m_departed_attesters.empty()};
         s << blockHash << (attesters ? nHeight | SER_ATTESTERS_FLAG : nHeight) << nTotalRegisteredCount;
 
         // Serialize the map as a vector
@@ -304,12 +296,6 @@ public:
         WriteCompactSize(s, departed.size());
         for (const auto& dmn : departed)
             s << *dmn;
-
-        std::vector<std::pair<uint256, int32_t>> used;
-        for (const auto& entry : m_used_att_keys)
-            used.emplace_back(entry.first, entry.second);
-        std::sort(used.begin(), used.end());
-        s << used;
     }
 
     template <typename Stream>
@@ -333,10 +319,7 @@ public:
             }
             m_departed_attesters = m_departed_attesters.set(dmn->proTxHash, dmn);
         }
-        std::vector<std::pair<uint256, int32_t>> used;
-        s >> used;
-        for (const auto& [key_id, start_height] : used)
-            m_used_att_keys = m_used_att_keys.set(key_id, start_height);
+        if (m_departed_attesters.empty()) throw std::ios_base::failure("departed attesters announced and absent");
     }
 
     void Clear() EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex)
@@ -351,17 +334,18 @@ public:
         m_penalized = MnHashSet();
         m_consecutively_paid = MnHashSet();
         m_departed_attesters = MnMap();
-        m_used_att_keys = AttKeyIdMap();
         InvalidateSMLCache();
     }
 
-    //! Whether an attestation key was ever registered on this list's chain
-    [[nodiscard]] bool HasAttestationKeys() const { return !m_used_att_keys.empty() || !m_departed_attesters.empty(); }
-    //! The start height an attestation key id was registered with, whenever that was
-    [[nodiscard]] std::optional<int32_t> GetUsedAttestationKey(const uint256& key_id) const
+    //! Whether any entry of this list carries attestation data: keys, the freeze mark, or a seat
+    //! that outlived its masternode. Walks the list.
+    [[nodiscard]] bool HasAttestationData() const
     {
-        const auto* start_height{m_used_att_keys.find(key_id)};
-        return start_height ? std::make_optional(*start_height) : std::nullopt;
+        if (!m_departed_attesters.empty()) return true;
+        for (const auto& p : mnMap) {
+            if (p.second->pdmnState->HasAttestationData()) return true;
+        }
+        return false;
     }
     [[nodiscard]] size_t GetDepartedAttestersCount() const { return m_departed_attesters.size(); }
     [[nodiscard]] CDeterministicMNCPtr GetDepartedAttester(const uint256& proTxHash) const
@@ -659,7 +643,7 @@ public:
             return false;
         }
 
-        if (m_used_att_keys != rhs.m_used_att_keys || m_departed_attesters.size() != rhs.m_departed_attesters.size()) {
+        if (m_departed_attesters.size() != rhs.m_departed_attesters.size()) {
             return false;
         }
         for (const auto& [proTxHash, dmn] : m_departed_attesters) {
@@ -802,7 +786,7 @@ private:
         return a.blockHash == b.blockHash && a.nHeight == b.nHeight &&
                a.nTotalRegisteredCount == b.nTotalRegisteredCount && a.mnMap == b.mnMap &&
                a.mnInternalIdMap == b.mnInternalIdMap && a.mnUniquePropertyMap == b.mnUniquePropertyMap &&
-               a.m_departed_attesters == b.m_departed_attesters && a.m_used_att_keys == b.m_used_att_keys;
+               a.m_departed_attesters == b.m_departed_attesters;
     }
 };
 
@@ -819,10 +803,9 @@ public:
 
     // Attestation data (DEPLOYMENT_PQCL), only in a diff that is stored (BuildStoredDiff), each
     // in ascending order: the departed attesters that are new or changed, by full entry; those
-    // that gave up their last key, by proTxHash; the key ids registered, with start height.
+    // that gave up their last key, by proTxHash.
     std::vector<CDeterministicMNCPtr> departedAttesters;
     std::vector<uint256> goneAttesters;
-    std::vector<std::pair<uint256, int32_t>> usedAttKeys;
 
     //! Written in place of the count of added masternodes, which follows it, when the
     //! attestation data follows the removed masternodes. No vector has that many elements.
@@ -830,7 +813,7 @@ public:
 
     [[nodiscard]] bool HasAttesterChanges() const
     {
-        return !departedAttesters.empty() || !goneAttesters.empty() || !usedAttKeys.empty();
+        return !departedAttesters.empty() || !goneAttesters.empty();
     }
 
     template<typename Stream>
@@ -856,7 +839,7 @@ public:
         for (const auto& internalId : removedMns) {
             WriteVarInt<Stream, VarIntMode::DEFAULT, uint64_t>(s, internalId);
         }
-        if (attesters) s << departedAttesters << goneAttesters << usedAttKeys;
+        if (attesters) s << departedAttesters << goneAttesters;
     }
 
     template <typename Stream>
@@ -882,7 +865,6 @@ private:
         removedMns.clear();
         departedAttesters.clear();
         goneAttesters.clear();
-        usedAttKeys.clear();
 
         uint64_t added{ReadCompactSize(s, /*range_check=*/false)};
         const bool attesters{added == SER_ATTESTERS_MARK};
@@ -921,7 +903,8 @@ private:
         for (size_t to_read = ReadCompactSize(s); to_read > 0; --to_read) {
             departedAttesters.push_back(std::make_shared<CDeterministicMN>(deserialize, s));
         }
-        s >> goneAttesters >> usedAttKeys;
+        s >> goneAttesters;
+        if (!HasAttesterChanges()) throw std::ios_base::failure("attester changes announced and absent");
     }
 
 public:

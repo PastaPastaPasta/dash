@@ -45,10 +45,18 @@ bool CAttestationKey::IsWellFormed() const
     return false;
 }
 
+bool CAttestationKey::IsBoundTo(const uint256& chain_id) const
+{
+    if (!IsWellFormed()) return false;
+    if (GetScheme() != Scheme::XMSS) return true;
+    const uint256 seed{XmssPublicSeed(chain_id, m_start_height, XmssManagementPart(m_pubkey))};
+    return std::ranges::equal(seed, XmssAttestationPart(m_pubkey).subspan(xmss::OID_SIZE + xmss::HASH_SIZE));
+}
+
 std::optional<int> CAttestationKey::XmssHeight() const
 {
     if (m_scheme != static_cast<uint8_t>(Scheme::XMSS)) return std::nullopt;
-    return xmss::HeightFromPubKey(m_pubkey);
+    return xmss::HeightFromPubKey(XmssAttestationPart(m_pubkey));
 }
 
 size_t CAttestationKey::SignatureSize() const
@@ -60,7 +68,7 @@ size_t CAttestationKey::SignatureSize() const
 int64_t CAttestationKey::LastHeight() const
 {
     if (const auto height{XmssHeight()}) {
-        return int64_t{m_start_height} + xmss::LeafCount(*height) - XMSS_MANAGEMENT_LEAVES - 1;
+        return int64_t{m_start_height} + xmss::LeafCount(*height) - 1;
     }
     return std::numeric_limits<int64_t>::max();
 }
@@ -73,7 +81,7 @@ bool CAttestationKey::CoversHeights(int first, int last) const
 std::optional<uint32_t> CAttestationKey::LeafForHeight(int height) const
 {
     if (!XmssHeight() || !CoversHeights(height, height)) return std::nullopt;
-    return XMSS_MANAGEMENT_LEAVES + static_cast<uint32_t>(height - m_start_height);
+    return static_cast<uint32_t>(height - m_start_height);
 }
 
 std::string CAttestationKey::ToString() const
@@ -105,21 +113,37 @@ const CAttestationKey* CAttestationKeySet::Get(uint8_t scheme) const
     return nullptr;
 }
 
-void CAttestationKeySet::Set(CAttestationKey key)
+int32_t CAttestationKeySet::SinceHeight(uint8_t scheme) const
+{
+    for (size_t i = 0; i < m_keys.size(); ++i) {
+        if (m_keys[i]->SchemeByte() == scheme) return m_since[i];
+    }
+    return -1;
+}
+
+void CAttestationKeySet::Set(CAttestationKey key, int32_t since_height)
 {
     auto shared{std::make_shared<const CAttestationKey>(std::move(key))};
     const auto pos{std::ranges::lower_bound(m_keys, shared->SchemeByte(), {},
                                             [](const auto& existing) { return existing->SchemeByte(); })};
+    const auto index{pos - m_keys.begin()};
     if (pos != m_keys.end() && (*pos)->SchemeByte() == shared->SchemeByte()) {
         *pos = std::move(shared);
+        m_since[index] = since_height;
     } else {
         m_keys.insert(pos, std::move(shared));
+        m_since.insert(m_since.begin() + index, since_height);
     }
 }
 
 void CAttestationKeySet::Remove(uint8_t scheme)
 {
-    std::erase_if(m_keys, [&](const auto& key) { return key->SchemeByte() == scheme; });
+    for (size_t i = 0; i < m_keys.size(); ++i) {
+        if (m_keys[i]->SchemeByte() != scheme) continue;
+        m_keys.erase(m_keys.begin() + i);
+        m_since.erase(m_since.begin() + i);
+        return;
+    }
 }
 
 bool CAttestationKeySet::HasId(const uint256& key_id) const
@@ -150,7 +174,8 @@ UniValue CAttestationKeyRef::ToJson() const
 
 bool operator==(const CAttestationKeySet& a, const CAttestationKeySet& b)
 {
-    return std::ranges::equal(a.m_keys, b.m_keys, [](const auto& x, const auto& y) { return x == y || *x == *y; });
+    return a.m_since == b.m_since &&
+           std::ranges::equal(a.m_keys, b.m_keys, [](const auto& x, const auto& y) { return x == y || *x == *y; });
 }
 
 std::string CAttestationKeySet::ToString() const
@@ -166,14 +191,22 @@ std::string CAttestationKeySet::ToString() const
 UniValue CAttestationKeySet::ToJson() const
 {
     UniValue arr{UniValue::VARR};
-    for (const auto& key : m_keys)
-        arr.push_back(key->ToJson());
+    for (size_t i = 0; i < m_keys.size(); ++i) {
+        UniValue obj{m_keys[i]->ToJson()};
+        obj.pushKV("registeredHeight", m_since[i]);
+        arr.push_back(obj);
+    }
     return arr;
 }
 
 uint256 ChainId(const Consensus::Params& params)
 {
     return params.hashDevnetGenesisBlock.IsNull() ? params.hashGenesisBlock : params.hashDevnetGenesisBlock;
+}
+
+uint256 XmssPublicSeed(const uint256& chain_id, int32_t start_height, Span<const uint8_t> management_pubkey)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/xmss-seed/v1"} << chain_id << start_height << management_pubkey).GetHash();
 }
 
 uint256 AttestationHash(const uint256& chain_id, int32_t height, const uint256& block_hash)
@@ -186,17 +219,20 @@ uint256 PopHash(const uint256& chain_id, const uint256& pro_tx_hash, const CAtte
     return (HashWriter{} << std::string_view{"DashPQCL/pop/v1"} << chain_id << pro_tx_hash << key).GetHash();
 }
 
-uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& old_key_id,
+uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& old_key_id, int32_t since_height,
                    const CAttestationKey& new_key, int32_t expiry_height)
 {
-    return (HashWriter{} << std::string_view{"DashPQCL/rotate/v1"} << chain_id << pro_tx_hash << old_key_id
+    return (HashWriter{} << std::string_view{"DashPQCL/rotate/v1"} << chain_id << pro_tx_hash << old_key_id << since_height
                          << new_key.GetId() << new_key.StartHeight() << expiry_height)
         .GetHash();
 }
 
-uint256 ExitHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& key_id, int32_t expiry_height)
+uint256 ExitHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& key_id, int32_t since_height,
+                 int32_t expiry_height)
 {
-    return (HashWriter{} << std::string_view{"DashPQCL/exit/v1"} << chain_id << pro_tx_hash << key_id << expiry_height).GetHash();
+    return (HashWriter{} << std::string_view{"DashPQCL/exit/v1"} << chain_id << pro_tx_hash << key_id << since_height
+                         << expiry_height)
+        .GetHash();
 }
 
 uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const uint256& request_id, const uint256& msg_hash)
@@ -214,7 +250,8 @@ bool VerifyAttestation(const CAttestationKey& key, const uint256& chain_id, int3
         return mldsa65::Verify(key.PubKey(), HashBytes(msg), ContextBytes(), sig);
     case Scheme::XMSS: {
         const auto leaf{key.LeafForHeight(height)};
-        return leaf && xmss::LeafIndex(sig) == *leaf && xmss::Verify(key.PubKey(), HashBytes(msg), sig);
+        return leaf && xmss::LeafIndex(sig) == *leaf &&
+               xmss::Verify(XmssAttestationPart(key.PubKey()), HashBytes(msg), sig);
     }
     }
     return false;
@@ -226,10 +263,8 @@ bool VerifyManagement(const CAttestationKey& key, const uint256& msg_hash, Span<
     switch (key.GetScheme()) {
     case Scheme::MLDSA65:
         return mldsa65::Verify(key.PubKey(), HashBytes(msg_hash), ContextBytes(), sig);
-    case Scheme::XMSS: {
-        const auto leaf{xmss::LeafIndex(sig)};
-        return leaf && *leaf < XMSS_MANAGEMENT_LEAVES && xmss::Verify(key.PubKey(), HashBytes(msg_hash), sig);
-    }
+    case Scheme::XMSS:
+        return slhdsa::Verify(XmssManagementPart(key.PubKey()), HashBytes(msg_hash), ContextBytes(), sig);
     }
     return false;
 }

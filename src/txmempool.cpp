@@ -722,11 +722,16 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
         }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
         auto proTx = *Assert(GetTxPayload<CProUpAttTx>(tx));
-        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
-        // An update the operator authorised is evicted when the operator key changes
-        if (auto dmn = DMNManager().GetListAtChainTip().GetMN(proTx.proTxHash);
-            dmn && proTx.authType == CProUpAttTx::AUTH_OPERATOR) {
-            newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
+        m_att_updates.emplace(proTx.proTxHash, tx_hash);
+        if (proTx.authType != CProUpAttTx::AUTH_EXIT) m_att_key_ids.emplace(proTx.key.GetId(), tx_hash);
+        // An update the operator authorised goes when the operator key changes or the masternode
+        // does. One that an attestation key authorised names nothing but the key in its slot:
+        // what the masternode's other keys do meanwhile does not evict it.
+        if (proTx.authType == CProUpAttTx::AUTH_OPERATOR) {
+            mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+            if (auto dmn = DMNManager().GetListAtChainTip().GetMN(proTx.proTxHash)) {
+                newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
+            }
         }
         if (proTx.nAuthExpiry > 0) m_att_update_expiry.emplace(tx_hash, proTx.nAuthExpiry);
     }
@@ -862,7 +867,13 @@ void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
         mapProTxBlsPubKeyHashes.erase(proTx.OperatorKey().GetHash());
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
         auto proTx = *Assert(GetTxPayload<CProUpAttTx>(tx));
-        eraseProTxRef(proTx.proTxHash, tx_hash);
+        if (proTx.authType == CProUpAttTx::AUTH_OPERATOR) eraseProTxRef(proTx.proTxHash, tx_hash);
+        if (const auto it{m_att_updates.find(proTx.proTxHash)}; it != m_att_updates.end() && it->second == tx_hash) {
+            m_att_updates.erase(it);
+        }
+        if (const auto it{m_att_key_ids.find(proTx.key.GetId())}; it != m_att_key_ids.end() && it->second == tx_hash) {
+            m_att_key_ids.erase(it);
+        }
         m_att_update_expiry.erase(tx_hash);
     }
 }
@@ -1357,14 +1368,15 @@ void CTxMemPool::removeProTxConflicts(const CTransaction& tx, const CDeterminist
             return;
         }
         // Another pending attestation key update of this masternode was authorised against
-        // the state this one just changed
+        // the state this one just changed, and another that registers the same key registers
+        // a key that is now taken
         std::set<uint256> conflicting;
-        for (auto its = mapProTxRefs.equal_range(opt_proTx->proTxHash); its.first != its.second; ++its.first) {
-            const auto txit = mapTx.find(its.first->second);
-            if (txit != mapTx.end() && txit->GetTx().nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION &&
-                txit->GetTx().GetHash() != tx_hash) {
-                conflicting.emplace(txit->GetTx().GetHash());
-            }
+        if (const auto it{m_att_updates.find(opt_proTx->proTxHash)}; it != m_att_updates.end() && it->second != tx_hash) {
+            conflicting.emplace(it->second);
+        }
+        if (const auto it{m_att_key_ids.find(opt_proTx->key.GetId())};
+            opt_proTx->authType != CProUpAttTx::AUTH_EXIT && it != m_att_key_ids.end() && it->second != tx_hash) {
+            conflicting.emplace(it->second);
         }
         for (const auto& hash : conflicting) {
             if (const auto txit = mapTx.find(hash); txit != mapTx.end()) {
@@ -1996,14 +2008,14 @@ bool CTxMemPool::existsProviderTxConflict(const CTransaction &tx) const {
             LogPrint(BCLog::MEMPOOL, "%s: ERROR: Invalid transaction payload, tx: %s\n", __func__, tx_hash.ToString());
             return true; // i.e. can't decode payload == conflict
         }
-        // One pending attestation key update per masternode: a second one would be ignored
-        // by whichever block mines both
-        for (auto its = mapProTxRefs.equal_range(opt_proTx->proTxHash); its.first != its.second; ++its.first) {
-            const auto txit = mapTx.find(its.first->second);
-            if (txit != mapTx.end() && txit->GetTx().nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION &&
-                txit->GetTx().GetHash() != tx_hash) {
-                return true;
-            }
+        // One pending attestation key update per masternode, and one per key: a second one
+        // would be ignored by whichever block mines both
+        if (const auto it{m_att_updates.find(opt_proTx->proTxHash)}; it != m_att_updates.end() && it->second != tx_hash) {
+            return true;
+        }
+        if (const auto it{m_att_key_ids.find(opt_proTx->key.GetId())};
+            opt_proTx->authType != CProUpAttTx::AUTH_EXIT && it != m_att_key_ids.end() && it->second != tx_hash) {
+            return true;
         }
     }
     return false;

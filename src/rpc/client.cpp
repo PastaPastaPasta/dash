@@ -441,7 +441,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "getquorumproofchain", 4, "node_count" },
     { "pqcl keygen", 2, "xmss_height" },
     { "pqcl keygen", 3, "threads" },
-    { "pqcl registration", 3, "start_height" },
+    { "pqcl keygen", 4, "start_height" },
     { "pqcl authorize", 2, "expiry_height" },
     { "pqcl exit", 3, "expiry_height" },
     { "pqcl quorum", 1, "height" },

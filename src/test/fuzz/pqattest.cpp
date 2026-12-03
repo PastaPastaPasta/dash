@@ -65,7 +65,7 @@ void TouchKey(const CAttestationKey& key)
     assert(key.CoversHeights(key.StartHeight(), key.StartHeight()));
     if (key.GetScheme() == Scheme::XMSS) {
         assert(key.XmssHeight());
-        assert(*key.LeafForHeight(key.StartHeight()) == XMSS_MANAGEMENT_LEAVES);
+        assert(*key.LeafForHeight(key.StartHeight()) == 0);
         if (key.StartHeight() > 0) assert(!key.LeafForHeight(key.StartHeight() - 1));
     } else {
         assert(!key.LeafForHeight(key.StartHeight()));
@@ -160,7 +160,7 @@ FUZZ_TARGET(pqattest_deserialize)
         if (payload.IsTriviallyValid(state)) {
             assert(payload.key.IsWellFormed());
             assert(payload.vchPopSig.size() ==
-                   (payload.authType == CProUpAttTx::AUTH_EXIT ? 0 : payload.key.SignatureSize()));
+                   (payload.authType == CProUpAttTx::AUTH_EXIT ? 0 : ManagementSignatureSize(payload.key.GetScheme())));
             assert((payload.nAuthExpiry == 0) == (payload.authType == CProUpAttTx::AUTH_OPERATOR));
         }
         (void)payload.ToString();
@@ -173,7 +173,7 @@ FUZZ_TARGET(pqattest_deserialize)
         break;
     case 6:
         if (const auto authorization{ReadCanonical<Authorization>(data)}) {
-            assert(authorization->vchSig.size() <= MAX_SIGNATURE_SIZE);
+            assert(authorization->vchSig.size() <= MAX_MANAGEMENT_SIGNATURE_SIZE);
         }
         break;
     case 7: {
@@ -215,8 +215,8 @@ FUZZ_TARGET(pqattest_verify)
         pubkey.resize(mldsa65::PUBKEY_SIZE);
         break;
     case 1:
-        pubkey = provider.ConsumeBytes<uint8_t>(xmss::PUBKEY_SIZE);
-        pubkey.resize(xmss::PUBKEY_SIZE);
+        pubkey = provider.ConsumeBytes<uint8_t>(XMSS_SCHEME_PUBKEY_SIZE);
+        pubkey.resize(XMSS_SCHEME_PUBKEY_SIZE);
         pubkey[0] = pubkey[1] = pubkey[2] = 0;
         pubkey[3] = 1 + pubkey[3] % 3;
         break;
@@ -225,7 +225,7 @@ FUZZ_TARGET(pqattest_verify)
         break;
     }
     std::vector<uint8_t> sig;
-    switch (provider.ConsumeIntegralInRange<int>(0, 4)) {
+    switch (provider.ConsumeIntegralInRange<int>(0, 5)) {
     case 0:
         sig.resize(mldsa65::SIG_SIZE);
         break;
@@ -233,6 +233,9 @@ FUZZ_TARGET(pqattest_verify)
     case 2:
     case 3:
         sig.resize(xmss::SigSize(provider.PickValueInArray({10, 16, 20})));
+        break;
+    case 4:
+        sig.resize(slhdsa::SIG_SIZE);
         break;
     default:
         sig.resize(provider.ConsumeIntegralInRange<size_t>(0, MAX_SIGNATURE_SIZE + 8));
@@ -243,7 +246,9 @@ FUZZ_TARGET(pqattest_verify)
 
     const Span<const uint8_t> context{reinterpret_cast<const uint8_t*>(MLDSA_CONTEXT.data()), MLDSA_CONTEXT.size()};
     (void)mldsa65::Verify(pubkey, msg_bytes, context, sig);
+    (void)xmss::Verify(XmssAttestationPart(pubkey), msg_bytes, sig);
     (void)xmss::Verify(pubkey, msg_bytes, sig);
+    (void)slhdsa::Verify(XmssManagementPart(pubkey), msg_bytes, context, sig);
     (void)xmss::LeafIndex(sig);
     (void)xmss::HeightFromPubKey(pubkey);
     (void)IsWellFormedPubKey(Scheme::MLDSA65, pubkey);
@@ -251,6 +256,7 @@ FUZZ_TARGET(pqattest_verify)
 
     const CAttestationKey key{scheme, start_height, pubkey};
     TouchKey(key);
+    (void)key.IsBoundTo(CHAIN_ID);
     // No signature made of fuzz input verifies under a key made of fuzz input.
     assert(!VerifyAttestation(key, CHAIN_ID, height, msg, sig));
     assert(!VerifyManagement(key, msg, sig));
@@ -336,9 +342,11 @@ FUZZ_TARGET(pqattest_signer_files)
         const auto key{keyfile::ParseKeyFile(data, error)};
         if (key) {
             assert(error.empty());
-            assert(key->scheme == Scheme::XMSS ? key->seed.size() == xmss::SEED_SIZE
-                                               : key->seed.size() == mldsa65::SEED_SIZE);
+            assert(key->scheme == Scheme::XMSS
+                       ? key->seed.size() == xmss::SEED_SIZE && key->management_seed.size() == slhdsa::SEED_SIZE
+                       : key->seed.size() == mldsa65::SEED_SIZE && key->management_seed.empty());
             assert(IsWellFormedPubKey(key->scheme, key->pubkey));
+            assert((CAttestationKey{static_cast<uint8_t>(key->scheme), key->start_height, key->pubkey}.IsWellFormed()));
         } else {
             assert(!error.empty());
         }
@@ -348,15 +356,14 @@ FUZZ_TARGET(pqattest_signer_files)
     std::vector<uint8_t> data;
     const bool own_header{provider.ConsumeBool()};
     if (own_header) {
-        data = {'P', 'Q', 'J', '1'};
+        data = {'P', 'Q', 'J', '2'};
         data.insert(data.end(), key_id.begin(), key_id.end());
     }
     LIMITED_WHILE(provider.remaining_bytes() > 0, 2000)
     {
         if (provider.ConsumeBool()) {
             keyfile::JournalRecord record;
-            record.type = provider.ConsumeIntegralInRange<uint8_t>(0, 5);
-            record.leaf = provider.ConsumeIntegral<uint32_t>();
+            record.type = provider.ConsumeIntegralInRange<uint8_t>(0, 4);
             record.height = provider.ConsumeIntegral<int32_t>();
             record.msg = ConsumeUInt256(provider);
             auto bytes{keyfile::EncodeJournalRecord(record)};

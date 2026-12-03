@@ -20,6 +20,10 @@ inline unsigned int MaxBlockSigOps(bool fDIP0001Active = true)
 }
 /** The maximum allowed size of version 3 extra payload */
 static const unsigned int MAX_TX_EXTRA_PAYLOAD = 10000;
+/** The same for an attestation key update (special transaction type 13), whose payload carries
+ *  up to two hash-based signatures of 16,224 bytes. The type is invalid until its deployment
+ *  is active, so no transaction that was valid before becomes invalid or the reverse. */
+static const unsigned int MAX_TX_EXTRA_PAYLOAD_ATTESTATION = 33000;
 /** Coinbase transaction outputs can only be spent after this number of new blocks (network rule) */
 static const int COINBASE_MATURITY = 100;
 

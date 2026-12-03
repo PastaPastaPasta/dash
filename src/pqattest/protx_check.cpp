@@ -53,6 +53,12 @@ bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
     if (!consensus_params.pqcl.IsRegistrationScheme(key.SchemeByte())) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-scheme");
     }
+    // The key says which chain it is for and, XMSS, which block height each of its leaves stands
+    // for. A registration cannot give it another start height: not on this chain, not on
+    // another branch of it, not on another network.
+    if (!is_exit && !key.IsBoundTo(ChainId(consensus_params))) {
+        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-key-binding");
+    }
     if (const auto xmss_height{key.XmssHeight()}; xmss_height && !is_exit) {
         if (*xmss_height < consensus_params.pqcl.minXmssHeight) {
             return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-xmss-height");
@@ -76,10 +82,9 @@ bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
     if (!dmn) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-hash");
     }
-    // A key is registered once on a chain, for one masternode and with one start height, whether
-    // or not it still sits in a slot: the same XMSS key under a second start height would bind
-    // its leaves to two heights each, and the chain is the one record of it that cannot be lost.
-    if (!is_exit && mn_list.GetUsedAttestationKey(key.GetId())) {
+    // A key sits in one slot at a time. It may come back to a slot after it left one: what its
+    // leaves stand for is fixed in the key itself (IsBoundTo), not by a record of where it was.
+    if (!is_exit && FindAttestationKeyHolder(mn_list, key.GetId())) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-dup-key");
     }
     if (!CheckInputsHash(tx, *opt_ptx, state)) {
@@ -117,9 +122,10 @@ bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-sig");
             }
         } else {
+            const int32_t since{dmn->pdmnState->attKeys.SinceHeight(key.SchemeByte())};
             const uint256 auth_hash{
-                is_exit ? ExitHash(chain_id, opt_ptx->proTxHash, key.GetId(), opt_ptx->nAuthExpiry)
-                        : RotateHash(chain_id, opt_ptx->proTxHash, current->GetId(), key, opt_ptx->nAuthExpiry)};
+                is_exit ? ExitHash(chain_id, opt_ptx->proTxHash, key.GetId(), since, opt_ptx->nAuthExpiry)
+                        : RotateHash(chain_id, opt_ptx->proTxHash, current->GetId(), since, key, opt_ptx->nAuthExpiry)};
             if (!VerifyManagement(*current, auth_hash, opt_ptx->vchAuthSig)) {
                 return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth");
             }
@@ -145,29 +151,49 @@ bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
     };
 
     // Per-transaction checks ran against the list of the previous block, so an earlier
-    // transaction of this block is invisible to them. The authorisations name state of that
-    // list: the operator key, or the key in the slot. If either has changed since, the key was
-    // registered meanwhile, or the masternode is a departed attester in one list and not in the
-    // other, the update has no effect. It does not make the block invalid: no ordering of
-    // individually valid transactions may do that.
+    // transaction of this block is invisible to them. What an authorisation names is state of
+    // that list, and the update has an effect only if that state still stands. It never makes
+    // the block invalid: no ordering of individually valid transactions may do that.
+    //
+    // An attestation key names the key in its slot and nothing else. Whether its update takes
+    // effect therefore depends on that slot alone, in whichever of the two maps the entry is
+    // and has been: not on the operator key, not on the masternode still being one. Anything
+    // more would hand whoever holds an operator, owner or collateral key a veto over every
+    // rotation and exit, by a transaction placed ahead of it in the block.
+    //
+    // The operator key names itself: its update stands only while the masternode is one and
+    // its operator key and keys are those the signature was checked against.
+    const bool is_exit{opt_ptx->authType == CProUpAttTx::AUTH_EXIT};
+    const bool by_operator{opt_ptx->authType == CProUpAttTx::AUTH_OPERATOR};
     const auto prev_list{dmnman.GetListForBlock(pindexPrev)};
     const bool departed{new_list.GetMN(opt_ptx->proTxHash) == nullptr};
     const auto dmn{new_list.GetListedMN(opt_ptx->proTxHash)};
-    const auto prev_dmn{departed ? prev_list.GetDepartedAttester(opt_ptx->proTxHash) : prev_list.GetMN(opt_ptx->proTxHash)};
-    if (!dmn || !prev_dmn) return ignored("names a masternode that left or joined the list in its block");
-    if (prev_dmn->pdmnState->OperatorKey().GetHash() != dmn->pdmnState->OperatorKey().GetHash() ||
-        prev_dmn->pdmnState->attKeys != dmn->pdmnState->attKeys) {
-        return ignored("overtaken within its block");
+    const auto prev_dmn{by_operator ? prev_list.GetMN(opt_ptx->proTxHash) : prev_list.GetListedMN(opt_ptx->proTxHash)};
+    if (!dmn || !prev_dmn || (by_operator && departed)) {
+        return ignored("names a masternode that left or joined the list in its block");
     }
-    const bool is_exit{opt_ptx->authType == CProUpAttTx::AUTH_EXIT};
-    if (!is_exit && new_list.GetUsedAttestationKey(opt_ptx->key.GetId()))
+    if (by_operator) {
+        if (prev_dmn->pdmnState->OperatorKey().GetHash() != dmn->pdmnState->OperatorKey().GetHash() ||
+            prev_dmn->pdmnState->attKeys != dmn->pdmnState->attKeys) {
+            return ignored("overtaken within its block");
+        }
+    } else {
+        const uint8_t scheme{opt_ptx->key.SchemeByte()};
+        const CAttestationKey* const signer{prev_dmn->pdmnState->attKeys.Get(scheme)};
+        const CAttestationKey* const in_slot{dmn->pdmnState->attKeys.Get(scheme)};
+        if (signer == nullptr || in_slot == nullptr || *signer != *in_slot ||
+            prev_dmn->pdmnState->attKeys.SinceHeight(scheme) != dmn->pdmnState->attKeys.SinceHeight(scheme)) {
+            return ignored("names a slot that changed within its block");
+        }
+    }
+    if (!is_exit && FindAttestationKeyHolder(new_list, opt_ptx->key.GetId()))
         return ignored("registers a key that is taken");
 
     auto new_state{std::make_shared<CDeterministicMNState>(*dmn->pdmnState)};
     if (is_exit) {
         new_state->attKeys.Remove(opt_ptx->key.SchemeByte());
     } else {
-        new_state->attKeys.Set(opt_ptx->key);
+        new_state->attKeys.Set(opt_ptx->key, pindexPrev->nHeight + 1);
     }
     if (departed) {
         new_list.UpdateDepartedAttester(opt_ptx->proTxHash, new_state);

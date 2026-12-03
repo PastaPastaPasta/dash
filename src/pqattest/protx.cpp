@@ -23,11 +23,12 @@ bool CProUpAttTx::IsTriviallyValid(TxValidationState& state) const
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-type");
     }
     // A key that leaves has nothing to prove possession for
-    if (vchPopSig.size() != (authType == AUTH_EXIT ? 0 : key.SignatureSize())) {
+    if (vchPopSig.size() != (authType == AUTH_EXIT ? 0 : pqattest::ManagementSignatureSize(key.GetScheme()))) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-pop-size");
     }
-    // The size of a rotation signature depends on the key it replaces: only its absence is known here.
-    if (authType == AUTH_OPERATOR ? vchAuthSig.size() != CBLSSignature::SerSize : vchAuthSig.empty()) {
+    // A key is replaced by a key of its scheme, and gives up its own slot
+    if (vchAuthSig.size() != (authType == AUTH_OPERATOR ? CBLSSignature::SerSize
+                                                         : pqattest::ManagementSignatureSize(key.GetScheme()))) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-size");
     }
     if (authType == AUTH_OPERATOR ? nAuthExpiry != 0 : nAuthExpiry <= 0) {

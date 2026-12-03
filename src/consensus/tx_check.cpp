@@ -30,7 +30,8 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state)
     // Size limits
     if (::GetSerializeSize(TX_NO_WITNESS(tx)) > MAX_LEGACY_BLOCK_SIZE)
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-oversize");
-    if (tx.vExtraPayload.size() > MAX_TX_EXTRA_PAYLOAD)
+    if (tx.vExtraPayload.size() >
+        (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION ? MAX_TX_EXTRA_PAYLOAD_ATTESTATION : MAX_TX_EXTRA_PAYLOAD))
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-payload-oversize");
 
     // Check for negative or overflow output values (see CVE-2010-5139)

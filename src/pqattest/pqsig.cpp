@@ -384,13 +384,23 @@ bool SignReference(int height, Span<const uint8_t> seed, Span<const uint8_t> roo
 
 } // namespace xmss
 
+Span<const uint8_t> XmssAttestationPart(Span<const uint8_t> pubkey)
+{
+    return pubkey.size() == XMSS_SCHEME_PUBKEY_SIZE ? pubkey.first(xmss::PUBKEY_SIZE) : Span<const uint8_t>{};
+}
+
+Span<const uint8_t> XmssManagementPart(Span<const uint8_t> pubkey)
+{
+    return pubkey.size() == XMSS_SCHEME_PUBKEY_SIZE ? pubkey.last(slhdsa::PUBKEY_SIZE) : Span<const uint8_t>{};
+}
+
 bool IsWellFormedPubKey(Scheme scheme, Span<const uint8_t> pubkey)
 {
     switch (scheme) {
     case Scheme::MLDSA65:
         return pubkey.size() == mldsa65::PUBKEY_SIZE;
     case Scheme::XMSS:
-        return xmss::HeightFromPubKey(pubkey).has_value();
+        return xmss::HeightFromPubKey(XmssAttestationPart(pubkey)).has_value();
     }
     return false;
 }
@@ -401,8 +411,19 @@ size_t SignatureSize(Scheme scheme, Span<const uint8_t> pubkey)
     case Scheme::MLDSA65:
         return pubkey.size() == mldsa65::PUBKEY_SIZE ? mldsa65::SIG_SIZE : 0;
     case Scheme::XMSS:
-        if (const auto height{xmss::HeightFromPubKey(pubkey)}) return xmss::SigSize(*height);
+        if (const auto height{xmss::HeightFromPubKey(XmssAttestationPart(pubkey))}) return xmss::SigSize(*height);
         return 0;
+    }
+    return 0;
+}
+
+size_t ManagementSignatureSize(Scheme scheme)
+{
+    switch (scheme) {
+    case Scheme::MLDSA65:
+        return mldsa65::SIG_SIZE;
+    case Scheme::XMSS:
+        return slhdsa::SIG_SIZE;
     }
     return 0;
 }
