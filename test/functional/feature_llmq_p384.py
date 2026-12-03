@@ -11,6 +11,7 @@ produce verifies with the independent Python implementation of the scheme.
 
 import struct
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.blocktools import TIME_GENESIS_BLOCK
 from test_framework.messages import CMnEhf, CTransaction, hash256, ser_compact_size, ser_string, ser_uint256
 from test_framework.test_framework import DashTestFramework
@@ -81,6 +82,7 @@ class LLMQP384Test(DashTestFramework):
         self.test_shadow_chainlocks(quorum_hash)
         self.test_exclusive_chainlocks(quorum_hash)
         self.test_exclusive_ehf(quorum_hash)
+        self.test_last_bls_chainlock_after_restart()
 
     def test_before_activation(self):
         node = self.nodes[0]
@@ -347,6 +349,27 @@ class LLMQP384Test(DashTestFramework):
             self.bump_mocktime(5, nodes=[other])
             return other.getbestblockhash() == locked
         self.wait_until(back_on_locked_block, timeout=30)
+
+    def test_last_bls_chainlock_after_restart(self):
+        self.log.info("A node that restarts in the exclusive stage learns the last BLS ChainLock from the coinbase")
+        node = self.nodes[0]
+        last_bls = node.getbestchainlock()
+        assert_equal(last_bls['height'], EXCLUSIVE_HEIGHT - 1)
+        mn = self.mninfo[0]
+        self.restart_masternodes(mns=[mn])
+        restarted = mn.get_node(self)
+        assert 'signature' not in restarted.getbestchainlock() if restarted.getblockcount() and self.has_chainlock(restarted) else True
+        self.mine_without_dkg(1)
+        self.wait_until(lambda: self.has_chainlock(restarted) and
+                        restarted.getbestchainlock().get('signature') == last_bls['signature'], timeout=30)
+        assert_equal(restarted.getbestchainlock()['height'], EXCLUSIVE_HEIGHT - 1)
+
+    def has_chainlock(self, node):
+        try:
+            node.getbestchainlock()
+            return True
+        except JSONRPCException:
+            return False
 
     def test_exclusive_ehf(self, quorum_hash):
         node = self.nodes[0]

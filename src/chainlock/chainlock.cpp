@@ -142,6 +142,19 @@ bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::Chain
 {
     LOCK(cs);
 
+    if (!clsig.IsP384() && bestChainLock.IsP384()) {
+        // A BLS ChainLock from before the exclusive stage that this node learns after a P-384 one
+        // (it restarted, or synced late, and reads it from a coinbase): it decides nothing any
+        // more and is only kept as the last BLS ChainLock.
+        if (clsig.getHeight() <= m_last_bls_chainlock.getHeight()) return false;
+        m_last_bls_chainlock = clsig;
+        if (pindex != nullptr && pindex->nHeight == clsig.getHeight()) {
+            m_last_bls_chainlock_with_known_block = clsig;
+            m_last_bls_chainlock_index = pindex;
+        }
+        return false;
+    }
+
     if (clsig.getHeight() <= bestChainLock.getHeight()) {
         // no need to process older/same CLSIGs
         return false;

@@ -126,7 +126,7 @@ MessageProcessingResult ChainlockHandler::ProcessCoinbaseChainLock(const CBlock&
         return {};
     }
     const int32_t height = pindex->nHeight - static_cast<int32_t>(cbtx->bestCLHeightDiff) - 1;
-    if (height <= m_chainlocks.GetBestChainLockHeight()) {
+    if (height <= m_chainlocks.GetBestBLSChainlock().getHeight()) {
         return {};
     }
     const auto* ancestor = pindex->GetAncestor(height);
@@ -176,7 +176,11 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
                  __func__, clsig.ToString(), std::string{llmq::ToString(stage)}, from);
         return {};
     }
-    const int32_t best_height{decides ? m_chainlocks.GetBestChainLockHeight() : m_chainlocks.GetBestP384Chainlock().first.getHeight()};
+    // A BLS ChainLock is compared with the best BLS one: once a P-384 ChainLock decides, the last
+    // BLS one (which the coinbase goes on carrying) can still be learned.
+    const int32_t best_height{!clsig.IsP384() ? m_chainlocks.GetBestBLSChainlock().getHeight()
+                              : decides       ? m_chainlocks.GetBestChainLockHeight()
+                                              : m_chainlocks.GetBestP384Chainlock().first.getHeight()};
 
     {
         LOCK(cs);
