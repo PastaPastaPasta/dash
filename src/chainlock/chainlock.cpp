@@ -121,6 +121,7 @@ void Chainlocks::ResetChainlock()
     bestChainLockHash = uint256{};
     bestChainLock = bestChainLockWithKnownBlock = chainlock::ChainLockSig{};
     bestChainLockBlockIndex = nullptr;
+    m_awaits_certified_block = false;
 }
 
 bool Chainlocks::AwaitsCertifiedBlock() const
