@@ -1696,7 +1696,7 @@ const std::vector<RPCResult> RPCHelpForDeployment{
         {RPCResult::Type::NUM, "signing_height", "first block at which P-384 quorums sign next to the BLS quorums"},
         {RPCResult::Type::NUM, "exclusive_height", /*optional=*/true, "first block at which only P-384 signatures are accepted (absent: never, or no check of the chain has named one)"},
         {RPCResult::Type::BOOL, "exclusive_height_final", /*optional=*/true, "false while the check after the block before that height has not passed"},
-        {RPCResult::Type::OBJ, "exclusive_rule", /*optional=*/true, "the rule by which the chain decides the start of the exclusive stage (absent: the stage never starts)",
+        {RPCResult::Type::OBJ, "exclusive_rule", /*optional=*/true, "the rule by which the chain decides the start of the exclusive stage (absent: the stage never starts, or its height is fixed in the chain parameters)",
         {
             {RPCResult::Type::NUM, "earliest_height", "the stage does not start below this height"},
             {RPCResult::Type::NUM, "period", "the chain is checked every this many blocks; a check that passes names the height this many blocks and one after it, and the stage starts there if the next check passes too"},
@@ -1763,7 +1763,11 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
         stages.pushKV("keys_height", *p384_activation);
         stages.pushKV("dkg_height", *p384_activation + consensus.nP384DkgDelay);
         stages.pushKV("signing_height", *p384_activation + consensus.nP384SigningDelay);
-        if (consensus.nP384ExclusiveDelay >= 0) {
+        if (consensus.nP384ExclusiveHeight > 0) {
+            // Fixed in the chain parameters: the chain is not checked
+            stages.pushKV("exclusive_height", consensus.nP384ExclusiveHeight);
+            stages.pushKV("exclusive_height_final", true);
+        } else if (consensus.nP384ExclusiveDelay >= 0) {
             // The exclusive stage starts where the chain decides it, not at a height alone
             const auto exclusive_height{llmq::GetP384ExclusiveHeight(blockindex, chainman)};
             UniValue rule(UniValue::VOBJ);

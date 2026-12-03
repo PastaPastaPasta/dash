@@ -235,6 +235,8 @@ public:
         //! Lets the P-384 threshold VRF deployment activate by miner signalling at or after this height
         std::optional<int> p384tvrf_activation_height{};
         std::optional<P384Delays> p384tvrf_delays{};
+        //! See Consensus::Params::nP384ExclusiveHeight
+        std::optional<int> p384tvrf_exclusive_height{};
     };
 
     /**
@@ -251,6 +253,7 @@ public:
         //! Name of the LLMQ to use for InstantSend (DIP0024)
         std::optional<std::string> llmq_dip0024_instantsend{};
         std::optional<P384Delays> p384tvrf_delays{};
+        std::optional<int> p384tvrf_exclusive_height{};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);

@@ -237,6 +237,10 @@ struct Params {
     int nP384DkgDelay{0};
     int nP384SigningDelay{0};
     int nP384ExclusiveDelay{-1};
+    /** When positive, the first height of the exclusive stage is this one (once the deployment and
+     *  the signing delay allow it) and the chain is not checked: what a release that buries the
+     *  switch sets, to the height the rule decided. */
+    int nP384ExclusiveHeight{0};
     int nP384SwitchPeriod{288};
     int nP384SwitchKeyPercent{80};
     bool fP384SwitchNeedsQuorums{true};

@@ -231,6 +231,16 @@ static std::optional<CChainParams::P384Delays> ReadP384DelaysArg(const ArgsManag
     return delays;
 }
 
+static std::optional<int> ReadP384ExclusiveHeightArg(const ArgsManager& args)
+{
+    if (!args.IsArgSet("-p384tvrfexclusiveheight")) return std::nullopt;
+    const int64_t height{args.GetIntArg("-p384tvrfexclusiveheight", 0)};
+    if (height <= 0 || height >= std::numeric_limits<int>::max()) {
+        throw std::runtime_error("Invalid height for -p384tvrfexclusiveheight");
+    }
+    return static_cast<int>(height);
+}
+
 void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& options)
 {
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
@@ -241,6 +251,7 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     ReadRegTestLLMQTestArgs(args, options, Consensus::LLMQType::LLMQ_TEST);
     ReadRegTestLLMQTestArgs(args, options, Consensus::LLMQType::LLMQ_TEST_INSTANTSEND);
     options.p384tvrf_delays = ReadP384DelaysArg(args);
+    options.p384tvrf_exclusive_height = ReadP384ExclusiveHeightArg(args);
     ReadRegTestLLMQTestArgs(args, options, Consensus::LLMQType::LLMQ_TEST_PLATFORM);
     ReadRegTestLLMQInstantSendDIP0024Args(args, options);
 }
@@ -324,6 +335,7 @@ void ReadDevNetArgs(const ArgsManager& args, CChainParams::DevNetOptions& option
     ReadDevNetLLMQDevnetParamsArgs(args, options);
     ReadDevNetPowTargetSpacingArgs(args, options);
     options.p384tvrf_delays = ReadP384DelaysArg(args);
+    options.p384tvrf_exclusive_height = ReadP384ExclusiveHeightArg(args);
     if (args.IsArgSet("-p384tvrfactivation")) {
         const int64_t height{args.GetIntArg("-p384tvrfactivation", 0)};
         if (height <= 0 || height >= std::numeric_limits<int>::max()) {
@@ -379,6 +391,7 @@ void SetupChainParamsOptions(ArgsManager& argsman)
     argsman.AddArg("-llmqchainlocks=<quorum name>", "Override the default LLMQ type used for ChainLocks. Allows using ChainLocks with smaller LLMQs. (default: llmq_devnet, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-p384tvrfactivation=<height>", "The P-384 threshold VRF deployment (p384tvrf) is active from the block at this height. Every node of the devnet must use the same value. (default: never, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-p384tvrfdelays=<dkg>:<signing>:<exclusive>[:<period>:<keypercent>:<quorums>]", "Blocks after the activation of p384tvrf at which P-384 quorums start their DKG, start signing next to the BLS quorums, and at the earliest become the only accepted signers (negative: never). The chain is checked every <period> blocks: v24 active, <keypercent> of the valid masternodes with a registered P-384 key and (<quorums> = 1) fresh quorums of every P-384 quorum type. A check that passes names the height <period> blocks and one after it, and the last stage starts there if the next check passes too. (default: 48:144:-1:24:80:1 on devnet, 48:96:-1:24:80:1 on regtest; devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-p384tvrfexclusiveheight=<height>", "The last stage of p384tvrf starts at this height, as a release that buries the switch has it fixed, and the chain is not checked for it. (default: decided by the chain; devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqdevnetparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_DEVNET quorum (devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqinstantsenddip0024=<quorum name>", "Override the default LLMQ type used for InstantSendDIP0024. (default: llmq_devnet_dip0024, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqplatform=<quorum name>", "Override the default LLMQ type used for Platform. (default: llmq_devnet_platform, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);

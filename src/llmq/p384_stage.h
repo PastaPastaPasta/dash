@@ -73,14 +73,25 @@ public:
 };
 
 /**
- * What identifies the rule a switch check was made by on a chain where the deployment activated
- * at `activation_height`: the stage delays, the rule's parameters and the shapes of the P-384
- * quorum types. A record is bound to it, so a record made under other parameters is not found.
+ * What identifies the rule by which the chain was checked after `check_block`, on a chain where
+ * the deployment activated at `activation_height`: the static part below, that height, and the
+ * height from which v24 is active for the checked block (-1 if it is not). A record is bound to
+ * it, so a record made under other values of them is not found.
  */
-uint256 P384SwitchRuleId(const CChainParams& chainparams, int activation_height);
+uint256 P384SwitchRuleId(const CBlockIndex* check_block, const ChainstateManager& chainman, int activation_height);
 
-/** The part of the above that does not depend on the chain: what the node was started with. */
+/**
+ * The part of the above that does not depend on the chain, from what the node was started with:
+ * nP384ExclusiveDelay and nP384SwitchPeriod (which blocks are checked and which height a check
+ * names), nP384SwitchKeyPercent, fP384SwitchNeedsQuorums, and for each of the four P-384 quorum
+ * types its id, useRotation, dkgInterval, dkgMiningWindowEnd and signingActiveQuorumCount. That
+ * is all a check reads; how the deployment came to activate and the other parameters of the
+ * quorum types are not part of it.
+ */
 uint256 P384StaticRuleId(const CChainParams& chainparams);
+
+/** What the operator is told to do when the records cannot answer. */
+std::string P384RebuildAdvice(const ChainstateManager& chainman);
 
 /**
  * The outcome recorded for `pindex`, a block the chain was checked after, under the rule
@@ -99,7 +110,7 @@ void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uin
  * state is being built under are stored with it the first time, and compared from then on.
  * @throws P384SwitchRecordError if the chain state was built under other parameters.
  */
-void EnsureP384RuleRecorded(CEvoDB& evodb, const CChainParams& chainparams);
+void EnsureP384RuleRecorded(CEvoDB& evodb, const ChainstateManager& chainman);
 
 /**
  * At startup: whether the chain state holds what the stage of the next block is decided from,

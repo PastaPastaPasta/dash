@@ -779,6 +779,7 @@ public:
         consensus.nP384SigningDelay = 144;
         consensus.nP384SwitchPeriod = 24;
         UpdateP384Delays(opts.p384tvrf_delays);
+        consensus.nP384ExclusiveHeight = opts.p384tvrf_exclusive_height.value_or(0);
         if (opts.p384tvrf_activation_height) {
             consensus.nP384ActivationHeight = *opts.p384tvrf_activation_height;
         }
@@ -1125,6 +1126,7 @@ public:
         consensus.nP384SigningDelay = 96;
         consensus.nP384SwitchPeriod = 24;
         UpdateP384Delays(opts.p384tvrf_delays);
+        consensus.nP384ExclusiveHeight = opts.p384tvrf_exclusive_height.value_or(0);
         // After UpdateActivationParameters() above: the types exist only if -vbparams lets the deployment activate
         AddP384LLMQs();
         // V20 features for CbTx (credit pool, CL) have no meaning without masternodes

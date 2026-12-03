@@ -14,6 +14,7 @@
 class CBlockIndex;
 class CDeterministicMNList;
 class CEvoDB;
+class ChainstateManager;
 namespace Consensus {
 struct Params;
 } // namespace Consensus
@@ -60,7 +61,8 @@ P384SwitchCheck EvaluateP384Switch(const CDeterministicMNList& mn_list, const CB
 /**
  * Called when `pindex` is connected, after its masternode list and its commitments are stored.
  * If the chain is checked after this block, the outcome is recorded with the chain state under
- * `rule_id` (see P384SwitchRuleId and ReadP384SwitchDecision): a final height is carried on; a
+ * the rule id of this block (see P384SwitchRuleId and ReadP384SwitchDecision), and the record of
+ * the check before is read under the id of its block: a final height is carried on; a
  * height that the check before named for the next block stands if this check passes too, and is
  * withdrawn otherwise; with no height named, a check that passes names
  * `pindex->nHeight + 1 + nP384SwitchPeriod`.
@@ -68,8 +70,8 @@ P384SwitchCheck EvaluateP384Switch(const CDeterministicMNList& mn_list, const CB
  */
 void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList& mn_list,
                            const CQuorumBlockProcessor& quorum_block_processor, CEvoDB& evodb,
-                           const Consensus::Params& params, std::optional<int> activation_height,
-                           const uint256& rule_id, bool v24_active);
+                           const Consensus::Params& params, const ChainstateManager& chainman,
+                           std::optional<int> activation_height, bool v24_active);
 
 } // namespace llmq
 

@@ -8,7 +8,9 @@ The exclusive stage does not start at a height. The chain is checked every `peri
 v24 must be active and a share of the valid masternodes must hold a registered P-384 operator
 key. A check that passes names the block `period + 1` after it, and the stage starts there if
 the check before that block passes as well. The outcome of a check is recorded with the chain
-state, bound to the parameters it was made under.
+state, bound to the parameters it was made under: the ones a check reads, and no others. A node
+that has the height fixed in its chain parameters, as a release that buries the switch would,
+reads no record and follows the same chain.
 
 From that stage on a BLS operator signature authorises nothing: a service update or a
 revocation needs the masternode's P-384 operator key, and a P-384 key is set by the key it
@@ -99,6 +101,8 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.test_before_the_switch()
         self.test_after_the_switch()
         self.test_mnauth()
+        self.test_fixed_height()
+        self.test_pruned()
 
     def fee(self):
         return self.fee_addresses.pop()
@@ -185,11 +189,31 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.connect_to_controller()
         at_tip(EXCLUSIVE_HEIGHT)
 
+        self.log.info("What no check reads can change: how the deployment came to activate, the stages before the switch")
+        # the timeout of a deployment that is active, and the stage delays that decide no check
+        unread = [a.replace("p384tvrf:0:999999999999:", "p384tvrf:0:999999999998:") for a in args]
+        assert unread != args
+        self.restart_controller(unread)
+        at_tip(EXCLUSIVE_HEIGHT)
+
+        self.log.info("What a check reads cannot: a check that had v24 active is not used on a chain where it is not")
+        late_v24 = [a.replace(f"v24:0:999999999999:{V24_HEIGHT}:", f"v24:0:999999999999:{V24_HEIGHT + 100}:") for a in args]
+        assert late_v24 != args
+        self.stop_node(0)
+        node.assert_start_raises_init_error(late_v24, "no record under the current parameters of the p384tvrf switch check.*-reindex-chainstate",
+                                            match=ErrorMatch.PARTIAL_REGEX)
+        # A node that prunes cannot rebuild from its own blocks and is told so
+        node.assert_start_raises_init_error(late_v24 + ["-prune=1"], "no record under the current parameters of the p384tvrf switch check.*"
+                                            "restart with -reindex \\(the node prunes blocks", match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(0, args)
+        self.connect_to_controller()
+        at_tip(EXCLUSIVE_HEIGHT)
+
         self.log.info("A chain state built under one rule is not used under another: the node refuses to start until it is rebuilt")
         changed = [a.replace(f":{KEY_PERCENT}:0", ":100:0") if a.startswith("-p384tvrfdelays=") else a for a in args]
         assert changed != args
         self.stop_node(0)
-        node.assert_start_raises_init_error(changed, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
+        node.assert_start_raises_init_error(changed, "built under other parameters of the p384tvrf switch rule", match=ErrorMatch.PARTIAL_REGEX)
         self.start_node(0, changed + ["-reindex-chainstate"])
         self.wait_until(lambda: node.getbestblockhash() == tip)
         stages = self.stages()
@@ -216,8 +240,8 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.log.info("Nor is a chain state that was built with the deployment used without it")
         self.stop_node(0)
         without = [a for a in args if "p384tvrf" not in a]
-        node.assert_start_raises_init_error(without, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
-        node.assert_start_raises_init_error(args, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
+        node.assert_start_raises_init_error(without, "built under other parameters of the p384tvrf switch rule", match=ErrorMatch.PARTIAL_REGEX)
+        node.assert_start_raises_init_error(args, "built under other parameters of the p384tvrf switch rule", match=ErrorMatch.PARTIAL_REGEX)
         self.start_node(0, args + ["-reindex-chainstate"])
         self.connect_to_controller()
         at_tip(EXCLUSIVE_HEIGHT)
@@ -404,6 +428,76 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.left_behind.clear()
         self.sync_all()
         assert not self.verified_as(node, mns[0])
+
+    def test_fixed_height(self):
+        """A release that buries the switch has its height in the chain parameters and makes no checks."""
+        node = self.nodes[0]
+        args = list(node.extra_args)
+        fixed = args + [f"-p384tvrfexclusiveheight={EXCLUSIVE_HEIGHT}"]
+        tip = node.getbestblockhash()
+        by_rule = self.stages()
+        assert_equal((by_rule['stage'], by_rule['exclusive_height'], by_rule['exclusive_height_final']), ('exclusive', EXCLUSIVE_HEIGHT, True))
+
+        self.log.info("A node with the height fixed starts on the chain state that the rule built")
+        self.restart_controller(fixed)
+        assert_equal(node.getbestblockhash(), tip)
+        stages = self.stages()
+        assert_equal((stages['stage'], stages['exclusive_height'], stages['exclusive_height_final']), ('exclusive', EXCLUSIVE_HEIGHT, True))
+        assert 'exclusive_rule' not in stages
+        self.log.info("It builds the same chain state from the blocks, and the nodes that go by the rule follow its blocks")
+        self.restart_controller(fixed + ["-reindex-chainstate"])
+        self.wait_until(lambda: node.getbestblockhash() == tip)
+        assert_equal(self.stages()['stage'], 'exclusive')
+        # a BLS operator signature authorises nothing here either
+        assert_raises_rpc_error(-1, "bad-protx-p384-auth-required", node.protx, 'update_service', self.mninfo[2].proTxHash,
+                                [f'127.0.0.4:{self.mninfo[2].nodePort}'], self.mninfo[2].keyOperator, "", self.fee())
+        # past the next block the rule checks the chain after
+        self.generate(node, PERIOD + 1, sync_fun=self.sync_all)
+        self.generate(self.nodes[1], 1, sync_fun=self.sync_all)
+        # the stage before the fixed height is the one the rule had there
+        assert_equal(node.getdeploymentinfo(node.getblockhash(EXCLUSIVE_HEIGHT - 2))['deployments']['p384tvrf']['stages']['stage'], 'shadow')
+
+        self.log.info("The other way round is refused: a node with the height fixed made no checks and kept no record for the rule")
+        self.stop_node(0)
+        node.assert_start_raises_init_error(args, "built under other parameters of the p384tvrf switch rule", match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(0, args + ["-reindex-chainstate"])
+        self.connect_to_controller()
+        self.sync_all()
+        assert_equal(self.stages()['exclusive_height'], EXCLUSIVE_HEIGHT)
+
+    def test_pruned(self):
+        """The records are with the chain state: a node that has pruned the blocks of the switch has them."""
+        node = self.nodes[0]
+        args = list(node.extra_args)
+        pruning = args + ["-prune=1", "-fastprune", "-txindex=0", "-disablegovernance"]
+        governance_off = "Warning: You are starting with governance validation disabled."
+
+        def restart_pruning(extra_args):
+            self.stop_node(0, expected_stderr=governance_off)
+            self.start_node(0, extra_args)
+            self.connect_to_controller()
+
+        self.log.info("A node prunes every block up to well past the switch")
+        self.restart_controller(pruning)
+        first_kept = node.getblockcount() + 1
+        # every block so far is in the first block file, which goes once the last of them is 288 deep
+        for _ in range(3):
+            self.bump_mocktime(100)
+            self.generate(node, 100, sync_fun=self.sync_all)
+        node.pruneblockchain(first_kept)
+        assert_raises_rpc_error(-1, "Block not available (pruned data)", node.getblock, node.getblockhash(EXCLUSIVE_HEIGHT - 1))
+        restart_pruning(pruning)
+        stages = self.stages()
+        assert_equal((stages['stage'], stages['exclusive_height'], stages['exclusive_height_final']), ('exclusive', EXCLUSIVE_HEIGHT, True))
+        # the stage of a block whose data is gone is answered from the records
+        assert_equal(node.getdeploymentinfo(node.getblockhash(EXCLUSIVE_HEIGHT - 2))['deployments']['p384tvrf']['stages']['stage'], 'shadow')
+        assert_equal(node.getdeploymentinfo(node.getblockhash(EXCLUSIVE_HEIGHT - 1))['deployments']['p384tvrf']['stages']['stage'], 'exclusive')
+        self.generate(self.nodes[1], 1, sync_fun=self.sync_all)
+        self.log.info("With the height fixed it starts as well")
+        restart_pruning(pruning + [f"-p384tvrfexclusiveheight={EXCLUSIVE_HEIGHT}"])
+        assert_equal(self.stages()['stage'], 'exclusive')
+        self.generate(node, 1, sync_fun=self.sync_all)
+        self.stop_node(0, expected_stderr=governance_off)
 
 
 if __name__ == '__main__':

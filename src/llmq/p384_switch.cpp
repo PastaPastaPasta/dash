@@ -67,22 +67,22 @@ P384SwitchCheck EvaluateP384Switch(const CDeterministicMNList& mn_list, const CB
 
 void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList& mn_list,
                            const CQuorumBlockProcessor& quorum_block_processor, CEvoDB& evodb,
-                           const Consensus::Params& params, std::optional<int> activation_height,
-                           const uint256& rule_id, bool v24_active)
+                           const Consensus::Params& params, const ChainstateManager& chainman,
+                           std::optional<int> activation_height, bool v24_active)
 {
-    if (params.nP384ExclusiveDelay < 0 || !activation_height) return;
+    if (params.nP384ExclusiveDelay < 0 || params.nP384ExclusiveHeight > 0 || !activation_height) return;
     const int period{std::max(1, params.nP384SwitchPeriod)};
     const int64_t first{FirstP384SwitchCheckHeight(*activation_height, params)};
     if (pindex->nHeight < first || (pindex->nHeight - first) % period != 0) return;
 
     int before{0};
     if (pindex->nHeight - period >= first) {
-        const auto record{ReadP384SwitchDecision(pindex->GetAncestor(pindex->nHeight - period), evodb, rule_id)};
+        const CBlockIndex* const checked_before{pindex->GetAncestor(pindex->nHeight - period)};
+        const auto record{ReadP384SwitchDecision(checked_before, evodb, P384SwitchRuleId(checked_before, chainman, *activation_height))};
         if (!record) {
             // Without it this check cannot tell whether the stage has started. Not an answer of "no".
             throw P384SwitchRecordError(strprintf("p384tvrf: no record under the current parameters of the switch check "
-                                                  "after block %d. The chain state has to be rebuilt: restart with "
-                                                  "-reindex-chainstate.", pindex->nHeight - period));
+                                                  "after block %d. %s", checked_before->nHeight, P384RebuildAdvice(chainman)));
         }
         before = *record;
     }
@@ -101,7 +101,7 @@ void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList
             LogPrintf("p384tvrf: the check after block %d failed; the exclusive stage does not start at height %d\n", pindex->nHeight, before);
         }
     }
-    WriteP384SwitchDecision(pindex, evodb, rule_id, decided);
+    WriteP384SwitchDecision(pindex, evodb, P384SwitchRuleId(pindex, chainman, *activation_height), decided);
 }
 
 } // namespace llmq

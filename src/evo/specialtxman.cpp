@@ -1225,10 +1225,10 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
         if (!fJustCheck) {
             // The deployment is active for the next block if it is for this one, which is all a check needs
             if (const auto activation_height{llmq::GetP384ActivationHeight(pindex, m_chainman)}) {
-                llmq::EnsureP384RuleRecorded(m_evodb, Params());
+                llmq::EnsureP384RuleRecorded(m_evodb, m_chainman);
                 // v24 must be active for the checked block itself
-                llmq::RecordP384SwitchCheck(pindex, mn_list, m_qblockman, m_evodb, m_consensus_params, activation_height,
-                                            llmq::P384SwitchRuleId(Params(), *activation_height), rules.v24);
+                llmq::RecordP384SwitchCheck(pindex, mn_list, m_qblockman, m_evodb, m_consensus_params, m_chainman,
+                                            activation_height, rules.v24);
             }
         }
 
