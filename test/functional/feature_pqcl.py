@@ -119,6 +119,11 @@ class PQCLTest(PQCLTestFramework):
         node0.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.wait_for_sporks_same()
         self.mine_quorum()
+        # No DKG is paced by this test from here on, and one that runs unattended punishes
+        # whoever is late: on a slow build that is a member, and a punished member fails the
+        # check of the next mine_quorum() or, banned, leaves the attestation quorum.
+        node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
+        self.wait_for_sporks_same()
         tip = self.mine(1)[0]
         self.wait_for_chainlocked_block_all_nodes(tip)
         best = node0.getbestchainlock()
@@ -263,7 +268,11 @@ class PQCLTest(PQCLTestFramework):
         assert_equal(node0.submitchainlock(locked, ZERO_SIG, locked_height), locked_height)
 
         self.log.info("BLS quorums still form after enforcement, and sign")
+        node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
+        self.wait_for_sporks_same()
         quorum_hash = self.mine_quorum()
+        node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
+        self.wait_for_sporks_same()
         assert_greater_than(node0.quorum("info", 100, quorum_hash)["height"], enforcement)
         request_id, msg_hash = "33" * 32, "44" * 32
         for mn in self.mninfo:
