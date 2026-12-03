@@ -195,7 +195,10 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
         return {};
     }
 
-    if (!connman.TryMarkVerified(peer.GetId(), mnauth.proRegTxHash, dmn->pdmnState->OperatorKey().GetHash())) {
+    // The key the peer proved itself with: a change of that key ends the connection (NotifyMasternodeListChanged)
+    const uint256 verified_key_hash{is_p384 ? ::SerializeHash(dmn->pdmnState->pubKeyOperatorP384)
+                                            : dmn->pdmnState->OperatorKey().GetHash()};
+    if (!connman.TryMarkVerified(peer.GetId(), mnauth.proRegTxHash, verified_key_hash)) {
         // At the verified-inbound cap for this identity. Not a misbehavior: a legitimate
         // reconnect racing not-yet-reaped stale legs must not be banned.
         peer.fDisconnect = true;
@@ -235,8 +238,17 @@ void CMNAuth::NotifyMasternodeListChanged(bool undo, const CDeterministicMNList&
         if (diff.removedMns.count(verifiedDmn->GetInternalId())) {
             doRemove = true;
         } else if (const auto it = diff.updatedMNs.find(verifiedDmn->GetInternalId()); it != diff.updatedMNs.end()) {
+            // A peer that proved itself with the P-384 key is not affected by a new BLS key as such;
+            // when the owner changes operators the P-384 key is cleared too, which the next rule sees
             if ((it->second.fields & CDeterministicMNStateDiff::Field_pubKeyOperator) &&
-                it->second.state.OperatorKey().GetHash() != pnode->GetVerifiedPubKeyHash()) {
+                it->second.state.OperatorKey().GetHash() != pnode->GetVerifiedPubKeyHash() &&
+                verifiedDmn->pdmnState->OperatorKey().GetHash() == pnode->GetVerifiedPubKeyHash()) {
+                doRemove = true;
+            }
+            // The peer proved itself with the P-384 operator key that was just replaced
+            if ((it->second.fields & CDeterministicMNStateDiff::Field_pubKeyOperatorP384) &&
+                !verifiedDmn->pdmnState->pubKeyOperatorP384.IsNull() &&
+                ::SerializeHash(verifiedDmn->pdmnState->pubKeyOperatorP384) == pnode->GetVerifiedPubKeyHash()) {
                 doRemove = true;
             }
         }
