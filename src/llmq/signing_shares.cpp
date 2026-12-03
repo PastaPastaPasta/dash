@@ -115,10 +115,10 @@ std::string CBatchedSigShares::ToInvString() const
     // we use 400 here no matter what the real size is. We don't really care about that size as we just want to call ToString()
     inv.Init(400);
     for (const auto& sigShare : sigShares) {
-        inv.inv[sigShare.first] = true;
+        if (sigShare.first < inv.inv.size()) inv.inv[sigShare.first] = true;
     }
     for (const auto& [member, _] : p384Shares) {
-        inv.inv[member] = true;
+        if (member < inv.inv.size()) inv.inv[member] = true;
     }
     return inv.ToString();
 }
