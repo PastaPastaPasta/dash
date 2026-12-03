@@ -112,7 +112,7 @@ FUZZ_TARGET(pqattest_deserialize)
 {
     if (buffer.empty()) return;
     const uint8_t which{buffer[0]};
-    const Span<const uint8_t> data{buffer.subspan(1)};
+    const auto data{buffer.subspan(1)};
     switch (which % 6) {
     case 0:
         if (const auto key{ReadCanonical<CAttestationKey>(data)}) TouchKey(*key);

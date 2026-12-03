@@ -519,8 +519,7 @@ SignError SigningKey::SignRaw(std::optional<uint32_t> leaf, const uint256& msg, 
     }
     case Scheme::XMSS: {
         if (!leaf) return SignError::UNSUPPORTED;
-        const xmss::NodeReader reader{[this](int level, uint32_t index, Span<uint8_t> out) {
-            AssertLockHeld(m_mutex);
+        const xmss::NodeReader reader{[this](int level, uint32_t index, Span<uint8_t> out) EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
             return ReadNode(level, index, out);
         }};
         ok = xmss::Sign(m_xmss_height, m_seed, reader, *leaf, HashBytes(msg), sig) && xmss::LeafIndex(sig) == *leaf &&

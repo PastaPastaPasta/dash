@@ -244,7 +244,7 @@ void SelectFrom(benchmark::Bench& bench, int masternodes)
         list.AddMN(mn);
     }
     const uint256 modifier{QuorumModifier(Consensus::PQ_100_75.type, BLOCK)};
-    bench.run([&] {
+    bench.minEpochIterations(20).run([&] {
         const auto members{SelectMembers(Consensus::PQ_100_75, static_cast<uint8_t>(Scheme::XMSS), list, modifier, CYCLE)};
         assert(members.size() == 100);
     });

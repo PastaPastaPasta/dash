@@ -69,7 +69,8 @@ public:
                                                         const std::function<bool()>& interrupt = {});
     /** Loads a key and replays its journal. A missing or foreign journal is
      *  replaced by a new one that records the loss; a damaged tree cache is rebuilt. */
-    static std::unique_ptr<SigningKey> Load(const fs::path& dir, int threads, std::string& error);
+    static std::unique_ptr<SigningKey> Load(const fs::path& dir, int threads, std::string& error)
+        NO_THREAD_SAFETY_ANALYSIS;
 
     ~SigningKey();
     SigningKey(const SigningKey&) = delete;
@@ -125,12 +126,15 @@ public:
     static constexpr uint32_t NO_LEAF{0xffffffff};
 
 private:
+    // Load() and Create() lock the mutex of a key nobody else has yet. A static function has
+    // no way to state that it does not hold it, so the analysis is off for the two of them.
     static std::unique_ptr<SigningKey> Create(const fs::path& dir, Scheme scheme, int xmss_height, Span<const uint8_t> seed,
-                                              int threads, std::string& error, const std::function<bool()>& interrupt);
+                                              int threads, std::string& error, const std::function<bool()>& interrupt)
+        NO_THREAD_SAFETY_ANALYSIS;
     bool DeriveKeys(std::string& error);
     bool WriteKeyFile(std::string& error) const;
     bool BuildTreeFile(int threads, std::string& error, const std::function<bool()>& interrupt) const;
-    bool OpenTreeFile(std::string& error);
+    bool OpenTreeFile(std::string& error) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     bool CreateJournal(bool lost, std::string& error) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool ReplayJournal(bool& usable, std::string& error) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool AppendRecord(RecordType type, uint32_t leaf, int32_t height, const uint256& msg)
