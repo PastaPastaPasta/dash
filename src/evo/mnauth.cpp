@@ -28,7 +28,8 @@ uint256 P384SignHash(const tvrf::OperatorPubKey& pubkey, const uint256& challeng
 }
 } // namespace
 
-void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman, bool bls_retired)
+void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman, P384State p384,
+                         bool p384_key_registered)
 {
     CMNAuth mnauth;
     if (mn_activeman.GetProTxHash().IsNull()) {
@@ -50,27 +51,44 @@ void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternode
         nOurNodeVersion = gArgs.GetIntArg("-pushversion", PROTOCOL_VERSION);
     }
     mnauth.proRegTxHash = mn_activeman.GetProTxHash();
-    if (bls_retired) {
-        // Without a P-384 operator key this masternode cannot prove what it is any more
-        if (!mn_activeman.HasP384OperatorKey()) return;
+    if (!p384.bls_retired && !peer.m_sent_mnauth.exchange(true)) {
+        const uint256 signHash{::SerializeHash(std::make_tuple(mn_activeman.GetPubKey(), receivedMNAuthChallenge, peer.IsInboundConn(), nOurNodeVersion))};
+
+        // all clients uses basic BLS
+        mnauth.sig = mn_activeman.Sign(signHash);
+
+        LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- Sending MNAUTH, peer=%d\n", __func__, peer.GetId());
+        connman.PushMessage(&peer, NetMsg::Make(NetMsgType::MNAUTH, mnauth));
+    }
+    // Without a registered P-384 operator key this masternode cannot prove what it is once BLS is retired
+    if (p384.proofs && p384_key_registered && mn_activeman.HasP384OperatorKey() && !peer.m_sent_mnauth_p384.exchange(true)) {
         mnauth.sigP384 = mn_activeman.SignP384(P384SignHash(mn_activeman.GetP384PubKey(), receivedMNAuthChallenge,
                                                              peer.IsInboundConn(), nOurNodeVersion));
         LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- Sending MNAUTHP384, peer=%d\n", __func__, peer.GetId());
         connman.PushMessage(&peer, NetMsg::Make(NetMsgType::MNAUTHP384, mnauth.proRegTxHash, mnauth.sigP384));
-        return;
     }
-    const uint256 signHash{::SerializeHash(std::make_tuple(mn_activeman.GetPubKey(), receivedMNAuthChallenge, peer.IsInboundConn(), nOurNodeVersion))};
+}
 
-    // all clients uses basic BLS
-    mnauth.sig = mn_activeman.Sign(signHash);
+bool CMNAuth::IsOwnP384KeyRegistered(const CActiveMasternodeManager& mn_activeman, const CDeterministicMNList& tip_mn_list)
+{
+    if (!mn_activeman.HasP384OperatorKey()) return false;
+    const auto dmn{tip_mn_list.GetMN(mn_activeman.GetProTxHash())};
+    return dmn && dmn->pdmnState->pubKeyOperatorP384 == mn_activeman.GetP384PubKey();
+}
 
-    LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- Sending MNAUTH, peer=%d\n", __func__, peer.GetId());
-    connman.PushMessage(&peer, NetMsg::Make(NetMsgType::MNAUTH, mnauth));
+void CMNAuth::DropBLSOnlyMasternodes(CConnman& connman)
+{
+    connman.ForEachNode([](CNode* pnode) {
+        if (pnode->GetVerifiedProRegTxHash().IsNull() || !pnode->GetVerifiedP384KeyHash().IsNull()) return;
+        LogPrint(BCLog::NET_NETCONN, "CMNAuth::DropBLSOnlyMasternodes -- MN %s proved itself with its BLS key only, which is retired, peer=%d\n",
+                 pnode->GetVerifiedProRegTxHash().ToString(), pnode->GetId());
+        pnode->fDisconnect = true;
+    });
 }
 
 MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_services, CConnman& connman, CMasternodeMetaMan& mn_metaman,
                                                 const CActiveMasternodeManager* const mn_activeman, const CMasternodeSync& mn_sync,
-                                                const CDeterministicMNList& tip_mn_list, bool bls_retired, std::string_view msg_type, DataStream& vRecv)
+                                                const CDeterministicMNList& tip_mn_list, P384State p384, std::string_view msg_type, DataStream& vRecv)
 {
     assert(mn_metaman.IsValid());
 
@@ -80,10 +98,14 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
         // we can't verify MNAUTH messages when we don't have the latest MN list
         return {};
     }
-    if (!is_p384 && bls_retired) {
+    if (!is_p384 && p384.bls_retired) {
         // A BLS signature proves nothing in the exclusive stage of the P-384 deployment. The peer
         // stays an ordinary node; one that is a block behind the start of the stage is not punished.
         LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- BLS mnauth not accepted in the exclusive stage, peer=%d\n", __func__, peer.GetId());
+        return {};
+    }
+    if (is_p384 && !p384.proofs) {
+        // Not taken before the shadow stage. A peer that is a block ahead of this node is not punished.
         return {};
     }
 
@@ -92,6 +114,27 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
         vRecv >> mnauth.proRegTxHash >> mnauth.sigP384;
     } else {
         vRecv >> mnauth;
+    }
+
+    if (is_p384 && !peer.GetVerifiedProRegTxHash().IsNull()) {
+        // A peer that is a masternode by its BLS proof adds the proof by its P-384 operator key,
+        // which is what it will be a masternode by from the exclusive stage. Nothing is gained
+        // from a proof that fails, so nothing is concluded from one: the peer may know of a key
+        // registration that this node has not seen yet.
+        if (peer.GetVerifiedProRegTxHash() != mnauth.proRegTxHash || !peer.GetVerifiedP384KeyHash().IsNull()) return {};
+        const auto verified_dmn{tip_mn_list.GetMN(mnauth.proRegTxHash)};
+        const auto verified_key{verified_dmn ? verified_dmn->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
+        if (verified_key && tvrf::VerifyEcdsa(*verified_key, P384SignHash(verified_dmn->pdmnState->pubKeyOperatorP384, peer.GetSentMNAuthChallenge(),
+                                                                         !peer.IsInboundConn(), peer.nVersion.load()),
+                                              mnauth.sigP384)) {
+            peer.SetVerifiedP384KeyHash(::SerializeHash(verified_dmn->pdmnState->pubKeyOperatorP384));
+            LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- Valid MNAUTHP384 for %s next to its MNAUTH, peer=%d\n", __func__, mnauth.proRegTxHash.ToString(), peer.GetId());
+        }
+        return {};
+    }
+    if (is_p384 && !p384.bls_retired) {
+        // Until the exclusive stage a peer is a masternode by its BLS proof, which comes first
+        return {};
     }
 
     // only one MNAUTH allowed
@@ -204,6 +247,7 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
         peer.fDisconnect = true;
         return {};
     }
+    if (is_p384) peer.SetVerifiedP384KeyHash(verified_key_hash);
 
     if (!peer.m_masternode_iqr_connection && connman.IsMasternodeQuorumRelayMember(peer.GetVerifiedProRegTxHash())) {
         // Tell our peer that we're interested in plain LLMQ recovered signatures.
@@ -245,11 +289,17 @@ void CMNAuth::NotifyMasternodeListChanged(bool undo, const CDeterministicMNList&
                 verifiedDmn->pdmnState->OperatorKey().GetHash() == pnode->GetVerifiedPubKeyHash()) {
                 doRemove = true;
             }
-            // The peer proved itself with the P-384 operator key that was just replaced
+            // The peer proved to hold the P-384 operator key that was just replaced. If that proof
+            // is what makes it a masternode here, it is one no longer; if its BLS proof does (before
+            // the exclusive stage), it stays one and has no P-384 proof any more.
             if ((it->second.fields & CDeterministicMNStateDiff::Field_pubKeyOperatorP384) &&
                 !verifiedDmn->pdmnState->pubKeyOperatorP384.IsNull() &&
-                ::SerializeHash(verifiedDmn->pdmnState->pubKeyOperatorP384) == pnode->GetVerifiedPubKeyHash()) {
-                doRemove = true;
+                ::SerializeHash(verifiedDmn->pdmnState->pubKeyOperatorP384) == pnode->GetVerifiedP384KeyHash()) {
+                if (pnode->GetVerifiedPubKeyHash() == pnode->GetVerifiedP384KeyHash()) {
+                    doRemove = true;
+                } else {
+                    pnode->SetVerifiedP384KeyHash(uint256{});
+                }
             }
         }
 

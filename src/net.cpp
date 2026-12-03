@@ -669,6 +669,7 @@ void CNode::CopyStats(CNodeStats& stats) const
         LOCK(cs_mnauth);
         X(verifiedProRegTxHash);
         X(verifiedPubKeyHash);
+        X(verifiedP384KeyHash);
     }
     X(m_masternode_connection);
     X(m_conn_type);

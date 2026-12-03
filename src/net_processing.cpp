@@ -801,12 +801,22 @@ private:
                                bool via_compact_block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
     //! Whether the tip is in the exclusive stage of the P-384 deployment, in which a BLS signature authorises nothing
-    [[nodiscard]] bool IsBLSRetiredAtTip() const
+    [[nodiscard]] bool IsBLSRetiredAtTip() const { return MNAuthP384State().bls_retired; }
+    //! The stage of the tip itself, as masternode authentication needs it
+    [[nodiscard]] CMNAuth::P384State MNAuthP384State() const
     {
-        if (!Consensus::P384Possible()) return false;
+        if (!Consensus::P384Possible()) return {};
         LOCK(::cs_main);
         const CBlockIndex* const tip{m_chainman.ActiveTip()};
-        return tip != nullptr && llmq::GetP384Stage(tip->pprev, m_chainman) >= llmq::P384Stage::EXCLUSIVE;
+        if (tip == nullptr) return {};
+        const llmq::P384Stage stage{llmq::GetP384Stage(tip->pprev, m_chainman)};
+        return {.proofs = stage >= llmq::P384Stage::SHADOW, .bls_retired = stage >= llmq::P384Stage::EXCLUSIVE};
+    }
+    //! Whether this masternode's own P-384 operator key is the one registered for it at the tip
+    [[nodiscard]] bool IsOwnP384KeyRegistered() const
+    {
+        return m_nodeman != nullptr &&
+               CMNAuth::IsOwnP384KeyRegistered(*m_nodeman, m_chainman.ActiveEvo().dmnman->GetListAtChainTip());
     }
     [[nodiscard]] MessageProcessingResult ProcessPlatformBanMessage(NodeId node, std::string_view msg_type, DataStream& vRecv)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
@@ -2382,6 +2392,20 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlock
 
     // Don't relay inventory during initial block download.
     if (fInitialDownload) return;
+
+    if (const auto p384{MNAuthP384State()}; p384.proofs) {
+        // A peer that this masternode proved itself to before the shadow stage, or before its
+        // P-384 key was registered, gets the proof by that key now. And once BLS is retired, a
+        // peer that is a masternode by a BLS proof alone is one no longer.
+        if (m_nodeman != nullptr && IsOwnP384KeyRegistered()) {
+            m_connman.ForEachNode([&](CNode* pnode) {
+                if (pnode->fSuccessfullyConnected && pnode->m_sent_mnauth && !pnode->m_sent_mnauth_p384) {
+                    CMNAuth::PushMNAUTH(*pnode, m_connman, *m_nodeman, p384, /*p384_key_registered=*/true);
+                }
+            });
+        }
+        if (p384.bls_retired) CMNAuth::DropBLSOnlyMasternodes(m_connman);
+    }
 
     // Find the hashes of all blocks that weren't previously in the best chain.
     std::vector<uint256> vHashes;
@@ -4313,7 +4337,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         }
 
         if (is_masternode && !pfrom.m_masternode_probe_connection) {
-            CMNAuth::PushMNAUTH(pfrom, m_connman, *Assert(m_nodeman), IsBLSRetiredAtTip());
+            CMNAuth::PushMNAUTH(pfrom, m_connman, *Assert(m_nodeman), MNAuthP384State(), IsOwnP384KeyRegistered());
         }
 
         // Tell our peer we prefer to receive headers rather than inv's
@@ -5935,7 +5959,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
         // Only for the two messages it handles: looking up the stage takes cs_main, which must not be
         // taken for every message a peer sends
         if (msg_type == NetMsgType::MNAUTH || msg_type == NetMsgType::MNAUTHP384) {
-            PostProcessMessage(CMNAuth::ProcessMessage(pfrom, peer->m_their_services, m_connman, m_mn_metaman, m_nodeman, m_mn_sync, m_chainman.ActiveEvo().dmnman->GetListAtChainTip(), IsBLSRetiredAtTip(), msg_type, vRecv), pfrom.GetId());
+            PostProcessMessage(CMNAuth::ProcessMessage(pfrom, peer->m_their_services, m_connman, m_mn_metaman, m_nodeman, m_mn_sync, m_chainman.ActiveEvo().dmnman->GetListAtChainTip(), MNAuthP384State(), msg_type, vRecv), pfrom.GetId());
         }
         PostProcessMessage(m_chainman.ActiveEvo().quorum_block_processor->ProcessMessage(
                                pfrom, msg_type, vRecv,

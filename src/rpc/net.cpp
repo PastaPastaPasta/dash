@@ -137,6 +137,8 @@ static RPCHelpMan getpeerinfo()
                     {RPCResult::Type::STR_HEX, "verified_pubkey_hash", /*optional=*/true, "Only present when the peer is a masternode and successfully "
                                                                         "authenticated via MNAUTH. In this case, this field contains the "
                                                                         "hash of the masternode's operator public key"},
+                    {RPCResult::Type::STR_HEX, "verified_p384_pubkey_hash", /*optional=*/true, "Only present when the peer has proved to hold the "
+                                                                        "masternode's P-384 operator key. The hash of that key"},
                     {RPCResult::Type::BOOL, "relaytxes", /*optional=*/true, "Whether we relay transactions to this peer"},
                     {RPCResult::Type::NUM_TIME, "lastsend", "The " + UNIX_EPOCH_TIME + " of the last send"},
                     {RPCResult::Type::NUM_TIME, "lastrecv", "The " + UNIX_EPOCH_TIME + " of the last receive"},
@@ -240,6 +242,9 @@ static RPCHelpMan getpeerinfo()
         }
         if (!stats.verifiedPubKeyHash.IsNull()) {
             obj.pushKV("verified_pubkey_hash", stats.verifiedPubKeyHash.ToString());
+        }
+        if (!stats.verifiedP384KeyHash.IsNull()) {
+            obj.pushKV("verified_p384_pubkey_hash", stats.verifiedP384KeyHash.ToString());
         }
         obj.pushKV("lastsend", count_seconds(stats.m_last_send));
         obj.pushKV("lastrecv", count_seconds(stats.m_last_recv));

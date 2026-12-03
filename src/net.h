@@ -265,6 +265,8 @@ public:
     uint256 verifiedProRegTxHash;
     // In case this is a verified MN, this value is the hashed operator pubkey of the MN
     uint256 verifiedPubKeyHash;
+    // The hash of the P-384 operator key the peer has proved to hold, if it has
+    uint256 verifiedP384KeyHash;
     bool m_masternode_connection;
     ConnectionType m_conn_type;
     /** Transport protocol type. */
@@ -802,6 +804,9 @@ public:
      * after PROBE_WAIT_INTERVAL seconds since m_connected
      */
     std::atomic<bool> m_masternode_probe_connection{false};
+    //! Which answers to the peer's MNAUTH challenge this node has sent: by the BLS operator key, by the P-384 one
+    std::atomic<bool> m_sent_mnauth{false};
+    std::atomic<bool> m_sent_mnauth_p384{false};
     // If 'true', we identified it as an intra-quorum relay connection
     std::atomic<bool> m_masternode_iqr_connection{false};
     // Whether the peer asked for transaction relay in its VERSION message (fRelay)
@@ -1106,6 +1111,16 @@ public:
         verifiedProRegTxHash = newVerifiedProRegTxHash;
     }
 
+    uint256 GetVerifiedP384KeyHash() const EXCLUSIVE_LOCKS_REQUIRED(!cs_mnauth) {
+        LOCK(cs_mnauth);
+        return verifiedP384KeyHash;
+    }
+
+    void SetVerifiedP384KeyHash(const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_mnauth) {
+        LOCK(cs_mnauth);
+        verifiedP384KeyHash = hash;
+    }
+
     void SetVerifiedPubKeyHash(const uint256& newVerifiedPubKeyHash) EXCLUSIVE_LOCKS_REQUIRED(!cs_mnauth) {
         LOCK(cs_mnauth);
         verifiedPubKeyHash = newVerifiedPubKeyHash;
@@ -1136,6 +1151,7 @@ private:
     uint256 receivedMNAuthChallenge GUARDED_BY(cs_mnauth);
     uint256 verifiedProRegTxHash GUARDED_BY(cs_mnauth);
     uint256 verifiedPubKeyHash GUARDED_BY(cs_mnauth);
+    uint256 verifiedP384KeyHash GUARDED_BY(cs_mnauth);
 
     mapMsgTypeSize mapSendBytesPerMsgType GUARDED_BY(cs_vSend);
     mapMsgTypeSize mapRecvBytesPerMsgType GUARDED_BY(cs_vRecv);

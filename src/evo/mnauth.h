@@ -57,13 +57,27 @@ public:
         READWRITE(obj.proRegTxHash, obj.sig);
     }
 
+    /** Where the P-384 deployment stands at the tip, as far as it matters here. */
+    struct P384State {
+        //! The tip is in the shadow stage or later: a proof by the P-384 operator key (MNAUTHP384)
+        //! is given and taken next to the BLS one. It does not replace it yet.
+        bool proofs{false};
+        //! The tip is in the exclusive stage. A BLS signature then proves nothing: a BLS MNAUTH
+        //! is not accepted and the P-384 proof is what makes a peer a masternode. Otherwise
+        //! whoever can forge a BLS signature could pose as any masternode, and take over the
+        //! connection a node keeps with the real one.
+        bool bls_retired{false};
+    };
+
     /**
-     * `bls_retired`: the tip is in the exclusive stage of the P-384 deployment. A BLS signature
-     * then proves nothing, so the P-384 operator key signs (MNAUTHP384) and a BLS MNAUTH is not
-     * accepted. Otherwise whoever can forge a BLS signature could pose as any masternode, and
-     * take over the connection a node keeps with the real one.
+     * Send what has not been sent on this connection yet: the BLS answer to the peer's challenge
+     * unless BLS is retired, and the P-384 answer from the shadow stage if `p384_key_registered`
+     * (this masternode's own key is the one in the list at the tip). Called when the connection
+     * is made and again when the tip moves, so that a connection made before the shadow stage
+     * carries the P-384 proof by the time BLS is retired.
      */
-    static void PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman, bool bls_retired);
+    static void PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternodeManager& mn_activeman, P384State p384,
+                           bool p384_key_registered);
 
     /**
      * @pre CMasternodeMetaMan's database must be successfully loaded before
@@ -71,7 +85,15 @@ public:
      */
     [[nodiscard]] static MessageProcessingResult ProcessMessage(CNode& peer, ServiceFlags node_services, CConnman& connman, CMasternodeMetaMan& mn_metaman,
                                                                 const CActiveMasternodeManager* const mn_activeman, const CMasternodeSync& mn_sync,
-                                                                const CDeterministicMNList& tip_mn_list, bool bls_retired, std::string_view msg_type, DataStream& vRecv);
+                                                                const CDeterministicMNList& tip_mn_list, P384State p384, std::string_view msg_type, DataStream& vRecv);
+    /**
+     * Called when the tip is in the exclusive stage: a peer that is a masternode by a BLS proof
+     * alone is one no longer, and its connection is closed (it connects again and proves itself
+     * with its P-384 key, if it has one).
+     */
+    static void DropBLSOnlyMasternodes(CConnman& connman);
+    //! Whether this masternode's own P-384 operator key is the one registered for it in `tip_mn_list`
+    [[nodiscard]] static bool IsOwnP384KeyRegistered(const CActiveMasternodeManager& mn_activeman, const CDeterministicMNList& tip_mn_list);
     static void NotifyMasternodeListChanged(bool undo, const CDeterministicMNList& oldMNList, const CDeterministicMNListDiff& diff, CConnman& connman);
 };
 
