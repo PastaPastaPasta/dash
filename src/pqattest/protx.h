@@ -95,7 +95,8 @@ private:
     static void ReadWriteSig(Stream& s, std::vector<uint8_t>& sig)
     {
         const uint64_t size{ReadCompactSize(s)};
-        if (size > pqattest::MAX_MANAGEMENT_SIGNATURE_SIZE) throw std::ios_base::failure("management signature too large");
+        if (size > pqattest::MAX_MANAGEMENT_SIGNATURE_SIZE)
+            throw std::ios_base::failure("management signature too large");
         sig.resize(size);
         s.read(MakeWritableByteSpan(sig));
     }

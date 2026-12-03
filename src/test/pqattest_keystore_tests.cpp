@@ -62,7 +62,10 @@ std::unique_ptr<SigningKey> LoadKey(const fs::path& dir)
 }
 
 //! The key as a registration with another start height would name it
-CAttestationKey Shifted(const SigningKey& key, int32_t start) { return {static_cast<uint8_t>(key.GetScheme()), start, key.PubKey()}; }
+CAttestationKey Shifted(const SigningKey& key, int32_t start)
+{
+    return {static_cast<uint8_t>(key.GetScheme()), start, key.PubKey()};
+}
 
 std::string Sign(SigningKey& key, const CAttestationKey& registered, int32_t height, uint32_t block,
                  std::vector<uint8_t>* out = nullptr)
@@ -258,7 +261,8 @@ BOOST_AUTO_TEST_CASE(management_signatures_need_no_record)
             const auto other{NewKey(m_args.GetDataDirBase() / "management-other", Scheme::XMSS, /*seed_byte=*/2)};
             BOOST_REQUIRE(other->SignManagement(BlockHash(100), b) == SignError::OK);
             BOOST_CHECK(!VerifyManagement(registered, BlockHash(100), b));
-            BOOST_CHECK(slhdsa::Verify(XmssManagementPart(other->PubKey()), Span{BlockHash(100)}, MakeUCharSpan(MLDSA_CONTEXT), b));
+            BOOST_CHECK(slhdsa::Verify(XmssManagementPart(other->PubKey()), Span{BlockHash(100)},
+                                       MakeUCharSpan(MLDSA_CONTEXT), b));
         }
     }
 }
@@ -552,9 +556,11 @@ BOOST_AUTO_TEST_CASE(a_damaged_tree_file_costs_no_leaf)
         // wrong, and computing it for every attempt would be all the node does.
         // (the node next to a leaf is on the leaf's path to the root)
         flip(91 * 32);
-        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 90, 7), "the XMSS tree cache could not be computed again; restart the node");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 90, 7),
+                          "the XMSS tree cache could not be computed again; restart the node");
         BOOST_CHECK_EQUAL(key->GetInfo().tree, "failed");
-        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 91, 7), "the XMSS tree cache could not be computed again; restart the node");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 91, 7),
+                          "the XMSS tree cache could not be computed again; restart the node");
         // The restart finds the damage when it loads the key, and the height on record signs
         key.reset();
         key = LoadKey(dir);
@@ -573,8 +579,10 @@ BOOST_AUTO_TEST_CASE(a_damaged_tree_file_costs_no_leaf)
         fs::permissions(dir, fs::perms::owner_read | fs::perms::owner_exec);
         BOOST_CHECK_EQUAL(Sign(*key, registered, START + 100, 7), "the XMSS tree cache is being computed again");
         BOOST_CHECK_EQUAL(wait_for_tree(*key), "failed");
-        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 100, 7), "the XMSS tree cache could not be computed again; restart the node");
-        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 101, 7), "the XMSS tree cache could not be computed again; restart the node");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 100, 7),
+                          "the XMSS tree cache could not be computed again; restart the node");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 101, 7),
+                          "the XMSS tree cache could not be computed again; restart the node");
         fs::permissions(dir, fs::perms::owner_all);
     }
 #endif

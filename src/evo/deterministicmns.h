@@ -811,10 +811,7 @@ public:
     //! attestation data follows the removed masternodes. No vector has that many elements.
     static constexpr uint64_t SER_ATTESTERS_MARK{std::numeric_limits<uint64_t>::max()};
 
-    [[nodiscard]] bool HasAttesterChanges() const
-    {
-        return !departedAttesters.empty() || !goneAttesters.empty();
-    }
+    [[nodiscard]] bool HasAttesterChanges() const { return !departedAttesters.empty() || !goneAttesters.empty(); }
 
     template<typename Stream>
     void Serialize(Stream& s) const

@@ -128,13 +128,13 @@ std::optional<KeyFile> ParseKeyFile(Span<const uint8_t> data, std::string& error
     pos += 2;
     if (pos + pubkey_size != body.size()) return fail("truncated");
     key.pubkey.assign(body.begin() + pos, body.end());
-    const bool consistent{
-        key.scheme == Scheme::XMSS
-            ? xmss::IsSupportedHeight(key.xmss_height) && key.seed.size() == xmss::SEED_SIZE &&
-                  key.management_seed.size() == slhdsa::SEED_SIZE && key.start_height >= 0 &&
-                  xmss::HeightFromPubKey(XmssAttestationPart(key.pubkey)) == key.xmss_height
-            : key.xmss_height == 0 && key.seed.size() == mldsa65::SEED_SIZE && key.management_seed.empty() &&
-                  key.start_height == 0 && key.pubkey.size() == mldsa65::PUBKEY_SIZE};
+    const bool consistent{key.scheme == Scheme::XMSS
+                              ? xmss::IsSupportedHeight(key.xmss_height) && key.seed.size() == xmss::SEED_SIZE &&
+                                    key.management_seed.size() == slhdsa::SEED_SIZE && key.start_height >= 0 &&
+                                    xmss::HeightFromPubKey(XmssAttestationPart(key.pubkey)) == key.xmss_height
+                              : key.xmss_height == 0 && key.seed.size() == mldsa65::SEED_SIZE &&
+                                    key.management_seed.empty() && key.start_height == 0 &&
+                                    key.pubkey.size() == mldsa65::PUBKEY_SIZE};
     if (!consistent) return fail("inconsistent parameters");
     return key;
 }
@@ -461,7 +461,8 @@ bool SigningKey::CreateJournal(bool lost, std::string& error)
     if (!WriteFileDurably(m_dir / JOURNAL_FILE, header, /*secret=*/false, error)) return false;
     m_journal = fsbridge::fopen(m_dir / JOURNAL_FILE, "rb+");
     // Unbuffered: what a failed write did or did not put into the file is then known
-    if (m_journal == nullptr || std::setvbuf(m_journal, nullptr, _IONBF, 0) != 0 || std::fseek(m_journal, 0, SEEK_END) != 0) {
+    if (m_journal == nullptr || std::setvbuf(m_journal, nullptr, _IONBF, 0) != 0 ||
+        std::fseek(m_journal, 0, SEEK_END) != 0) {
         error = "cannot open journal";
         return false;
     }

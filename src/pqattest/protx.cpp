@@ -27,8 +27,8 @@ bool CProUpAttTx::IsTriviallyValid(TxValidationState& state) const
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-pop-size");
     }
     // A key is replaced by a key of its scheme, and gives up its own slot
-    if (vchAuthSig.size() != (authType == AUTH_OPERATOR ? CBLSSignature::SerSize
-                                                         : pqattest::ManagementSignatureSize(key.GetScheme()))) {
+    if (vchAuthSig.size() !=
+        (authType == AUTH_OPERATOR ? CBLSSignature::SerSize : pqattest::ManagementSignatureSize(key.GetScheme()))) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-size");
     }
     if (authType == AUTH_OPERATOR ? nAuthExpiry != 0 : nAuthExpiry <= 0) {

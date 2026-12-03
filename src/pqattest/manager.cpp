@@ -173,11 +173,11 @@ void Manager::CheckReplacedLock(const CBlockIndex* best_index)
         // A block that was reported as ChainLocked no longer is. Whoever acted on that has to
         // hear of it where warnings are read: the RPCs that carry them, the GUI, and the command
         // of -alertnotify (which the node runs for the first warning of a run).
-        m_chainman.GetNotifications().warning(
-            Untranslated(strprintf("A ChainLock was displaced: block %s at height %d was locked by a certificate and "
-                                   "is not on the chain of the certificate at height %d. Transactions in it may have "
-                                   "been reorganised out.",
-                                   m_replaced_lock->blockHash.ToString(), m_replaced_lock->nHeight, m_best_cert->nHeight)));
+        m_chainman.GetNotifications().warning(Untranslated(
+            strprintf("A ChainLock was displaced: block %s at height %d was locked by a certificate and "
+                      "is not on the chain of the certificate at height %d. Transactions in it may have "
+                      "been reorganised out.",
+                      m_replaced_lock->blockHash.ToString(), m_replaced_lock->nHeight, m_best_cert->nHeight)));
     }
     m_replaced_lock = nullptr;
 }
@@ -203,7 +203,8 @@ void Manager::AddPending(Pending&& pending)
         // The oldest from a peer that chose this node goes first. What the peers this node chose
         // make it wait for is displaced only by more of the same: a number of fresh inbound
         // connections does not flush it.
-        auto victim{std::ranges::find_if(m_pending, [&](const Pending& other) { return same_kind(other) && !other.outbound; })};
+        auto victim{
+            std::ranges::find_if(m_pending, [&](const Pending& other) { return same_kind(other) && !other.outbound; })};
         if (victim == m_pending.end()) {
             if (!pending.outbound) return;
             victim = std::ranges::find_if(m_pending, same_kind);

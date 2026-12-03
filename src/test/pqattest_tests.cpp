@@ -68,8 +68,9 @@ TestKey MakeKey(const fs::path& root, Scheme scheme, int index, int32_t start_he
     const SecureVector seed(SigningKey::SeedSize(scheme), static_cast<uint8_t>(index + 1));
     std::string error;
     auto signer{SigningKey::GenerateFromSeed(root / fs::u8path(strprintf("key-%d-%d", static_cast<int>(scheme), index)),
-                                             scheme, XMSS_TEST_HEIGHT, {CHAIN_ID, scheme == Scheme::XMSS ? start_height : 0},
-                                             seed, /*threads=*/2, error)};
+                                             scheme, XMSS_TEST_HEIGHT,
+                                             {CHAIN_ID, scheme == Scheme::XMSS ? start_height : 0}, seed, /*threads=*/2,
+                                             error)};
     BOOST_REQUIRE_MESSAGE(signer, error);
     CAttestationKey registered{signer->Registered()};
     BOOST_REQUIRE(registered.IsBoundTo(CHAIN_ID));
@@ -186,7 +187,8 @@ BOOST_AUTO_TEST_CASE(attestation_key_rules)
         BOOST_CHECK(CAttestationKey(2, 5, pub).GetId() == key.GetId());
         BOOST_CHECK(CAttestationKey(2, 5, pub) != key);
         // The RFC 8391 key alone, without the management key behind it, is not a key of the scheme
-        BOOST_CHECK(!CAttestationKey(2, 1000, std::vector<uint8_t>(pub.begin(), pub.begin() + xmss::PUBKEY_SIZE)).IsWellFormed());
+        BOOST_CHECK(
+            !CAttestationKey(2, 1000, std::vector<uint8_t>(pub.begin(), pub.begin() + xmss::PUBKEY_SIZE)).IsWellFormed());
         pub.push_back(0);
         BOOST_CHECK(!CAttestationKey(2, 1000, pub).IsWellFormed());
         pub.pop_back();
@@ -1241,7 +1243,8 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_ATTESTATION, MAX_TX_EXTRA_PAYLOAD_ATTESTATION + 1),
                       "bad-txns-payload-oversize");
     BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_SERVICE, MAX_TX_EXTRA_PAYLOAD), "ok");
-    BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_SERVICE, MAX_TX_EXTRA_PAYLOAD + 1), "bad-txns-payload-oversize");
+    BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_SERVICE, MAX_TX_EXTRA_PAYLOAD + 1),
+                      "bad-txns-payload-oversize");
 }
 
 BOOST_AUTO_TEST_CASE(retired_coinbase_field_is_checked_as_written)
@@ -1478,13 +1481,12 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK_EQUAL(pqcl.activationHeight, Consensus::PQCLParams::NEVER);
     }
     BOOST_CHECK_EQUAL(regtest_with({"-pqclactivationheight=120"})->GetConsensus().pqcl.activationHeight, 120);
-    for (const std::string bad : {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9",
-                                  "-pqclparams=xmss:0:0:9", "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0",
-                                  "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2", "-pqclparams=xmss:4:3:9:1:2:3:4",
-                                  "-pqclparams=xmss:4:3:9:1:2:-1", "-pqclparams=xmss:4:3:9:1:2:3",
-                                  "-pqclparams=xmss:4:3:9:1:-1:3",
-                                  "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3",
-                                  "-pqclactivationheight=0", "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
+    for (const std::string bad :
+         {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9", "-pqclparams=xmss:0:0:9",
+          "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0", "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2",
+          "-pqclparams=xmss:4:3:9:1:2:3:4", "-pqclparams=xmss:4:3:9:1:2:-1", "-pqclparams=xmss:4:3:9:1:2:3",
+          "-pqclparams=xmss:4:3:9:1:-1:3", "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9",
+          "-pqclplatformparams=4:3", "-pqclactivationheight=0", "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);
     }
 

@@ -200,8 +200,7 @@ RPCHelpMan pqcl_status()
                  "The enforcement height of the chain parameters, reached or not; null if none"},
                 {RPCResult::Type::ANY, "configuredFreezeHeight",
                  "The freeze height of the chain parameters, reached or not; null if none"},
-                {RPCResult::Type::NUM, "freezeContestWindow",
-                 "Blocks before the freeze in which a key change voids its slot"},
+                {RPCResult::Type::NUM, "freezeContestWindow", "Blocks before the freeze in which a key change voids its slot"},
                 {RPCResult::Type::STR, "scheme", "Signature scheme of ChainLock certificates"},
                 {RPCResult::Type::OBJ, "chainlocksQuorum", "Parameters of the ChainLock attestation quorum", {}, /*skip_type_check=*/true},
                 {RPCResult::Type::OBJ, "platformQuorum", "Parameters of the Platform attestation quorum", {}, /*skip_type_check=*/true},
@@ -218,7 +217,8 @@ RPCHelpMan pqcl_status()
                 {RPCResult::Type::NUM, "displacedLocks",
                  "Times a higher certificate replaced the best one without being on its chain"},
                 {RPCResult::Type::NUM, "localKeys", "Attestation keys in this node's keystore"},
-                {RPCResult::Type::ARR, "keysWithTwin",
+                {RPCResult::Type::ARR,
+                 "keysWithTwin",
                  "Keys of this node that another node was seen signing with; they do not attest until restart",
                  {{RPCResult::Type::STR_HEX, "", "Key id"}}},
                 {RPCResult::Type::STR, "signer", /*optional=*/true,
@@ -440,9 +440,9 @@ RPCHelpMan pqcl_registration()
             const auto key{EnsureKey(node, request.params[1])};
             // Consensus refuses a key that sits in a slot; saying so here saves a fee.
             if (const auto holder{pqattest::FindAttestationKeyHolder(TipList(node), key->GetId())}) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER,
-                                   strprintf("This key is registered for masternode %s. A key sits in one slot at a time.",
-                                             holder->proTxHash.ToString()));
+                throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("This key is registered for masternode %s. A key "
+                                                                    "sits in one slot at a time.",
+                                                                    holder->proTxHash.ToString()));
             }
             registration.key = key->Registered();
             const uint256 pop_hash{pqattest::PopHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash,
@@ -495,10 +495,10 @@ RPCHelpMan pqcl_authorize()
             pqattest::Authorization authorization;
             authorization.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
             authorization.expiryHeight = ParseAuthExpiry(node, request.params[1]);
-            const uint256 rotate_hash{
-                pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()), registration->proTxHash, current->GetId(),
-                                     dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()), registration->key,
-                                     authorization.expiryHeight)};
+            const uint256 rotate_hash{pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()),
+                                                           registration->proTxHash, current->GetId(),
+                                                           dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()),
+                                                           registration->key, authorization.expiryHeight)};
             if (const auto error{key->SignManagement(rotate_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
             }
@@ -545,9 +545,10 @@ RPCHelpMan pqcl_exit()
             pqattest::Authorization authorization;
             authorization.authType = CProUpAttTx::AUTH_EXIT;
             authorization.expiryHeight = ParseAuthExpiry(node, request.params[2]);
-            const uint256 exit_hash{
-                pqattest::ExitHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash, current->GetId(),
-                                   dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()), authorization.expiryHeight)};
+            const uint256 exit_hash{pqattest::ExitHash(pqattest::ChainId(chainman.GetConsensus()),
+                                                       registration.proTxHash, current->GetId(),
+                                                       dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()),
+                                                       authorization.expiryHeight)};
             if (const auto error{key->SignManagement(exit_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
             }
