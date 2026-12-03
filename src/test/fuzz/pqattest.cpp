@@ -317,7 +317,8 @@ FUZZ_TARGET(pqattest_signer_files)
     }
 
     std::vector<uint8_t> data;
-    if (provider.ConsumeBool()) {
+    const bool own_header{provider.ConsumeBool()};
+    if (own_header) {
         data = {'P', 'Q', 'J', '1'};
         data.insert(data.end(), key_id.begin(), key_id.end());
     }
@@ -359,5 +360,6 @@ FUZZ_TARGET(pqattest_signer_files)
     for (const auto& record : journal.records) {
         assert(record.type >= SigningKey::RECORD_ATTESTATION && record.type <= SigningKey::RECORD_JOURNAL_LOST);
     }
-    assert(keyfile::ParseJournal(data, uint256S("1e")).state == keyfile::JournalState::NOT_OURS);
+    // The journal of one key is never read as that of another
+    if (own_header) assert(keyfile::ParseJournal(data, uint256S("1e")).state == keyfile::JournalState::NOT_OURS);
 }
