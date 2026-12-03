@@ -106,6 +106,12 @@ public:
     [[nodiscard]] std::vector<std::pair<NodeId, MessageProcessingResult>> UpdatedBlockTip(const CBlockIndex* tip)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
+    /** Whether an attestation or certificate is waiting for this block to become known. */
+    [[nodiscard]] bool HasPending(const uint256& block_hash) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Processes the attestations and certificates whose block has become known since they arrived. */
+    [[nodiscard]] std::vector<std::pair<NodeId, MessageProcessingResult>> RetryPending()
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
     [[nodiscard]] UniValue GetInfo() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
 private:

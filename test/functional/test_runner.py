@@ -114,6 +114,8 @@ BASE_SCRIPTS = [
     'feature_llmq_signing.py', # NOTE: needs dash_hash to pass
     'feature_llmq_is_retroactive.py', # NOTE: needs dash_hash to pass
     'feature_llmq_chainlocks.py', # NOTE: needs dash_hash to pass
+    'feature_pqcl.py --scheme=mldsa65', # NOTE: needs dash_hash to pass
+    'feature_pqcl.py --scheme=xmss', # NOTE: needs dash_hash to pass
     'feature_llmq_chainlocks_automatic.py', # NOTE: needs dash_hash to pass
     'feature_quorum_proof_chain.py',
     'feature_masternode_payout_shares.py',

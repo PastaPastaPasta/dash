@@ -4283,6 +4283,14 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
             }
         }
 
+        // A peer that was away has to learn the lock it missed: until then it can stay on a
+        // branch that the lock rejects.
+        for (const auto& handler : m_handlers) {
+            for (const CInv& best : handler->BestObjects()) {
+                PushInv(*peer, best);
+            }
+        }
+
         if (!RejectIncomingTxs(pfrom)) {
             // Tell our peer that he should send us CoinJoin queue messages
             MakeAndPushMessage(pfrom, NetMsgType::SENDDSQUEUE, true);

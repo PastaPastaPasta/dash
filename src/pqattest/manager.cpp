@@ -16,6 +16,8 @@
 
 #include <univalue.h>
 
+#include <algorithm>
+
 namespace pqattest {
 namespace {
 
@@ -387,20 +389,33 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::UpdatedBlockTip
     if (tip == nullptr) return results;
     m_tip_height = tip->nHeight;
     m_chainlocks.SetCertificatesEnforced(pqattest::GetStages(tip, m_chainman).Enforced(tip->nHeight));
+    WITH_LOCK(m_mutex, Prune(tip->nHeight));
+    return RetryPending();
+}
 
-    std::vector<Pending> ready;
-    {
+bool Manager::HasPending(const uint256& block_hash) const
+{
+    LOCK(m_mutex);
+    return std::ranges::any_of(m_pending, [&](const Pending& pending) { return pending.block_hash == block_hash; });
+}
+
+std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::RetryPending()
+{
+    std::vector<std::pair<NodeId, MessageProcessingResult>> results;
+    std::deque<Pending> pending_objects;
+    WITH_LOCK(m_mutex, pending_objects.swap(m_pending));
+    if (pending_objects.empty()) return results;
+    std::deque<Pending> ready;
+    std::deque<Pending> waiting;
+    for (auto& pending : pending_objects) {
+        (LookupBlock(pending.block_hash) != nullptr ? ready : waiting).push_back(std::move(pending));
+    }
+    if (!waiting.empty()) {
         LOCK(m_mutex);
-        Prune(tip->nHeight);
-        std::deque<Pending> waiting;
-        for (auto& pending : m_pending) {
-            if (LookupBlock(pending.block_hash) != nullptr) {
-                ready.push_back(std::move(pending));
-            } else {
-                waiting.push_back(std::move(pending));
-            }
+        // What arrived in between is newer than what was taken out
+        for (auto it{waiting.rbegin()}; it != waiting.rend() && m_pending.size() < MAX_PENDING; ++it) {
+            m_pending.push_front(std::move(*it));
         }
-        m_pending = std::move(waiting);
     }
     for (const auto& pending : ready) {
         results.emplace_back(pending.from, pending.attestation ? ProcessAttestation(pending.from, *pending.attestation)

@@ -20,6 +20,7 @@ class NetPQCL final : public NetHandler, public CValidationInterface
 {
     Manager& m_manager;
     CConnman& m_connman;
+    CScheduler* m_scheduler{nullptr};
 
 public:
     NetPQCL(PeerManagerInternal* peer_manager, Manager& manager, CConnman& connman) :
@@ -29,6 +30,7 @@ public:
 
     void Start() override;
     void Stop() override;
+    void Schedule(CScheduler& scheduler) override { m_scheduler = &scheduler; }
 
     void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override;
     bool AlreadyHave(const CInv& inv) override;
@@ -40,6 +42,7 @@ public:
 
 protected:
     // CValidationInterface
+    void AcceptedBlockHeader(const CBlockIndex* pindexNew) override;
     void UpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIndex* pindexFork, bool fInitialDownload) override;
 };
 

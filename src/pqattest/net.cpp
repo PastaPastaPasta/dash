@@ -9,6 +9,7 @@
 #include <netmessagemaker.h>
 #include <pqattest/manager.h>
 #include <protocol.h>
+#include <scheduler.h>
 #include <streams.h>
 #include <validation.h>
 
@@ -92,6 +93,20 @@ std::vector<CInv> NetPQCL::BestObjects()
     const auto best{m_manager.GetBestCertificate()};
     if (!best) return {};
     return {CInv{MSG_PQCL_CERT, best->GetHash()}};
+}
+
+void NetPQCL::AcceptedBlockHeader(const CBlockIndex* pindexNew)
+{
+    // A certificate can arrive before the header of a block on a branch this node is not on.
+    // This runs under cs_main: the signatures are checked on the scheduler thread instead.
+    if (m_scheduler == nullptr || !m_manager.HasPending(pindexNew->GetBlockHash())) return;
+    m_scheduler->scheduleFromNow(
+        [this] {
+            for (auto& [from, result] : m_manager.RetryPending()) {
+                PostProcess(from, std::move(result));
+            }
+        },
+        std::chrono::seconds{0});
 }
 
 void NetPQCL::UpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIndex* pindexFork, bool fInitialDownload)

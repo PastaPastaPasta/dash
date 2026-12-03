@@ -441,6 +441,9 @@ RPCHelpMan pqcl_quorum()
                 params = pqcl.GetQuorum(static_cast<Consensus::LLMQType>(request.params[1].getInt<uint8_t>()));
                 if (params == nullptr) throw JSONRPCError(RPC_INVALID_PARAMETER, "not an attestation quorum type of this chain");
             }
+            if (!pqattest::GetStages(tip, chainman).Active(height)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "pqcl is not active at this height");
+            }
             const auto quorum{EnsureManager(node).GetQuorum(*params, tip, height)};
             if (!quorum) throw JSONRPCError(RPC_INVALID_PARAMETER, "no quorum can be computed for this height");
             const CBlockIndex* const cycle_block{quorum->cycleHeight <= tip->nHeight ? tip->GetAncestor(quorum->cycleHeight) : nullptr};
