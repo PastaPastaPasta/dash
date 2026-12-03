@@ -23,9 +23,6 @@ namespace llmq {
  */
 [[nodiscard]] bool VerifyP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::Certificate& cert);
 
-/** Remember a certificate that this node built from partial evaluations it verified one by one. */
-void NoteVerifiedP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::Certificate& cert);
-
 /** The same memory for other P-384 checks whose result depends only on the hashed data. */
 [[nodiscard]] bool IsP384CheckRemembered(const uint256& check_id);
 void RememberP384Check(const uint256& check_id);

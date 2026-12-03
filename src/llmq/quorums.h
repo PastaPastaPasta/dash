@@ -233,8 +233,6 @@ public:
     [[nodiscard]] std::optional<p384::Scalar> GetP384SkShare() const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
     //! Whether `cert` is this P-384 quorum's certificate of `sign_hash`
     [[nodiscard]] bool VerifyP384(const uint256& sign_hash, const tvrf::Certificate& cert) const;
-    //! Record a certificate this node built itself from verified shares, so that it is not checked again
-    void NoteVerifiedP384(const uint256& sign_hash, const tvrf::Certificate& cert) const;
     //! Whether this node holds a secret key share of the quorum, under either scheme
     [[nodiscard]] bool HasSkShare() const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
 

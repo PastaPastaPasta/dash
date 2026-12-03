@@ -8,6 +8,7 @@
 #include <chainparams.h>
 #include <evo/deterministicmns.h>
 #include <llmq/commitment.h>
+#include <llmq/p384_stage.h>
 #include <llmq/quorums.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signhash.h>
@@ -808,9 +809,8 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuoru
     const size_t threshold{static_cast<size_t>(quorum.params.threshold)};
     const uint256 sign_hash{SignHash(quorum.params.type, quorum.qc->quorumHash, id, msgHash).Get()};
 
-    // The shares were verified one by one on arrival, so any `threshold` of them make a valid
-    // certificate. Taking the lowest member indexes makes members that hold the same shares
-    // build the same certificate.
+    // Any `threshold` verified shares make a valid certificate. Taking the lowest member indexes
+    // makes members that hold the same shares build the same certificate.
     std::vector<std::pair<uint16_t, tvrf::PartialEval>> evals;
     {
         LOCK(cs);
@@ -835,9 +835,16 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuoru
                  id.ToString(), msgHash.ToString());
         return nullptr;
     }
+    // That every stored share was verified is this node's own bookkeeping, and the memory of
+    // verified certificates is what block validation trusts: only the verifier writes to it.
+    // A certificate this node built is verified like anybody's before it is used or relayed.
+    if (!quorum.VerifyP384(sign_hash, *cert)) {
+        LogPrintf("CSigSharesManager::%s -- own certificate is invalid. id=%s, msgHash=%s\n", __func__,
+                  id.ToString(), msgHash.ToString());
+        return nullptr;
+    }
     LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- built certificate. id=%s, msgHash=%s\n", __func__,
              id.ToString(), msgHash.ToString());
-    quorum.NoteVerifiedP384(sign_hash, *cert);
     return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, *cert);
 }
 
@@ -1723,6 +1730,17 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShare(const CQuorum& quorum
 
     if (quorum.IsP384()) {
         return CreateP384SigShare(quorum, id, msgHash);
+    }
+    if (IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+        // Once the tip is a block of the exclusive stage the BLS quorums are retired, and this
+        // node signs nothing with a share of one, whoever asks (a quorum named by its hash is
+        // found long after it stopped being active). The last block before the stage still gets
+        // its BLS ChainLock: its shares are made while it is the tip.
+        const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_chainman.ActiveTip())};
+        if (tip != nullptr && GetP384Stage(tip->pprev, m_chainman) >= P384Stage::EXCLUSIVE) {
+            LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- BLS quorums are retired, not signing. id=%s\n", __func__, id.ToString());
+            return std::nullopt;
+        }
     }
     if (quorum.params.is_single_member()) {
         return CreateSigShareForSingleMember(quorum, id, msgHash);

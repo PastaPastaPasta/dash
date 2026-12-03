@@ -211,11 +211,6 @@ bool CQuorum::VerifyP384(const uint256& sign_hash, const tvrf::Certificate& cert
     return m_p384_key != nullptr && VerifyP384Certificate(*m_p384_key, sign_hash, cert);
 }
 
-void CQuorum::NoteVerifiedP384(const uint256& sign_hash, const tvrf::Certificate& cert) const
-{
-    if (m_p384_key != nullptr) NoteVerifiedP384Certificate(*m_p384_key, sign_hash, cert);
-}
-
 bool CQuorum::HasSkShare() const
 {
     LOCK(cs_vvec_shShare);

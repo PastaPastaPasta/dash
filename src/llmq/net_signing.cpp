@@ -439,7 +439,14 @@ void NetSigning::ProcessPendingSigShares(
     size_t verifyCount = 0;
     // The hash-to-curve of each P-384 message in this batch, shared by its shares
     Uint256HashMap<tvrf::MessageContext> p384_contexts;
-    for (const auto& [nodeId, v] : sigSharesByNodes) {
+    for (auto& [nodeId, v] : sigSharesByNodes) {
+        // A P-384 share that is skipped here because its request has a recovered signature is
+        // not verified, so it is dropped: what goes on from here may be stored, and a stored
+        // share is taken as verified when a certificate is built.
+        std::erase_if(v, [&](const CSigShare& sigShare) {
+            return Consensus::IsLLMQTypeP384(sigShare.getLlmqType()) &&
+                   m_sig_manager.HasRecoveredSigForSigning(sigShare.getLlmqType(), sigShare.getId(), sigShare.getMsgHash());
+        });
         for (const auto& sigShare : v) {
             if (m_sig_manager.HasRecoveredSigForSigning(sigShare.getLlmqType(), sigShare.getId(), sigShare.getMsgHash())) {
                 continue;

@@ -65,9 +65,4 @@ std::shared_ptr<const tvrf::QuorumKey> SharedP384QuorumKey(const std::vector<p38
     return key;
 }
 
-void NoteVerifiedP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::Certificate& cert)
-{
-    RememberP384Check(CertificateCheckId(key, msg, cert));
-}
-
 } // namespace llmq
