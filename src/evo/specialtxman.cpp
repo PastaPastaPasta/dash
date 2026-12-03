@@ -1121,6 +1121,7 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
             }
             mn_list.SetBlockHash(pindex->GetBlockHash());
 
+            if (!fJustCheck && rules.pqcl) m_dmnman.MarkAttestationFormat();
             if (!fJustCheck && !m_dmnman.ProcessBlock(pindex, state, updatesRet.old_list, mn_list, updatesRet, m_notifications)) {
                 // pass the state returned by the function above
                 return false;

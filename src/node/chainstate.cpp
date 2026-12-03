@@ -30,6 +30,7 @@
 #include <evo/mnhftx.h>
 #include <evo/specialtxman.h>
 #include <gsl/pointers.h>
+#include <pqattest/deployment.h>
 
 #include <atomic>
 #include <cassert>
@@ -250,6 +251,13 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
         // Check if nVersion-first migration is needed and perform it
         if (evo.dmnman->IsMigrationRequired() && !evo.dmnman->MigrateLegacyDiffs(chainstate->m_chain.Tip())) {
             return {ChainstateLoadStatus::FAILURE, _("Failed to upgrade Evo database")};
+        }
+
+        if (const CBlockIndex* const tip{chainstate->m_chain.Tip()};
+            tip != nullptr && !evo.dmnman->CanReadAttestationData(pqattest::GetStages(tip, chainman).Active(tip->nHeight))) {
+            return {ChainstateLoadStatus::FAILURE,
+                    _("The masternode database holds attestation keys in the format of another build of the pqcl "
+                      "deployment")};
         }
     }
 

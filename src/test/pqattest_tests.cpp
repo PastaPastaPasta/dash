@@ -1328,6 +1328,21 @@ BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(attestation_data_format_is_marked, TestChainV19Setup)
+{
+    // A database whose tip was connected with the deployment active carries the mark of the
+    // build that wrote it. One that does not was written by a build from before there was a
+    // mark, and its lists and diffs would parse as something they are not.
+    auto& dmnman{*Assert(m_node.chainman)->ActiveEvo().dmnman};
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/false));
+    BOOST_CHECK(!dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+    dmnman.MarkAttestationFormat();
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/false));
+    dmnman.MarkAttestationFormat();
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+}
+
 BOOST_AUTO_TEST_CASE(chain_parameters)
 {
     const auto main{CreateChainParams(ArgsManager{}, ChainType::MAIN)};

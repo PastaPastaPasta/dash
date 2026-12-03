@@ -35,6 +35,7 @@ static const std::string DB_LIST_SNAPSHOT = "dmn_S3";
 static const std::string DB_LIST_DIFF = "dmn_D4";        // Bumped for nVersion-first format
 static const std::string DB_LIST_DIFF_LEGACY = "dmn_D3"; // Legacy format key
 static const std::string DB_LIST_REPAIRED = "dmn_R1";
+static const std::string DB_ATTESTATION_FORMAT = "dmn_pqcl";
 
 uint64_t CDeterministicMN::GetInternalId() const
 {
@@ -880,6 +881,25 @@ bool CDeterministicMNManager::SeedListForBlock(const CDeterministicMNList& list)
     mnListsCache.erase(list.GetBlockHash());
     mnListDiffsCache.erase(list.GetBlockHash());
     return true;
+}
+
+void CDeterministicMNManager::MarkAttestationFormat()
+{
+    LOCK(cs);
+    if (m_attestation_format_marked) return;
+    uint32_t format{0};
+    if (!m_evoDb.Read(DB_ATTESTATION_FORMAT, format) || format != ATTESTATION_FORMAT) {
+        m_evoDb.Write(DB_ATTESTATION_FORMAT, ATTESTATION_FORMAT);
+    }
+    m_attestation_format_marked = true;
+}
+
+bool CDeterministicMNManager::CanReadAttestationData(bool active_at_tip)
+{
+    LOCK(cs);
+    uint32_t format{0};
+    if (!m_evoDb.Read(DB_ATTESTATION_FORMAT, format)) return !active_at_tip;
+    return format == ATTESTATION_FORMAT;
 }
 
 bool CDeterministicMNManager::ProcessBlock(gsl::not_null<const CBlockIndex*> pindex, BlockValidationState& state,
