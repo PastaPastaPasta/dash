@@ -302,6 +302,10 @@ inline constexpr const char* PLATFORMBAN{"platformban"};
 inline constexpr const char* PQCLATT{"pqclatt"};
 /** A ChainLock certificate: threshold-many attestations of one block (DEPLOYMENT_PQCL) */
 inline constexpr const char* PQCLCERT{"pqclcert"};
+/** Asks for registered attestation keys by their ids, as a simplified masternode list names them */
+inline constexpr const char* GETATTKEYS{"getattkeys"};
+/** The attestation keys asked for with getattkeys */
+inline constexpr const char* ATTKEYS{"attkeys"};
 }; // namespace NetMsgType
 
 /** All known message types (see above). Keep this in the same order as the list of messages above. */
@@ -384,6 +388,8 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::PLATFORMBAN,
     NetMsgType::PQCLATT,
     NetMsgType::PQCLCERT,
+    NetMsgType::GETATTKEYS,
+    NetMsgType::ATTKEYS,
 })};
 
 /* Whether the message type violates blocks-relay-only policy */

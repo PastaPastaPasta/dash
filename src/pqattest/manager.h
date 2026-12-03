@@ -15,6 +15,7 @@
 #include <util/fs.h>
 
 #include <atomic>
+#include <chrono>
 #include <deque>
 #include <map>
 #include <memory>
@@ -91,6 +92,9 @@ public:
     /** Verifies a certificate without storing it. */
     [[nodiscard]] bool VerifyCertificate(const CChainLockCert& cert, std::string& error) const;
 
+    /** The registered keys with these ids at the tip, for a client that has their ids from a
+     *  simplified masternode list. */
+    [[nodiscard]] std::vector<CAttestationKey> GetKeys(const std::vector<uint256>& key_ids) const;
     [[nodiscard]] bool AlreadyHave(const CInv& inv) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] std::optional<CAttestation> GetAttestation(const uint256& hash) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** A recent certificate by the id it is announced under (CertificateInvId). */
@@ -137,6 +141,7 @@ private:
         std::optional<CAttestation> attestation;
         CertCPtr cert;
         uint256 block_hash;
+        std::chrono::seconds added;
     };
 
     enum class Outcome {
@@ -147,7 +152,14 @@ private:
     };
     Outcome AcceptCertificate(const CertCPtr& cert, bool verified, std::string* error) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex) const;
+    /** Counts the lock that the best certificate replaced as displaced if it is not on the best
+     *  certificate's chain. Waits while the best certificate's block is not known. */
+    void CheckReplacedLock(const CBlockIndex* best_index) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    /** Lets the blocks that were rejected for the sake of a lock be judged again, after a
+     *  certificate that is not on that lock's chain has replaced it. */
+    void ForgetLockConflicts();
     void AddPending(Pending&& pending) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void DropAgedPending(std::chrono::seconds now) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void WriteCertificate(const CChainLockCert& cert) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     /** The certificate database, or null if there is none and `create` is false. */
@@ -160,6 +172,7 @@ private:
                                           int height) const;
 
     ChainstateManager& m_chainman;
+    CDeterministicMNManager& m_dmnman;
     chainlock::Chainlocks& m_chainlocks;
     chainlock::ChainlockHandler* m_clhandler{nullptr};
     const int m_keep_certificates;
@@ -184,6 +197,10 @@ private:
     //! Objects that name a block this node does not know yet
     std::deque<Pending> m_pending GUARDED_BY(m_mutex);
     uint64_t m_equivocations GUARDED_BY(m_mutex){0};
+    //! Times a certificate replaced the best one without being on its chain
+    uint64_t m_displaced_locks GUARDED_BY(m_mutex){0};
+    //! The best certificate before the current one, until it is known whether it was displaced
+    CertCPtr m_replaced_lock GUARDED_BY(m_mutex);
     std::atomic<int> m_tip_height{-1};
 };
 

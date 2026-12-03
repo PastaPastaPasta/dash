@@ -37,7 +37,23 @@ void NetPQCL::PostProcess(NodeId from, MessageProcessingResult&& result)
 void NetPQCL::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv)
 {
     const bool is_attestation{msg_type == NetMsgType::PQCLATT};
-    if (!is_attestation && msg_type != NetMsgType::PQCLCERT) return;
+    const bool is_key_request{msg_type == NetMsgType::GETATTKEYS};
+    if (!is_attestation && !is_key_request && msg_type != NetMsgType::PQCLCERT) return;
+    // Until the deployment is active these are message types this node does not know: not read,
+    // not answered and not held against the sender, as before they existed.
+    if (m_manager.GetStages().activation == Stages::NEVER) return;
+
+    if (is_key_request) {
+        std::vector<uint256> key_ids;
+        vRecv >> key_ids;
+        if (!vRecv.empty()) throw std::ios_base::failure("trailing data after " + msg_type);
+        if (key_ids.size() > MAX_KEYS_PER_REQUEST) {
+            m_peer_manager->PeerMisbehaving(pfrom.GetId(), UNREQUESTED_OBJECT_MISBEHAVIOR_SCORE, "oversized getattkeys");
+            return;
+        }
+        m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::ATTKEYS, m_manager.GetKeys(key_ids)));
+        return;
+    }
 
     // Both deserializers bound every length they read; a message that does not parse is
     // handled by the caller like any other malformed message.

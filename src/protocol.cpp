@@ -91,6 +91,8 @@ static_assert(std::ranges::all_of(std::array{
     NetMsgType::PLATFORMBAN,
     NetMsgType::PQCLATT,
     NetMsgType::PQCLCERT,
+    NetMsgType::GETATTKEYS,
+    NetMsgType::ATTKEYS,
 }, [](std::string_view msg_type) { return msg_type.size() <= CMessageHeader::COMMAND_SIZE; }),
               "NetMsgType message types cannot be longer than COMMAND_SIZE");
 

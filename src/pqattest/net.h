@@ -34,6 +34,9 @@ public:
     void Stop() override;
     void Schedule(CScheduler& scheduler) override { m_scheduler = &scheduler; }
 
+    //! Key ids one getattkeys may name: the members of the largest quorum a certificate can have
+    static constexpr size_t MAX_KEYS_PER_REQUEST{400};
+
     void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override;
     bool AlreadyHave(const CInv& inv) override;
     bool ProcessGetData(CNode& pfrom, const CInv& inv) override;

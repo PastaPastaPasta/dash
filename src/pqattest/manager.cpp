@@ -10,8 +10,11 @@
 #include <chainlock/handler.h>
 #include <chainparams.h>
 #include <dbwrapper.h>
+#include <evo/deterministicmns.h>
 #include <logging.h>
+#include <node/blockstorage.h>
 #include <protocol.h>
+#include <util/time.h>
 #include <validation.h>
 
 #include <univalue.h>
@@ -29,10 +32,14 @@ constexpr uint8_t DB_PRUNED_BELOW{'p'};
 constexpr int MAX_HEIGHT_AHEAD{3};
 //! Attestations and their sets are kept this many blocks below the tip or the best certificate
 constexpr int KEEP_ATTESTATION_DEPTH{4};
-//! Objects waiting for their block, across all peers
-constexpr size_t MAX_PENDING{64};
+//! Certificates waiting for their block or its work block, across all peers. A certificate is as
+//! large as the chain's quorum makes it, so this bounds memory at 16 of them.
+constexpr size_t MAX_PENDING_CERTS{16};
 //! Of which one peer may hold this many
-constexpr int MAX_PENDING_PER_PEER{4};
+constexpr size_t MAX_PENDING_CERTS_PER_PEER{2};
+//! An object that waited this long for its block is forgotten: the header of a block that exists
+//! arrives in seconds, and the best certificate is announced again with every connection
+constexpr std::chrono::minutes MAX_PENDING_AGE{10};
 //! Certificates kept in memory for getdata
 constexpr int KEEP_CERTS_IN_MEMORY{8};
 
@@ -41,6 +48,7 @@ constexpr int KEEP_CERTS_IN_MEMORY{8};
 Manager::Manager(ChainstateManager& chainman, CDeterministicMNManager& dmnman, chainlock::Chainlocks& chainlocks,
                  const Options& options) :
     m_chainman{chainman},
+    m_dmnman{dmnman},
     m_chainlocks{chainlocks},
     m_keep_certificates{options.keep_certificates},
     m_options{options},
@@ -151,18 +159,63 @@ void Manager::EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex
                                         cert.GetHash(), pindex);
 }
 
+void Manager::CheckReplacedLock(const CBlockIndex* best_index)
+{
+    if (!m_replaced_lock || best_index == nullptr) return;
+    const CBlockIndex* const below{best_index->GetAncestor(m_replaced_lock->nHeight)};
+    if (below == nullptr || below->GetBlockHash() != m_replaced_lock->blockHash) {
+        ++m_displaced_locks;
+        LogPrintf("pqattest::Manager::%s -- CONFLICTING CERTIFICATES: %s is locked and %s is not its ancestor\n", __func__,
+                  m_best_cert->ToString(), m_replaced_lock->ToString());
+    }
+    m_replaced_lock = nullptr;
+}
+
+void Manager::ForgetLockConflicts()
+{
+    // Headers that conflicted with the lock that was just replaced are on record as conflicting,
+    // and nothing would ever look at them again: this node could not follow the certificate it
+    // has just accepted. They are judged anew, by the lock that now holds.
+    LOCK(::cs_main);
+    std::vector<CBlockIndex*> conflicting;
+    for (auto& [_, index] : m_chainman.m_blockman.m_block_index) {
+        if (index.nStatus & BLOCK_CONFLICT_CHAINLOCK) conflicting.push_back(&index);
+    }
+    for (CBlockIndex* const index : conflicting) {
+        m_chainman.ActiveChainstate().ResetBlockFailureFlags(index, /*ignore_chainlocks=*/true);
+    }
+    if (!conflicting.empty()) {
+        LogPrintf("pqattest::Manager::%s -- %d blocks that conflicted with the replaced lock are reconsidered\n", __func__,
+                  conflicting.size());
+    }
+}
+
 void Manager::AddPending(Pending&& pending)
 {
-    // A peer can make this node wait for blocks that do not exist. It displaces its own
-    // waiting objects first, so that it cannot flush what honest peers sent.
-    if (pending.from != -1) {
-        const auto from_peer = [&](const Pending& other) { return other.from == pending.from; };
-        if (std::ranges::count_if(m_pending, from_peer) >= MAX_PENDING_PER_PEER) {
-            m_pending.erase(std::ranges::find_if(m_pending, from_peer));
-        }
+    // A peer can make this node wait for blocks that do not exist. The room it can take is a
+    // share of a total that follows from the chain's quorum size, it displaces its own waiting
+    // objects first, and certificates and attestations do not compete for room.
+    const bool is_cert{pending.cert != nullptr};
+    const size_t quorum_size{static_cast<size_t>(m_chainman.GetConsensus().pqcl.chainlocks.size)};
+    const size_t max_total{is_cert ? MAX_PENDING_CERTS : std::max<size_t>(2 * quorum_size, 16)};
+    const size_t max_per_peer{is_cert ? MAX_PENDING_CERTS_PER_PEER : std::max<size_t>(quorum_size / 4, 4)};
+    const auto same_kind = [&](const Pending& other) { return (other.cert != nullptr) == is_cert; };
+    const auto from_peer = [&](const Pending& other) { return same_kind(other) && other.from == pending.from; };
+
+    pending.added = GetTime<std::chrono::seconds>();
+    DropAgedPending(pending.added);
+    if (pending.from != -1 && static_cast<size_t>(std::ranges::count_if(m_pending, from_peer)) >= max_per_peer) {
+        m_pending.erase(std::ranges::find_if(m_pending, from_peer));
     }
-    if (m_pending.size() >= MAX_PENDING) m_pending.pop_front();
+    if (static_cast<size_t>(std::ranges::count_if(m_pending, same_kind)) >= max_total) {
+        m_pending.erase(std::ranges::find_if(m_pending, same_kind));
+    }
     m_pending.push_back(std::move(pending));
+}
+
+void Manager::DropAgedPending(std::chrono::seconds now)
+{
+    std::erase_if(m_pending, [&](const Pending& pending) { return now - pending.added > MAX_PENDING_AGE; });
 }
 
 void Manager::WriteCertificate(const CChainLockCert& cert)
@@ -206,10 +259,11 @@ void Manager::Prune(int tip_height)
     std::erase_if(m_seen, [&](const auto& entry) { return entry.second < keep_from; });
     std::erase_if(m_certs, [&](const auto& entry) { return entry.second->nHeight < best_height - KEEP_CERTS_IN_MEMORY; });
     // A waiting certificate may name a block far below this node's tip, on the branch this
-    // node should be on: it goes only when a certificate above it has been accepted.
+    // node should be on: it goes when a certificate above it has been accepted, or with age.
     std::erase_if(m_pending, [&](const Pending& pending) {
         return pending.attestation ? pending.attestation->nHeight < keep_from : pending.cert->nHeight <= best_height;
     });
+    DropAgedPending(GetTime<std::chrono::seconds>());
 }
 
 MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestation& attestation)
@@ -243,7 +297,7 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
     const CBlockIndex* const pindex{LookupBlock(attestation.blockHash)};
     if (pindex == nullptr) {
         LOCK(m_mutex);
-        AddPending({from, attestation, nullptr, attestation.blockHash});
+        AddPending({from, attestation, nullptr, attestation.blockHash, {}});
         return ret;
     }
     if (pindex->nHeight != attestation.nHeight) return invalid("height does not match the block");
@@ -316,9 +370,23 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified,
         }
     }
     const CBlockIndex* const pindex{LookupBlock(cert->blockHash)};
-    if (pindex == nullptr) return result(Outcome::PENDING, "block not known yet");
-    if (pindex->nHeight != cert->nHeight) return result(Outcome::INVALID, "height does not match the block");
-    if (!verified) {
+    if (pindex == nullptr) {
+        // A block this node does not have. If it is on a branch that conflicts with this node's
+        // lock, its header will never be accepted here, and a node that waited for it would
+        // stay apart from the nodes that hold this certificate for good. The quorum of a height
+        // does not depend on the block at that height, only on the work block: where this
+        // node's chain has that, the certificate is judged by the quorum of this chain. A
+        // branch that left below the work block has another quorum, and its certificate waits.
+        const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip())};
+        const QuorumCPtr quorum{verified || tip == nullptr
+                                    ? nullptr
+                                    : GetQuorum(m_chainman.GetConsensus().pqcl.chainlocks, tip, cert->nHeight)};
+        if (!quorum || !quorum->IsValid() || pqattest::VerifyCertificate(*cert, *quorum, m_chain_id) != CertError::OK) {
+            return result(Outcome::PENDING, "block not known yet");
+        }
+    } else if (pindex->nHeight != cert->nHeight) {
+        return result(Outcome::INVALID, "height does not match the block");
+    } else if (!verified) {
         const QuorumCPtr quorum{GetQuorumForBlock(pindex)};
         if (!quorum) {
             // A branch this node has not connected up to the work block yet, or a list it does not keep,
@@ -333,14 +401,25 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified,
             return result(Outcome::INVALID, CertErrorString(cert_error));
         }
     }
+    CertCPtr previous;
     {
         LOCK(m_mutex);
         if (m_best_cert && cert->nHeight <= m_best_cert->nHeight) {
             return result(Outcome::IGNORED, "not above the best certificate");
         }
+        // The higher certificate wins on every node, so that all end on one chain. If it is not
+        // on the chain of the one it replaces, a locked block is given up: that takes members
+        // who attested both chains, and is recorded once the new block's ancestors are known.
+        previous = m_best_cert;
+        if (m_best_cert && !m_replaced_lock) m_replaced_lock = m_best_cert;
         m_best_cert = cert;
+        CheckReplacedLock(pindex);
         m_certs.emplace(cert_id, cert);
         WriteCertificate(*cert);
+    }
+    if (previous) {
+        const CBlockIndex* const below{pindex ? pindex->GetAncestor(previous->nHeight) : nullptr};
+        if (below == nullptr || below->GetBlockHash() != previous->blockHash) ForgetLockConflicts();
     }
     LogPrint(BCLog::PQCL, "pqattest::Manager::%s -- new best certificate %s, hash=%s\n", __func__, cert->ToString(),
              cert->GetHash().ToString());
@@ -357,6 +436,22 @@ MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLoc
         if (error != nullptr) *error = "already seen";
         return ret;
     }
+    const Consensus::PQCLParams& params{m_chainman.GetConsensus().pqcl};
+    if (GetStages().Active(cert.nHeight) &&
+        (cert.scheme != params.scheme || cert.signers.size() != static_cast<size_t>(params.chainlocks.size))) {
+        // What a certificate of this chain looks like does not depend on its block: one of another
+        // shape is not kept waiting for one.
+        LogPrint(BCLog::PQCL, "pqattest::Manager::%s -- %s is not a certificate of this chain's quorum, peer=%d\n",
+                 __func__, cert.ToString(), from);
+        if (from != -1) ret.m_error = MisbehavingError{INVALID_OBJECT_MISBEHAVIOR_SCORE, "invalid pqclcert"};
+        if (error != nullptr) *error = "not a certificate of this chain's quorum";
+        return ret;
+    }
+    const int best_header{WITH_LOCK(::cs_main, return m_chainman.m_best_header ? m_chainman.m_best_header->nHeight : 0)};
+    if (cert.nHeight > std::max(best_header, m_tip_height.load()) + MAX_HEIGHT_AHEAD) {
+        if (error != nullptr) *error = "far above every block this node knows of";
+        return ret;
+    }
     const auto shared{std::make_shared<const CChainLockCert>(cert)};
     std::string why;
     switch (AcceptCertificate(shared, /*verified=*/false, &why)) {
@@ -365,7 +460,7 @@ MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLoc
         break;
     case Outcome::PENDING: {
         LOCK(m_mutex);
-        AddPending({from, std::nullopt, shared, cert.blockHash});
+        AddPending({from, std::nullopt, shared, cert.blockHash, {}});
         break;
     }
     case Outcome::INVALID:
@@ -402,6 +497,20 @@ bool Manager::VerifyCertificate(const CChainLockCert& cert, std::string& error) 
     const CertError cert_error{pqattest::VerifyCertificate(cert, *quorum, m_chain_id)};
     error = cert_error == CertError::OK ? "" : CertErrorString(cert_error);
     return cert_error == CertError::OK;
+}
+
+std::vector<CAttestationKey> Manager::GetKeys(const std::vector<uint256>& key_ids) const
+{
+    std::vector<CAttestationKey> keys;
+    if (!GetStages().Active(m_tip_height)) return keys;
+    const std::set<uint256> wanted(key_ids.begin(), key_ids.end());
+    const auto visit = [&](const CDeterministicMN& dmn) {
+        for (const auto& key : dmn.pdmnState->attKeys.Keys()) {
+            if (wanted.count(key->GetId()) != 0) keys.push_back(*key);
+        }
+    };
+    m_dmnman.GetListAtChainTip().ForEachListedMN(visit);
+    return keys;
 }
 
 bool Manager::AlreadyHave(const CInv& inv) const
@@ -466,6 +575,11 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::UpdatedBlockTip
     const bool enforced{pqattest::GetStages(tip, m_chainman).Enforced(tip->nHeight)};
     m_chainlocks.SetCertificatesEnforced(enforced);
     const CertCPtr best { WITH_LOCK(m_mutex, Prune(tip->nHeight); return m_best_cert) };
+    if (best) {
+        const CBlockIndex* const best_index{LookupBlock(best->blockHash)};
+        LOCK(m_mutex);
+        if (m_best_cert == best) CheckReplacedLock(best_index);
+    }
     // A certificate accepted before the tip reached the enforcement height locks nothing until
     // then, and the handler drops its lock when enforcement switches ChainLocks on.
     if (enforced && best && m_chainlocks.GetBestChainLockHeight() < best->nHeight) {
@@ -494,8 +608,9 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::RetryPending()
     }
     if (!waiting.empty()) {
         LOCK(m_mutex);
-        // What arrived in between is newer than what was taken out
-        for (auto it{waiting.rbegin()}; it != waiting.rend() && m_pending.size() < MAX_PENDING; ++it) {
+        // What arrived in between is newer than what was taken out, and both were admitted
+        // under the limits
+        for (auto it{waiting.rbegin()}; it != waiting.rend(); ++it) {
             m_pending.push_front(std::move(*it));
         }
     }
@@ -517,6 +632,7 @@ UniValue Manager::GetInfo() const
     obj.pushKV("attestations", static_cast<uint64_t>(m_attestations.size()));
     obj.pushKV("pending", static_cast<uint64_t>(m_pending.size()));
     obj.pushKV("equivocations", m_equivocations);
+    obj.pushKV("displacedLocks", m_displaced_locks);
     return obj;
 }
 
