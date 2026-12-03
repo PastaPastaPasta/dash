@@ -602,6 +602,7 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void NewPoWValidBlock(const CBlockIndex *pindex, const std::shared_ptr<const CBlock>& pblock) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_most_recent_block_mutex);
+    void NotifyMasternodeListChanged(bool undo, const CDeterministicMNList& oldMNList, const CDeterministicMNListDiff& diff) override;
 
     /** Implement NetEventsInterface */
     void InitializeNode(CNode& node, ServiceFlags our_services) override
@@ -808,7 +809,9 @@ private:
         const CBlockIndex* const tip{m_chainman.ActiveTip()};
         if (tip == nullptr) return {};
         const llmq::P384Stage stage{llmq::GetP384Stage(tip->pprev, m_chainman)};
-        return {.proofs = stage >= llmq::P384Stage::SHADOW, .bls_retired = stage >= llmq::P384Stage::EXCLUSIVE};
+        return {.proofs = stage >= llmq::P384Stage::SHADOW,
+                .bls_retired = stage >= llmq::P384Stage::EXCLUSIVE,
+                .exclusive_named = stage >= llmq::P384Stage::SHADOW && llmq::GetP384ExclusiveHeight(tip, m_chainman).has_value()};
     }
     //! Whether this masternode's own P-384 operator key is the one registered for it at the tip
     [[nodiscard]] bool IsOwnP384KeyRegistered() const
@@ -884,6 +887,9 @@ private:
     CTxMemPool& m_mempool;
     std::unique_ptr<TxReconciliationTracker> m_txreconciliation;
     CActiveMasternodeManager* const m_nodeman; //!< null if non-masternode mode; non-null implies masternode mode
+    //! A block changed the P-384 operator key registered for this masternode, and the proofs sent
+    //! before it have not been forgotten yet (see CMNAuth::ForgetP384ProofsSent)
+    std::atomic<bool> m_own_p384_key_changed{false};
     CJWalletManager* const m_cj_walletman; //!< null in masternode mode and in wallet-disabled builds
     llmq::CInstantSendManager& m_isman;
     LLMQContext& m_llmq_ctx;
@@ -2380,6 +2386,13 @@ void PeerManagerImpl::NewPoWValidBlock(const CBlockIndex *pindex, const std::sha
     });
 }
 
+void PeerManagerImpl::NotifyMasternodeListChanged(bool undo, const CDeterministicMNList& oldMNList, const CDeterministicMNListDiff& diff)
+{
+    if (m_nodeman == nullptr || !Consensus::P384Possible()) return;
+    // Called with cs_main held, for every block connected or disconnected: only noted here
+    if (CMNAuth::IsOwnP384KeyChanged(*m_nodeman, oldMNList, diff)) m_own_p384_key_changed = true;
+}
+
 /**
  * Update our best height and announce any block hashes which weren't previously
  * in m_chainman.ActiveChain() to our peers.
@@ -2395,10 +2408,11 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlock
         // A peer that this masternode proved itself to before the shadow stage, or before its
         // P-384 key was registered, gets the proof by that key now. And once BLS is retired, a
         // peer that is a masternode by a BLS proof alone is one no longer.
+        if (m_own_p384_key_changed.exchange(false)) CMNAuth::ForgetP384ProofsSent(m_connman);
         if (m_nodeman != nullptr && IsOwnP384KeyRegistered()) {
             m_connman.ForEachNode([&](CNode* pnode) {
                 if (pnode->fSuccessfullyConnected && !pnode->m_masternode_probe_connection &&
-                    pnode->m_sent_mnauth_p384.load() < CMNAuth::MAX_P384_PROOFS_SENT) {
+                    pnode->m_sent_mnauth_p384.load() < p384.ProofsToSend()) {
                     CMNAuth::PushMNAUTH(*pnode, m_connman, *m_nodeman, p384, /*p384_key_registered=*/true);
                 }
             });

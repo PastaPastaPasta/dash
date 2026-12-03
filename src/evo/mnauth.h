@@ -58,9 +58,13 @@ public:
     }
 
     //! The proof by the P-384 operator key is sent when a connection is made (or the key is
-    //! first registered) and once more when the tip has moved: the peer may have been a block
-    //! behind the shadow stage or the key registration the first time.
+    //! registered) and once more when the tip has moved: the peer may have been a block behind
+    //! the shadow stage or the key registration the first time. A last time it is sent once the
+    //! chain has named the height of the exclusive stage, a switch period ahead: at that height
+    //! the peer closes the connection of a masternode it has no such proof of. (The block before
+    //! that height would be too late, the peer may connect the next one before the proof arrives.)
     static constexpr uint8_t MAX_P384_PROOFS_SENT{2};
+    static constexpr uint8_t MAX_P384_PROOFS_SENT_NAMED{3};
 
     /** Where the P-384 deployment stands at the tip, as far as it matters here. */
     struct P384State {
@@ -72,6 +76,10 @@ public:
         //! whoever can forge a BLS signature could pose as any masternode, and take over the
         //! connection a node keeps with the real one.
         bool bls_retired{false};
+        //! A switch check has named the first height of the exclusive stage (which may have come since)
+        bool exclusive_named{false};
+
+        uint8_t ProofsToSend() const { return exclusive_named ? MAX_P384_PROOFS_SENT_NAMED : MAX_P384_PROOFS_SENT; }
     };
 
     /**
@@ -97,6 +105,15 @@ public:
      * with its P-384 key, if it has one).
      */
     static void DropBLSOnlyMasternodes(CConnman& connman);
+    /**
+     * Called when the P-384 operator key registered for this masternode has changed: a proof sent
+     * before was by another key or was dropped by the peer with the key it was for, so the proof
+     * is owed again on every connection.
+     */
+    static void ForgetP384ProofsSent(CConnman& connman);
+    //! Whether a block's change of the masternode list touches the P-384 operator key registered for this masternode
+    static bool IsOwnP384KeyChanged(const CActiveMasternodeManager& mn_activeman, const CDeterministicMNList& old_list,
+                                    const CDeterministicMNListDiff& diff);
     //! Whether this masternode's own P-384 operator key is the one registered for it in `tip_mn_list`
     [[nodiscard]] static bool IsOwnP384KeyRegistered(const CActiveMasternodeManager& mn_activeman, const CDeterministicMNList& tip_mn_list);
     static void NotifyMasternodeListChanged(bool undo, const CDeterministicMNList& oldMNList, const CDeterministicMNListDiff& diff, CConnman& connman);

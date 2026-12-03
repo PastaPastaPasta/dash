@@ -62,7 +62,7 @@ void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternode
     }
     // Without a registered P-384 operator key this masternode cannot prove what it is once BLS is retired
     if (p384.proofs && p384_key_registered && mn_activeman.HasP384OperatorKey() &&
-        peer.m_sent_mnauth_p384.load() < MAX_P384_PROOFS_SENT) {
+        peer.m_sent_mnauth_p384.load() < p384.ProofsToSend()) {
         ++peer.m_sent_mnauth_p384;
         mnauth.sigP384 = mn_activeman.SignP384(P384SignHash(mn_activeman.GetP384PubKey(), receivedMNAuthChallenge,
                                                              peer.IsInboundConn(), nOurNodeVersion));
@@ -76,6 +76,24 @@ bool CMNAuth::IsOwnP384KeyRegistered(const CActiveMasternodeManager& mn_activema
     if (!mn_activeman.HasP384OperatorKey()) return false;
     const auto dmn{tip_mn_list.GetMN(mn_activeman.GetProTxHash())};
     return dmn && dmn->pdmnState->pubKeyOperatorP384 == mn_activeman.GetP384PubKey();
+}
+
+bool CMNAuth::IsOwnP384KeyChanged(const CActiveMasternodeManager& mn_activeman, const CDeterministicMNList& old_list,
+                                  const CDeterministicMNListDiff& diff)
+{
+    const uint256 own{mn_activeman.GetProTxHash()};
+    if (own.IsNull()) return false;
+    const auto dmn{old_list.GetMN(own)};
+    if (!dmn) return std::ranges::any_of(diff.addedMNs, [&](const auto& added) { return added->proTxHash == own; });
+    const auto updated{diff.updatedMNs.find(dmn->GetInternalId())};
+    return diff.removedMns.count(dmn->GetInternalId()) > 0 ||
+           (updated != diff.updatedMNs.end() && (updated->second.fields & CDeterministicMNStateDiff::Field_pubKeyOperatorP384) != 0);
+}
+
+void CMNAuth::ForgetP384ProofsSent(CConnman& connman)
+{
+    LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- the P-384 operator key registered for this masternode changed, its proof is owed again\n", __func__);
+    connman.ForEachNode([](CNode* pnode) { pnode->m_sent_mnauth_p384 = 0; });
 }
 
 void CMNAuth::DropBLSOnlyMasternodes(CConnman& connman)
@@ -124,7 +142,7 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
         // from a proof that fails, so nothing is concluded from one: the peer may know of a key
         // registration that this node has not seen yet.
         if (peer.GetVerifiedProRegTxHash() != mnauth.proRegTxHash || !peer.GetVerifiedP384KeyHash().IsNull()) return {};
-        if (peer.m_failed_mnauth_p384.load() >= MAX_P384_PROOFS_SENT) {
+        if (peer.m_failed_mnauth_p384.load() >= MAX_P384_PROOFS_SENT_NAMED) {
             // An honest masternode sends the proof that often and no more. Not verified again.
             return MisbehavingError{10, "repeated mnauthp384"};
         }
@@ -300,6 +318,8 @@ void CMNAuth::NotifyMasternodeListChanged(bool undo, const CDeterministicMNList&
             // The peer proved to hold the P-384 operator key that was just replaced. If that proof
             // is what makes it a masternode here, it is one no longer; if its BLS proof does (before
             // the exclusive stage), it stays one and has no P-384 proof any more.
+            // With a new key registered the peer proves itself anew, as often as with the first
+            if (it->second.fields & CDeterministicMNStateDiff::Field_pubKeyOperatorP384) pnode->m_failed_mnauth_p384 = 0;
             if ((it->second.fields & CDeterministicMNStateDiff::Field_pubKeyOperatorP384) &&
                 !verifiedDmn->pdmnState->pubKeyOperatorP384.IsNull() &&
                 ::SerializeHash(verifiedDmn->pdmnState->pubKeyOperatorP384) == pnode->GetVerifiedP384KeyHash()) {
