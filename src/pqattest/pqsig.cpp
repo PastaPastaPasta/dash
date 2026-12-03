@@ -19,7 +19,10 @@ extern "C" {
 #define MLD_CONFIG_FILE "pqattest/mldsa65_config.h"
 #include <pqattest/mldsa-native/mldsa/mldsa_native.h>
 
+#include <pqattest/slhdsa_shim/slhdsa_namespace.h>
 #include <pqattest/xmss_shim/xmss_namespace.h>
+
+#include <pqattest/slhdsa-c/slh_dsa.h>
 
 #include <pqattest/xmss-reference/hash.h>
 #include <pqattest/xmss-reference/hash_address.h>
@@ -96,6 +99,41 @@ bool Verify(Span<const uint8_t> pubkey, Span<const uint8_t> msg, Span<const uint
 }
 
 } // namespace mldsa65
+
+namespace slhdsa {
+
+bool KeyGen(Span<const uint8_t> seed, std::vector<uint8_t>& pubkey, SecureVector& seckey)
+{
+    if (seed.size() != SEED_SIZE) return false;
+    pubkey.assign(PUBKEY_SIZE, 0);
+    seckey.assign(SECKEY_SIZE, 0);
+    return slh_keygen_internal(seckey.data(), pubkey.data(), seed.data(), seed.data() + N, seed.data() + 2 * N,
+                               &slh_dsa_sha2_192s) == 0;
+}
+
+bool Sign(Span<const uint8_t> seckey, Span<const uint8_t> msg, Span<const uint8_t> context, Span<const uint8_t> rnd,
+          std::vector<uint8_t>& sig)
+{
+    if (seckey.size() != SECKEY_SIZE || (!rnd.empty() && rnd.size() != RND_SIZE) || context.size() > MAX_CONTEXT_SIZE) {
+        return false;
+    }
+    sig.assign(SIG_SIZE, 0);
+    if (slh_sign(sig.data(), msg.data(), msg.size(), context.data(), context.size(), seckey.data(),
+                 rnd.empty() ? nullptr : rnd.data(), &slh_dsa_sha2_192s) != SIG_SIZE) {
+        sig.clear();
+        return false;
+    }
+    return true;
+}
+
+bool Verify(Span<const uint8_t> pubkey, Span<const uint8_t> msg, Span<const uint8_t> context, Span<const uint8_t> sig)
+{
+    if (pubkey.size() != PUBKEY_SIZE || sig.size() != SIG_SIZE || context.size() > MAX_CONTEXT_SIZE) return false;
+    return slh_verify(msg.data(), msg.size(), sig.data(), sig.size(), context.data(), context.size(), pubkey.data(),
+                      &slh_dsa_sha2_192s) == 1;
+}
+
+} // namespace slhdsa
 
 namespace xmss {
 namespace {

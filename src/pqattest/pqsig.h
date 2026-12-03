@@ -17,9 +17,9 @@
 
 /** Post-quantum signature schemes used for masternode attestations.
  *
- *  This file is the only interface to the two vendored libraries
- *  (mldsa-native and xmss-reference). It knows nothing about masternodes,
- *  heights or messages: it signs and verifies byte strings. */
+ *  This file is the only interface to the three vendored libraries
+ *  (mldsa-native, xmss-reference and slhdsa-c). It knows nothing about
+ *  masternodes, heights or messages: it signs and verifies byte strings. */
 namespace pqattest {
 
 enum class Scheme : uint8_t {
@@ -124,6 +124,33 @@ using NodeReader = std::function<bool(int level, uint32_t index, Span<uint8_t> o
 
 /** Whether `pubkey` is a well-formed public key of `scheme` (length, and for
  *  XMSS a supported OID). Neither scheme has invalid encodings beyond that. */
+namespace slhdsa {
+//! Security parameter n of SLH-DSA-SHA2-192s
+inline constexpr size_t N{24};
+//! PK.seed || PK.root
+inline constexpr size_t PUBKEY_SIZE{2 * N};
+//! SK.seed || SK.prf || PK.seed || PK.root
+inline constexpr size_t SECKEY_SIZE{4 * N};
+inline constexpr size_t SIG_SIZE{16224};
+//! SK.seed || SK.prf || PK.seed
+inline constexpr size_t SEED_SIZE{3 * N};
+inline constexpr size_t RND_SIZE{N};
+inline constexpr size_t MAX_CONTEXT_SIZE{255};
+
+/** slh_keygen_internal: expands the three seeds into a key pair. */
+[[nodiscard]] bool KeyGen(Span<const uint8_t> seed, std::vector<uint8_t>& pubkey, SecureVector& seckey);
+
+/** slh_sign, pure mode with a context string. An empty `rnd` gives the deterministic variant
+ *  of FIPS 205, RND_SIZE fresh random bytes the hedged one. There is no state: any number of
+ *  messages may be signed, in any process that has the key. */
+[[nodiscard]] bool Sign(Span<const uint8_t> seckey, Span<const uint8_t> msg, Span<const uint8_t> context,
+                        Span<const uint8_t> rnd, std::vector<uint8_t>& sig);
+
+/** slh_verify. Wrong sizes are a verification failure, never an error. */
+[[nodiscard]] bool Verify(Span<const uint8_t> pubkey, Span<const uint8_t> msg, Span<const uint8_t> context,
+                          Span<const uint8_t> sig);
+} // namespace slhdsa
+
 [[nodiscard]] bool IsWellFormedPubKey(Scheme scheme, Span<const uint8_t> pubkey);
 /** Exact signature length for a well-formed public key, 0 otherwise. */
 [[nodiscard]] size_t SignatureSize(Scheme scheme, Span<const uint8_t> pubkey);

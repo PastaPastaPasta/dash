@@ -64,6 +64,7 @@ src/pqattest/quorum.h
 src/pqattest/registration.h
 src/pqattest/signer.cpp
 src/pqattest/signer.h
+src/pqattest/slhdsa_shim/slhdsa_namespace.h
 src/pqattest/xmss_shim/openssl/sha.h
 src/pqattest/xmss_shim/shim.cpp
 src/pqattest/xmss_shim/xmss_namespace.h
