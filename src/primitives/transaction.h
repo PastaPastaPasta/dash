@@ -9,6 +9,7 @@
 #include <attributes.h>
 #include <consensus/amount.h>
 #include <crypto/common.h>
+#include <llmq/params.h>
 #include <script/script.h>
 #include <serialize.h>
 #include <uint256.h>
@@ -412,7 +413,9 @@ inline bool IsAssetUnlockPayload(const TxType& tx)
 {
     return tx.nVersion >= CTransaction::SPECIAL_VERSION && tx.nType == TRANSACTION_ASSET_UNLOCK &&
            (tx.vExtraPayload.size() == ASSET_UNLOCK_PAYLOAD_SIZE ||
-            (tx.vExtraPayload.size() >= ASSET_UNLOCK_PROOF_PAYLOAD_MIN_SIZE && tx.vExtraPayload[0] >= ASSET_UNLOCK_PROOF_VERSION));
+            // a form of the P-384 deployment: where that cannot activate, such a payload is hashed as any other
+            (Consensus::P384Possible() && tx.vExtraPayload.size() >= ASSET_UNLOCK_PROOF_PAYLOAD_MIN_SIZE &&
+             tx.vExtraPayload[0] >= ASSET_UNLOCK_PROOF_VERSION));
 }
 
 /** Whether this asset unlock's hash is computed with the quorum signing info zeroed (payload
