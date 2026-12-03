@@ -9,6 +9,7 @@
 #include <tvrf/tvrf.h>
 #include <uint256.h>
 
+#include <functional>
 #include <memory>
 #include <vector>
 
@@ -23,9 +24,13 @@ namespace llmq {
  */
 [[nodiscard]] bool VerifyP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::Certificate& cert);
 
-/** The same memory for other P-384 checks whose result depends only on the hashed data. */
-[[nodiscard]] bool IsP384CheckRemembered(const uint256& check_id);
-void RememberP384Check(const uint256& check_id);
+/**
+ * The same memory for other P-384 checks whose result depends only on the data hashed into
+ * `check_id`: runs `verify` unless a check with this id has passed before, and remembers a
+ * pass. Block validation trusts this memory, so nothing records a result in it except the
+ * check itself; a caller that built an object goes through here like one that received it.
+ */
+[[nodiscard]] bool P384CheckOnce(const uint256& check_id, const std::function<bool()>& verify);
 
 /**
  * Check a member's ECDSA signature of `hash`, remembering signatures that verified. A final

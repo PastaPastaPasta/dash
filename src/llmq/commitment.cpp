@@ -129,29 +129,28 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
     // The members and their operator keys follow from quorumHash, so the result depends only on
     // the commitment's bytes. A commitment is checked when relayed, when mined and when connected.
     const uint256 check_id{(HashWriter{} << std::string{"p384-commitment"} << *this).GetHash()};
-    if (IsP384CheckRemembered(check_id)) return true;
+    return P384CheckOnce(check_id, [&] {
+        const auto members{utils::GetAllQuorumMembers(llmqType, util_params)};
+        const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec[0], quorumVvecHash)};
 
-    const auto members{utils::GetAllQuorumMembers(llmqType, util_params)};
-    const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec[0], quorumVvecHash)};
+        size_t sig_index{0};
+        for (const auto i : util::irange(signers.size())) {
+            if (!signers[i]) continue;
+            const auto key{i < members.size() ? members[i]->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
+            if (!key || !VerifyP384MemberSig(*key, commitment_hash, p384MembersSigs[sig_index])) {
+                LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 signature of member %d\n", quorumHash.ToString(), i);
+                return false;
+            }
+            ++sig_index;
+        }
 
-    size_t sig_index{0};
-    for (const auto i : util::irange(signers.size())) {
-        if (!signers[i]) continue;
-        const auto key{i < members.size() ? members[i]->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
-        if (!key || !VerifyP384MemberSig(*key, commitment_hash, p384MembersSigs[sig_index])) {
-            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 signature of member %d\n", quorumHash.ToString(), i);
+        const auto quorum_key{SharedP384QuorumKey(p384Vvec, static_cast<size_t>(llmq_params->size))};
+        if (!VerifyP384Certificate(*quorum_key, commitment_hash, p384QuorumCert)) {
+            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate\n", quorumHash.ToString());
             return false;
         }
-        ++sig_index;
-    }
-
-    const auto quorum_key{SharedP384QuorumKey(p384Vvec, static_cast<size_t>(llmq_params->size))};
-    if (!VerifyP384Certificate(*quorum_key, commitment_hash, p384QuorumCert)) {
-        LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate\n", quorumHash.ToString());
-        return false;
-    }
-    RememberP384Check(check_id);
-    return true;
+        return true;
+    });
 }
 
 bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std::optional<BLSScheme> sig_scheme) const
