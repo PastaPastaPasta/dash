@@ -131,6 +131,7 @@ FUZZ_TARGET(pqattest_deserialize)
         if (const auto attestation{ReadCanonical<CAttestation>(data)}) {
             assert(attestation->vchSig.size() <= MAX_SIGNATURE_SIZE);
             (void)attestation->GetHash();
+            (void)attestation->GetInvId();
             (void)attestation->ToString();
         }
         break;
@@ -140,6 +141,7 @@ FUZZ_TARGET(pqattest_deserialize)
             assert(cert->sigs.size() == cert->CountSigners());
             assert(::GetSerializeSize(*cert) <= MaxCertificateSize(Consensus::MAX_PQ_QUORUM_SIZE));
             (void)cert->GetHash();
+            (void)cert->GetInvId();
             (void)cert->ToJson();
         }
         break;

@@ -2559,8 +2559,10 @@ class msg_pqclatt:
         r += ser_string(self.sig)
         return r
 
-    def calc_sha256(self):
-        return uint256_from_str(hash256(self.serialize()))
+    def inv_id(self):
+        """What an inv announces: one id per block and member, whatever the signature bytes."""
+        return uint256_from_str(hash256(ser_string(b"DashPQCL/attid/v1") + self.height.to_bytes(4, "little", signed=True)
+                                        + ser_uint256(self.blockHash) + ser_uint256(self.proTxHash)))
 
     def __repr__(self):
         return "msg_pqclatt(height=%d, blockHash=%064x, proTxHash=%064x, scheme=%d)" % \
@@ -2606,8 +2608,10 @@ class msg_pqclcert:
             r += ser_string(sig)
         return r
 
-    def calc_sha256(self):
-        return uint256_from_str(hash256(self.serialize()))
+    def inv_id(self):
+        """What an inv announces: one id per block."""
+        return uint256_from_str(hash256(ser_string(b"DashPQCL/certid/v1") + self.height.to_bytes(4, "little", signed=True)
+                                        + ser_uint256(self.blockHash)))
 
     def __repr__(self):
         return "msg_pqclcert(scheme=%d, height=%d, blockHash=%064x, signers=%d/%d)" % \

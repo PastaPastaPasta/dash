@@ -20,6 +20,14 @@ class UniValue;
 namespace pqattest {
 struct Quorum;
 
+/** What announces an attestation: one id per block and member, whatever the signature bytes.
+ *  ML-DSA signatures are randomized, so by the hash of the message one member could make any
+ *  number of distinct valid objects for peers to fetch. */
+[[nodiscard]] uint256 AttestationInvId(int32_t height, const uint256& block_hash, const uint256& pro_tx_hash);
+/** What announces a certificate: one id per block. A certificate is not unique, and a node
+ *  that holds one for a block has no use for another. */
+[[nodiscard]] uint256 CertificateInvId(int32_t height, const uint256& block_hash);
+
 /** One masternode's signature on a block: P2P message `pqclatt`. */
 class CAttestation
 {
@@ -46,6 +54,7 @@ public:
     }
 
     [[nodiscard]] uint256 GetHash() const;
+    [[nodiscard]] uint256 GetInvId() const { return AttestationInvId(nHeight, blockHash, proTxHash); }
     [[nodiscard]] std::string ToString() const;
 };
 
@@ -115,7 +124,9 @@ public:
 
     [[nodiscard]] bool IsNull() const { return nHeight == -1 && blockHash.IsNull(); }
     [[nodiscard]] size_t CountSigners() const;
+    //! Hash of the serialized certificate: names these exact signatures
     [[nodiscard]] uint256 GetHash() const;
+    [[nodiscard]] uint256 GetInvId() const { return CertificateInvId(nHeight, blockHash); }
     [[nodiscard]] std::string ToString() const;
     [[nodiscard]] UniValue ToJson() const;
 };

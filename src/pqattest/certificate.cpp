@@ -17,6 +17,16 @@
 
 namespace pqattest {
 
+uint256 AttestationInvId(int32_t height, const uint256& block_hash, const uint256& pro_tx_hash)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/attid/v1"} << height << block_hash << pro_tx_hash).GetHash();
+}
+
+uint256 CertificateInvId(int32_t height, const uint256& block_hash)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/certid/v1"} << height << block_hash).GetHash();
+}
+
 uint256 CAttestation::GetHash() const { return ::SerializeHash(*this); }
 
 std::string CAttestation::ToString() const

@@ -87,10 +87,11 @@ class PQCLNetworkTest(PQCLTestFramework):
 
     def offer(self, node, peer, message, inv_type, expected_log):
         """Announce an object, wait to be asked for it, deliver it."""
-        object_hash = message.calc_sha256()
+        object_id = message.inv_id()
+        peer.requested.discard(object_id)
         with node.assert_debug_log(expected_log):
-            peer.send_message(msg_inv([CInv(inv_type, object_hash)]))
-            peer.wait_until(lambda: object_hash in peer.requested)
+            peer.send_message(msg_inv([CInv(inv_type, object_id)]))
+            peer.wait_until(lambda: object_id in peer.requested)
             peer.send_message(message)
             if peer.is_connected:
                 try:
@@ -191,13 +192,11 @@ class PQCLNetworkTest(PQCLTestFramework):
         stopped_indices = {mn.nodeIdx for mn in stopped}
         online = [n for i, n in enumerate(self.nodes) if i not in stopped_indices]
         # A block in the cycle of the certificate that will be forged for it
-        while (node0.getblockcount() + 1) // CYCLE != node0.getblock(attested)["height"] // CYCLE:
-            attested = None
-            self.mine(1, online)
-        if attested is None:
-            # The stopped members were needed: go on with the last certificate there is
-            pass
         good = node0.pqcl("getcert")
+        assert_equal(good["blockHash"], attested)
+        if (good["height"] + 1) % CYCLE == 0:
+            # The next block starts another cycle, with other members: take the certificate of an earlier block
+            good = node0.pqcl("getcert", good["height"] - 1)
         unlocked = self.mine(1, online)[0]
         unlocked_height = node0.getblock(unlocked)["height"]
         assert_raises_rpc_error(-1, "No certificate found", node0.pqcl, "getcert", unlocked_height)
@@ -240,7 +239,9 @@ class PQCLNetworkTest(PQCLTestFramework):
 
         self.log.info("The same for attestations")
         peer = node0.add_p2p_connection(ObjectPeer())
-        member = int(node0.pqcl("quorum", unlocked_height)["members"][0]["proTxHash"], 16)
+        # A member that is offline: the node has no attestation of this block by it, so it asks for one
+        assert stopped[0].proTxHash in [m["proTxHash"] for m in node0.pqcl("quorum", unlocked_height)["members"]]
+        member = int(stopped[0].proTxHash, 16)
         scheme_id = good["schemeId"]
         sig_size = len(valid.sigs[0])
         attestation = msg_pqclatt(unlocked_height, int(unlocked, 16), member, scheme_id, b"\x05" * sig_size)
@@ -269,8 +270,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         peer.send_message(msg_generic(b"pqclcert", oversized.serialize()))
         peer.sync_with_ping()
         unknown = msg_pqclatt(unlocked_height + 1, 0xabcdef, member, scheme_id, b"\x05" * sig_size)
-        peer.send_message(msg_inv([CInv(MSG_PQCL_ATT, unknown.calc_sha256())]))
-        peer.wait_until(lambda: unknown.calc_sha256() in peer.requested)
+        peer.send_message(msg_inv([CInv(MSG_PQCL_ATT, unknown.inv_id())]))
+        peer.wait_until(lambda: unknown.inv_id() in peer.requested)
         peer.send_message(unknown)
         peer.sync_with_ping()
         assert peer.is_connected
@@ -317,10 +318,10 @@ class PQCLNetworkTest(PQCLTestFramework):
         victim_operator = node0.bls("generate")
         victim.update_registrar(node0, True, pubKeyOperator=victim_operator["public"], votingAddr="", rewards_address="",
                                 fundsAddr=self.fee_addr)
-        self.mine_transactions()
+        # Its peers drop a masternode whose operator key is no longer its own: from here on it is a plain node
+        self.mine_transactions(nodes=[n for n in self.nodes if n.index != victim.nodeIdx])
         assert self.registered_key(victim) is None
         assert_equal(node0.pqcl("status")["registeredKeys"], len(self.mninfo) - 1)
-        # Its peers drop a masternode whose operator key is no longer its own: from here on it is a plain node
         self.stop_node(victim.nodeIdx)
         self.start_node(victim.nodeIdx, extra_args=self.extra_args[victim.nodeIdx])
         force_finish_mnsync(victim.get_node(self))

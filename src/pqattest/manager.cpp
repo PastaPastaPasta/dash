@@ -112,21 +112,20 @@ void Manager::Start()
     // height is simply no longer the best.
     const CBlockIndex* const pindex{LookupBlock(best->blockHash)};
     if (pindex == nullptr || pindex->nHeight != best->nHeight) return;
-    const uint256 hash{best->GetHash()};
     {
         LOCK(m_mutex);
         m_best_cert = best;
-        m_certs.emplace(hash, best);
+        m_certs.emplace(best->GetInvId(), best);
     }
     LogPrintf("pqattest::Manager::%s -- loaded best certificate %s\n", __func__, best->ToString());
-    EnforceIfDue(*best, hash, pindex);
+    EnforceIfDue(*best, pindex);
 }
 
-void Manager::EnforceIfDue(const CChainLockCert& cert, const uint256& cert_hash, const CBlockIndex* pindex) const
+void Manager::EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex) const
 {
     if (m_clhandler == nullptr || !GetStages().Enforced(cert.nHeight)) return;
     m_clhandler->ProcessCertificateLock(chainlock::ChainLockSig{cert.nHeight, cert.blockHash, CBLSSignature{}},
-                                        cert_hash, pindex);
+                                        cert.GetHash(), pindex);
 }
 
 void Manager::AddPending(Pending&& pending)
@@ -171,7 +170,7 @@ void Manager::Prune(int tip_height)
 
 MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestation& attestation)
 {
-    const uint256 hash{attestation.GetHash()};
+    const uint256 hash{attestation.GetInvId()};
     MessageProcessingResult ret;
     if (from != -1) ret.m_to_erase = CInv{MSG_PQCL_ATT, hash};
 
@@ -189,7 +188,6 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
     const auto invalid = [&](const std::string& why) {
         LogPrint(BCLog::PQCL, "pqattest::Manager::ProcessAttestation -- invalid %s: %s, peer=%d\n",
                  attestation.ToString(), why, from);
-        WITH_LOCK(m_mutex, m_seen.emplace(hash, attestation.nHeight));
         if (from != -1) ret.m_error = MisbehavingError{INVALID_OBJECT_MISBEHAVIOR_SCORE, "invalid pqclatt"};
         return ret;
     };
@@ -224,11 +222,7 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
         }
         AttestationSet& set{m_sets[BlockKey{attestation.nHeight, attestation.blockHash}]};
         if (!set.quorum) set.quorum = quorum;
-        if (!set.sigs.emplace(member, attestation.vchSig).second) {
-            // A second signature by this member on this block (ML-DSA signatures are randomized)
-            m_seen.emplace(hash, attestation.nHeight);
-            return ret;
-        }
+        if (!set.sigs.emplace(member, attestation.vchSig).second) return ret;
         m_attestations.emplace(hash, attestation);
         if (!set.certified && set.sigs.size() >= static_cast<size_t>(quorum->params.threshold) &&
             (!m_best_cert || attestation.nHeight > m_best_cert->nHeight)) {
@@ -249,18 +243,17 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
              attestation.ToString(), member, from);
     ret.m_inventory.emplace_back(MSG_PQCL_ATT, hash);
     if (assembled) {
-        const uint256 cert_hash{assembled->GetHash()};
         // Every signature in it was verified on the way in.
-        if (AcceptCertificate(assembled, cert_hash, /*verified=*/true, nullptr) == Outcome::ACCEPTED) {
-            ret.m_inventory.emplace_back(MSG_PQCL_CERT, cert_hash);
+        if (AcceptCertificate(assembled, /*verified=*/true, nullptr) == Outcome::ACCEPTED) {
+            ret.m_inventory.emplace_back(MSG_PQCL_CERT, assembled->GetInvId());
         }
     }
     return ret;
 }
 
-Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, const uint256& cert_hash, bool verified,
-                                            std::string* error)
+Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified, std::string* error)
 {
+    const uint256 cert_id{cert->GetInvId()};
     const auto result = [&](Outcome outcome, const std::string& why) {
         if (error != nullptr) *error = why;
         return outcome;
@@ -268,9 +261,9 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, const uint256&
     if (!GetStages().Active(cert->nHeight)) return result(Outcome::IGNORED, "pqcl is not active at this height");
     {
         LOCK(m_mutex);
-        if (m_certs.count(cert_hash) != 0) return result(Outcome::IGNORED, "already known");
+        if (m_certs.count(cert_id) != 0) return result(Outcome::IGNORED, "already have a certificate for this block");
         if (m_best_cert && cert->nHeight <= m_best_cert->nHeight) {
-            m_seen.emplace(cert_hash, cert->nHeight);
+            m_seen.emplace(cert_id, cert->nHeight);
             return result(Outcome::IGNORED, "not above the best certificate");
         }
     }
@@ -298,18 +291,18 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, const uint256&
             return result(Outcome::IGNORED, "not above the best certificate");
         }
         m_best_cert = cert;
-        m_certs.emplace(cert_hash, cert);
+        m_certs.emplace(cert_id, cert);
         WriteCertificate(*cert);
     }
     LogPrint(BCLog::PQCL, "pqattest::Manager::%s -- new best certificate %s, hash=%s\n", __func__, cert->ToString(),
-             cert_hash.ToString());
-    EnforceIfDue(*cert, cert_hash, pindex);
+             cert->GetHash().ToString());
+    EnforceIfDue(*cert, pindex);
     return result(Outcome::ACCEPTED, "");
 }
 
 MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLockCert& cert, std::string* error)
 {
-    const uint256 hash{cert.GetHash()};
+    const uint256 hash{cert.GetInvId()};
     MessageProcessingResult ret;
     if (from != -1) ret.m_to_erase = CInv{MSG_PQCL_CERT, hash};
     if (WITH_LOCK(m_mutex, return m_seen.count(hash) != 0)) {
@@ -318,7 +311,7 @@ MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLoc
     }
     const auto shared{std::make_shared<const CChainLockCert>(cert)};
     std::string why;
-    switch (AcceptCertificate(shared, hash, /*verified=*/false, &why)) {
+    switch (AcceptCertificate(shared, /*verified=*/false, &why)) {
     case Outcome::ACCEPTED:
         ret.m_inventory.emplace_back(MSG_PQCL_CERT, hash);
         break;
@@ -329,7 +322,6 @@ MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLoc
     }
     case Outcome::INVALID:
         LogPrint(BCLog::PQCL, "pqattest::Manager::%s -- invalid %s: %s, peer=%d\n", __func__, cert.ToString(), why, from);
-        WITH_LOCK(m_mutex, m_seen.emplace(hash, cert.nHeight));
         if (from != -1) ret.m_error = MisbehavingError{INVALID_OBJECT_MISBEHAVIOR_SCORE, "invalid pqclcert"};
         break;
     case Outcome::IGNORED:
@@ -380,11 +372,20 @@ std::optional<CAttestation> Manager::GetAttestation(const uint256& hash) const
     return it == m_attestations.end() ? std::nullopt : std::make_optional(it->second);
 }
 
+CertCPtr Manager::GetCertificateById(const uint256& id) const
+{
+    LOCK(m_mutex);
+    const auto it{m_certs.find(id)};
+    return it == m_certs.end() ? nullptr : it->second;
+}
+
 CertCPtr Manager::GetCertificate(const uint256& hash) const
 {
     LOCK(m_mutex);
-    const auto it{m_certs.find(hash)};
-    return it == m_certs.end() ? nullptr : it->second;
+    for (const auto& [_, cert] : m_certs) {
+        if (cert->GetHash() == hash) return cert;
+    }
+    return nullptr;
 }
 
 CertCPtr Manager::GetBestCertificate() const

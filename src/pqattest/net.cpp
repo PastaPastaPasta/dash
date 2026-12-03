@@ -46,10 +46,10 @@ void NetPQCL::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStre
     uint256 hash;
     if (is_attestation) {
         vRecv >> attestation;
-        hash = attestation.GetHash();
+        hash = attestation.GetInvId();
     } else {
         vRecv >> cert;
-        hash = cert.GetHash();
+        hash = cert.GetInvId();
     }
     const CInv inv{is_attestation ? MSG_PQCL_ATT : MSG_PQCL_CERT, hash};
     if (WITH_LOCK(::cs_main, return m_peer_manager->PeerConsumeGetDataResponse(pfrom.GetId(), inv)) ==
@@ -82,7 +82,7 @@ bool NetPQCL::ProcessGetData(CNode& pfrom, const CInv& inv)
         return true;
     }
     if (inv.type == MSG_PQCL_CERT) {
-        const auto cert{m_manager.GetCertificate(inv.hash)};
+        const auto cert{m_manager.GetCertificateById(inv.hash)};
         if (!cert) return false;
         m_connman.PushMessage(&pfrom, NetMsg::Make(NetMsgType::PQCLCERT, *cert));
         return true;
@@ -94,7 +94,7 @@ std::vector<CInv> NetPQCL::BestObjects()
 {
     const auto best{m_manager.GetBestCertificate()};
     if (!best) return {};
-    return {CInv{MSG_PQCL_CERT, best->GetHash()}};
+    return {CInv{MSG_PQCL_CERT, best->GetInvId()}};
 }
 
 void NetPQCL::AcceptedBlockHeader(const CBlockIndex* pindexNew)

@@ -95,6 +95,9 @@ public:
     [[nodiscard]] bool AlreadyHave(const CInv& inv) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] std::optional<CAttestation> GetAttestation(const uint256& hash) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** A recent certificate by the id it is announced under (CertificateInvId). */
+    [[nodiscard]] CertCPtr GetCertificateById(const uint256& id) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** A recent certificate by the hash of its serialization. */
     [[nodiscard]] CertCPtr GetCertificate(const uint256& hash) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] CertCPtr GetBestCertificate() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] CertCPtr GetCertificateForHeight(int height) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
@@ -139,9 +142,9 @@ private:
     };
 
     enum class Outcome { ACCEPTED, IGNORED, PENDING, INVALID };
-    Outcome AcceptCertificate(const CertCPtr& cert, const uint256& cert_hash, bool verified, std::string* error)
+    Outcome AcceptCertificate(const CertCPtr& cert, bool verified, std::string* error)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    void EnforceIfDue(const CChainLockCert& cert, const uint256& cert_hash, const CBlockIndex* pindex) const;
+    void EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex) const;
     void AddPending(Pending&& pending) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void WriteCertificate(const CChainLockCert& cert) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
@@ -162,14 +165,15 @@ private:
     mutable Mutex m_mutex;
     std::unique_ptr<CDBWrapper> m_db GUARDED_BY(m_mutex);
     CertCPtr m_best_cert GUARDED_BY(m_mutex);
-    //! Recent certificates by hash, for getdata
+    //! Recent certificates by inventory id, for getdata
     std::map<uint256, CertCPtr> m_certs GUARDED_BY(m_mutex);
     std::map<BlockKey, AttestationSet> m_sets GUARDED_BY(m_mutex);
-    //! Recent attestations by hash, for getdata and for AlreadyHave
+    //! Recent attestations by inventory id, for getdata and for AlreadyHave
     std::map<uint256, CAttestation> m_attestations GUARDED_BY(m_mutex);
     //! Which block each member attested at each height: a second block is equivocation
     std::map<std::pair<int, uint256>, uint256> m_member_votes GUARDED_BY(m_mutex);
-    //! Hashes of objects that were rejected or are stale, so they are not requested again
+    //! Inventory ids of objects that are stale, so they are not requested again. An object that
+    //! was invalid is not here: its id also names the valid object another peer may have.
     std::map<uint256, int> m_seen GUARDED_BY(m_mutex);
     //! Objects that name a block this node does not know yet
     std::deque<Pending> m_pending GUARDED_BY(m_mutex);
