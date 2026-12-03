@@ -132,7 +132,22 @@ void CInstantSendManager::AddPendingISLock(const uint256& hash, const instantsen
                  __func__, pendingNoTxInstantSendLocks.size(), hash.ToString(), from);
         return;
     }
+    if (islock->IsP384() && std::ranges::any_of(pendingNoTxInstantSendLocks, [&](const auto& entry) {
+            return entry.second.islock->IsP384() && entry.second.islock->txid == islock->txid;
+        })) {
+        // The hash of a P-384 lock covers its certificate, and any threshold of members makes a
+        // valid one: one verified lock is kept per transaction, not one per certificate.
+        return;
+    }
     pendingNoTxInstantSendLocks.try_emplace(hash, instantsend::PendingISLockFromPeer{from, islock});
+}
+
+bool CInstantSendManager::HasWaitingP384Lock(const uint256& txid) const
+{
+    LOCK(cs_pendingLocks);
+    return std::ranges::any_of(pendingNoTxInstantSendLocks, [&](const auto& entry) {
+        return entry.second.islock->IsP384() && entry.second.islock->txid == txid;
+    });
 }
 
 void CInstantSendManager::TransactionIsRemoved(const CTransactionRef& tx)

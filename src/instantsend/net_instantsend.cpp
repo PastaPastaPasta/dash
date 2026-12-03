@@ -128,9 +128,11 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
 
         // The caller hands over the locks of one scheme with that scheme's quorum type
         const bool is_p384{Consensus::IsLLMQTypeP384(llmq_params.type)};
-        if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.IsLocked(islock->txid))) {
-            // Another certificate for a transaction whose lock this node holds, or verified
-            // earlier in this batch (see ProcessMessage)
+        if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.IsLocked(islock->txid) ||
+                        (!pending.verified && m_is_manager.HasWaitingP384Lock(islock->txid)))) {
+            // Another certificate for a transaction whose lock this node holds (installed, or
+            // verified and waiting for the transaction), or verified earlier in this batch (see
+            // ProcessMessage)
             data->redundant.emplace(hash);
             continue;
         }
@@ -195,6 +197,7 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
                      : recovered_sig.sig.Get() == sig)) {
             data->alreadyVerified++;
             data->checked.emplace(hash);
+            if (is_p384) data->p384_locked_txids.emplace(islock->txid);
             continue;
         }
 
@@ -339,7 +342,7 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
         // just before the switch can arrive just after it.
         return;
     }
-    if (islock->IsP384() && m_is_manager.IsLocked(islock->txid)) {
+    if (islock->IsP384() && (m_is_manager.IsLocked(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid))) {
         // Any threshold of members makes a valid certificate and a member can make any number of
         // proofs, so there are many valid locks of one transaction. They say the same thing: once
         // one is held the others are not worth their verification.
@@ -415,8 +418,16 @@ Uint256HashSet NetInstantSend::ProcessPendingInstantSendLocks(
 
 void NetInstantSend::ProcessPendingISLocks(std::vector<instantsend::PendingISLockEntry>&& locks_to_process)
 {
-    // Around the switch to the P-384 scheme locks of both versions can be pending. Each goes to
-    // the quorum type of its version.
+    // A lock is taken only from the scheme that signs at this node's tip. That holds for a lock
+    // that was received before the tip reached the last block before the exclusive stage and
+    // is still waiting here, for its verification or for its transaction: a BLS lock that was
+    // not installed by then is not installed. (Otherwise whoever can forge BLS signatures
+    // could go on locking transactions by naming a quorum of before the switch.)
+    {
+        const bool p384_signs{Consensus::IsLLMQTypeP384(WITH_LOCK(::cs_main, return llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman)))};
+        std::erase_if(locks_to_process, [&](const auto& pending) { return pending.islock->IsP384() != p384_signs; });
+        if (locks_to_process.empty()) return;
+    }
     if (const auto p384_begin{std::stable_partition(locks_to_process.begin(), locks_to_process.end(),
                                                     [](const auto& pending) { return !pending.islock->IsP384(); })};
         p384_begin != locks_to_process.end()) {
