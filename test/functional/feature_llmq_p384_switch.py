@@ -390,6 +390,20 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert_equal(revived['PoSeBanHeight'], -1)
         assert_equal(revived['pubKeyOperatorP384'], new_p384['public'])
 
+        self.log.info("A miner that holds a service update and a handover of one masternode builds a block that is valid")
+        # in a block the two are valid in one order only (test_same_block_authority): the miner puts
+        # what the operator key signed first, and the block it makes passes its own validation
+        handover = node.protx('update_registrar', mns[3].proTxHash, node.bls('generate')['public'], "", "", self.fee())
+        service = node.protx('update_service', mns[3].proTxHash, [f'127.0.0.5:{mns[3].nodePort}'], new_p384['secret'], "", self.fee())
+        assert_equal(set(node.getrawmempool()), {handover, service})
+        self.bump_mocktime(10 * 60 + 1, nodes=[n for i, n in enumerate(self.nodes) if i not in self.left_behind])
+        mined = node.getblock(self.generate(node, 1, sync_fun=self.sync_connected)[0])['tx']
+        assert mined.index(service) < mined.index(handover)
+        # the handover came last: the new operator has no P-384 key yet and has to announce its service
+        handed_over = self.state(mns[3])
+        assert handed_over['PoSeBanHeight'] > 0
+        assert 'pubKeyOperatorP384' not in handed_over
+
     def test_mnauth(self):
         node = self.nodes[0]
         mns = self.mninfo

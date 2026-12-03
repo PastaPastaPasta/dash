@@ -94,11 +94,13 @@ class LLMQP384Test(DashTestFramework):
         self.test_signing(quorum_hash)
         self.test_shadow_chainlocks(quorum_hash)
         self.test_coinbase_rules()
+        side_chainlock = self.sign_a_block_the_chain_leaves_behind()
         self.test_exclusive_chainlocks(quorum_hash)
         self.test_chainlock_of_an_unconnected_branch()
         self.test_no_bls_commitment_in_the_exclusive_stage()
         self.test_exclusive_ehf(quorum_hash)
         self.test_last_bls_chainlock_after_restart()
+        self.test_late_bls_chainlock(side_chainlock)
 
     def test_before_activation(self):
         node = self.nodes[0]
@@ -505,6 +507,66 @@ class LLMQP384Test(DashTestFramework):
         self.wait_until(lambda: self.has_chainlock(restarted) and
                         restarted.getbestchainlock().get('signature') == last_bls['signature'], timeout=30)
         assert_equal(restarted.getbestchainlock()['height'], EXCLUSIVE_HEIGHT - 1)
+
+    def sign_a_block_the_chain_leaves_behind(self):
+        """A block before the exclusive stage that the BLS quorum signs as a ChainLock and that the
+        chain then leaves behind: what a BLS ChainLock of another history looks like."""
+        node = self.nodes[0]
+        member = self.mninfo[0].get_node(self)
+        assert node.getblockcount() + 4 < EXCLUSIVE_HEIGHT
+        self.isolate_node(0)
+        side = self.generate(node, 1, sync_fun=self.no_op)[0]
+        height = node.getblockcount()
+        # The members sign a request when they are asked. No masternode has a block at this height
+        # yet, and none will sign another block at it.
+        request_id = hash256(ser_string(b"clsig") + struct.pack("<i", height))[::-1].hex()
+        for mn in self.mninfo:
+            mn.get_node(self).quorum('sign', 100, request_id, side)
+        self.wait_for_recovered_sig(request_id, side)
+        signature = member.quorum('getrecsig', 100, request_id, side)['sig']
+        self.bump_mocktime(1, nodes=self.nodes[1:])
+        self.generate(self.nodes[1], 2, sync_fun=lambda: self.sync_blocks(self.nodes[1:]))
+        self.reconnect_isolated_node(0, 1)
+        for i in range(2, self.num_nodes):
+            self.connect_nodes(i, 0)
+        self.sync_blocks()
+        assert node.getblockhash(height) != side
+        return {'height': height, 'blockhash': side, 'signature': signature}
+
+    def test_late_bls_chainlock(self, side):
+        """Once a P-384 ChainLock decides, a BLS ChainLock that a node learns late decides nothing. It
+        is kept as the last BLS ChainLock, which the coinbase carries, if its block is an ancestor
+        of the locked block, and not otherwise: a miner that kept another would build a block
+        that its own validation refuses."""
+        node = self.nodes[0]
+        best = self.nodes[1].getbestchainlock()
+        assert_equal((best['deciding'], best['height']), ('p384tvrf', EXCLUSIVE_HEIGHT - 1))
+        assert side['height'] < EXCLUSIVE_HEIGHT - 1
+        self.log.info("A node that holds no BLS ChainLock gets one of a block of another history after the P-384 ChainLock: not kept")
+        # the node starts again cut off and holds no ChainLock at all; the side block is in its index
+        self.restart_node(0, extra_args=node.extra_args + ["-networkactive=0"])
+        assert not self.has_chainlock(node)
+        assert_equal(node.submitchainlock(best['p384']['blockhash'], best['p384']['proof'], best['p384']['height']), best['p384']['height'])
+        assert 'signature' not in node.getbestchainlock()
+        assert_equal(node.verifychainlock(side['blockhash'], side['signature'], side['height']), True)
+        assert node.submitchainlock(side['blockhash'], side['signature'], side['height']) < side['height']
+        assert 'signature' not in node.getbestchainlock()
+
+        self.log.info("The BLS ChainLock of an ancestor of the locked block is kept as the last BLS ChainLock")
+        assert_equal(node.submitchainlock(best['blockhash'], best['signature'], best['height']), EXCLUSIVE_HEIGHT - 1)
+        kept = node.getbestchainlock()
+        assert_equal((kept['blockhash'], kept['signature'], kept['deciding']), (best['blockhash'], best['signature'], 'p384tvrf'))
+        assert_equal(kept['p384']['blockhash'], best['p384']['blockhash'])
+        # and it is what the node puts into the coinbase of a block it mines
+        tip = self.generate(node, 1, sync_fun=self.no_op)[0]
+        cbtx = node.getblock(tip, 2)['tx'][0]['cbTx']
+        assert_equal(cbtx['bestCLSignature'], best['signature'])
+        assert_equal(node.getblockcount() - 1 - cbtx['bestCLHeightDiff'], EXCLUSIVE_HEIGHT - 1)
+
+        node.setnetworkactive(True)
+        for i in range(1, self.num_nodes):
+            self.connect_nodes(i, 0)
+        self.sync_blocks()
 
     def has_chainlock(self, node):
         try:

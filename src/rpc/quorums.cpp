@@ -1467,7 +1467,7 @@ static RPCHelpMan submitchainlock()
     CHECK_NONFATAL(node.chainlocks);
     const bool is_p384{IsP384ChainLockProof(request.params[1].get_str())};
     const auto best_height = [&] {
-        return is_p384 ? node.chainlocks->GetBestP384Chainlock().first.getHeight() : node.chainlocks->GetBestChainLock().getHeight();
+        return is_p384 ? node.chainlocks->GetBestP384Chainlock().first.getHeight() : node.chainlocks->GetBestBLSChainlock().getHeight();
     };
     const int32_t bestCLHeight = best_height();
     if (nBlockHeight <= bestCLHeight) return bestCLHeight;
