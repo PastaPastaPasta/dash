@@ -1,0 +1,2879 @@
+{
+ "inventory": {
+  "1": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "120": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "16": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "17": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "18": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "2": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "20": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "21": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "22": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "23": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "24": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "25": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "250": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "26": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "27": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "28": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "29": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "3": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "30": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "31": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "32": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "33": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "34": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": false,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "4": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "5": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    },
+    "inv": {
+     "asked": false,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  },
+  "6": {
+   "blocksonly": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   },
+   "relay": {
+    "getdata": {
+     "asked": false,
+     "connected": true,
+     "notfound": true,
+     "score": 0
+    },
+    "inv": {
+     "asked": true,
+     "connected": true,
+     "notfound": false,
+     "score": 0
+    }
+   }
+  }
+ },
+ "messages": {
+  "addr": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "addr",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "addr",
+    "score": 0
+   }
+  },
+  "addrv2": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "addrv2",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "addrv2",
+    "score": 0
+   }
+  },
+  "block": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "block",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "block",
+    "score": 0
+   }
+  },
+  "blocktxn": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "blocktxn",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "blocktxn",
+    "score": 0
+   }
+  },
+  "cfcheckpt": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "cfcheckpt",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "cfcheckpt",
+    "score": 0
+   }
+  },
+  "cfheaders": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "cfheaders",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "cfheaders",
+    "score": 0
+   }
+  },
+  "cfilter": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "cfilter",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "cfilter",
+    "score": 0
+   }
+  },
+  "clsig": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "clsig",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "clsig",
+    "score": 0
+   }
+  },
+  "cmpctblock": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "cmpctblock",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "cmpctblock",
+    "score": 0
+   }
+  },
+  "dsa": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dsa",
+    "score": 0
+   }
+  },
+  "dsc": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dsc",
+    "score": 0
+   }
+  },
+  "dsf": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dsf",
+    "score": 0
+   }
+  },
+  "dsi": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dsi",
+    "score": 0
+   }
+  },
+  "dsq": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dsq",
+    "score": 0
+   }
+  },
+  "dss": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dss",
+    "score": 0
+   }
+  },
+  "dssu": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dssu",
+    "score": 0
+   }
+  },
+  "dstx": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "dstx",
+    "score": 0
+   }
+  },
+  "filteradd": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   }
+  },
+  "filterclear": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "filterclear",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "filterclear",
+    "score": 0
+   }
+  },
+  "filterload": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   }
+  },
+  "getaddr": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getaddr",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getaddr",
+    "score": 0
+   }
+  },
+  "getblocks": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getblocks",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getblocks",
+    "score": 0
+   }
+  },
+  "getblocktxn": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getblocktxn",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getblocktxn",
+    "score": 0
+   }
+  },
+  "getcfcheckpt": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getcfcheckpt",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getcfcheckpt",
+    "score": 0
+   }
+  },
+  "getcfheaders": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getcfheaders",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getcfheaders",
+    "score": 0
+   }
+  },
+  "getcfilters": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getcfilters",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getcfilters",
+    "score": 0
+   }
+  },
+  "getdata": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getdata",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getdata",
+    "score": 0
+   }
+  },
+  "getheaders": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getheaders",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getheaders",
+    "score": 0
+   }
+  },
+  "getheaders2": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getheaders2",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getheaders2",
+    "score": 0
+   }
+  },
+  "getmnlistd": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getmnlistd",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getmnlistd",
+    "score": 0
+   }
+  },
+  "getqrinfo": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   }
+  },
+  "getsporks": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "getsporks",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "getsporks",
+    "score": 0
+   }
+  },
+  "govobj": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "govobj",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "govobj",
+    "score": 0
+   }
+  },
+  "govobjvote": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "govobjvote",
+    "score": 0
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   }
+  },
+  "govsync": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "govsync",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "govsync",
+    "score": 0
+   }
+  },
+  "headers": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "headers",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "headers",
+    "score": 0
+   }
+  },
+  "headers2": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "headers2",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "headers2",
+    "score": 0
+   }
+  },
+  "inv": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "inv",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "inv",
+    "score": 0
+   }
+  },
+  "isdlock": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "isdlock",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "isdlock",
+    "score": 0
+   }
+  },
+  "mempool": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "mempool",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "mempool",
+    "score": 0
+   }
+  },
+  "merkleblock": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "merkleblock",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "merkleblock",
+    "score": 0
+   }
+  },
+  "mnauth": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "mnauth",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "mnauth",
+    "score": 0
+   }
+  },
+  "mnauthp384": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   }
+  },
+  "mnlistdiff": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   }
+  },
+  "notfound": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "notfound",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "notfound",
+    "score": 0
+   }
+  },
+  "p384clsig": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   }
+  },
+  "ping": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "ping",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "ping",
+    "score": 0
+   }
+  },
+  "platformban": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "platformban",
+    "score": 0
+   }
+  },
+  "pong": {
+   "blocksonly": {
+    "connected": true,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": null,
+    "score": 0
+   }
+  },
+  "qbp384sigs": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   }
+  },
+  "qbsigs": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qbsigs",
+    "score": 0
+   }
+  },
+  "qcomplaint": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qcomplaint",
+    "score": 10
+   }
+  },
+  "qcontrib": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qcontrib",
+    "score": 10
+   }
+  },
+  "qdata": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qdata",
+    "score": 10
+   }
+  },
+  "qfcommit": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "qfcommit",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qfcommit",
+    "score": 0
+   }
+  },
+  "qgetdata": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qgetdata",
+    "score": 10
+   }
+  },
+  "qgetsigs": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qgetsigs",
+    "score": 0
+   }
+  },
+  "qjustify": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qjustify",
+    "score": 10
+   }
+  },
+  "qpcommit": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qpcommit",
+    "score": 10
+   }
+  },
+  "qrinfo": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   }
+  },
+  "qsendrecsigs": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qsendrecsigs",
+    "score": 0
+   }
+  },
+  "qsigrec": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qsigrec",
+    "score": 0
+   }
+  },
+  "qsigsesann": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qsigsesann",
+    "score": 0
+   }
+  },
+  "qsigshare": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qsigshare",
+    "score": 0
+   }
+  },
+  "qsigsinv": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qsigsinv",
+    "score": 0
+   }
+  },
+  "qwatch": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "qwatch",
+    "score": 10
+   }
+  },
+  "sendaddrv2": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   }
+  },
+  "sendcmpct": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "sendcmpct",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "sendcmpct",
+    "score": 0
+   }
+  },
+  "senddsq": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "senddsq",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "senddsq",
+    "score": 0
+   }
+  },
+  "sendheaders": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "sendheaders",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "sendheaders",
+    "score": 0
+   }
+  },
+  "sendheaders2": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "sendheaders2",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "sendheaders2",
+    "score": 0
+   }
+  },
+  "sendtxrcncl": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "sendtxrcncl",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "sendtxrcncl",
+    "score": 0
+   }
+  },
+  "spork": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   },
+   "relay": {
+    "connected": false,
+    "counted": null,
+    "score": 100
+   }
+  },
+  "ssc": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "ssc",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "ssc",
+    "score": 0
+   }
+  },
+  "tx": {
+   "blocksonly": {
+    "connected": false,
+    "counted": null,
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "tx",
+    "score": 0
+   }
+  },
+  "verack": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "verack",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "verack",
+    "score": 0
+   }
+  },
+  "version": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "version",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "version",
+    "score": 0
+   }
+  },
+  "zzunknown": {
+   "blocksonly": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   },
+   "relay": {
+    "connected": true,
+    "counted": "*other*",
+    "score": 0
+   }
+  }
+ },
+ "transactions": {
+  "0/1": {
+   "block": [
+    "bad-cb-payee",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "accepted"
+  },
+  "0/10000": {
+   "block": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "mempool": "accepted"
+  },
+  "0/10001": {
+   "block": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "mempool": "accepted"
+  },
+  "0/119999": {
+   "block": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "mempool": "accepted"
+  },
+  "0/120000": {
+   "block": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "mempool": "accepted"
+  },
+  "0/120001": {
+   "block": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "mempool": "accepted"
+  },
+  "0/9999": {
+   "block": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "duplicate-invalid",
+    "invalid"
+   ],
+   "mempool": "accepted"
+  },
+  "1/1": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "1/10000": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "1/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "1/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "1/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "1/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "1/9999": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "10/1": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "10/10000": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "10/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "10/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "10/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "10/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "10/9999": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "11/1": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "11/10000": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "11/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "11/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "11/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "11/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "11/9999": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "12/1": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "12/10000": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "12/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "12/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "12/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "12/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "12/9999": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "18/1": {
+   "block": [
+    "bad-txns-type",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-txns-type"
+  },
+  "18/10000": {
+   "block": [
+    "bad-txns-type",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-txns-type"
+  },
+  "18/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "18/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "18/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "18/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "18/9999": {
+   "block": [
+    "bad-txns-type",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-txns-type"
+  },
+  "2/1": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "2/10000": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "2/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "2/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "2/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "2/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "2/9999": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "250/1": {
+   "block": [
+    "bad-txns-type",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-txns-type"
+  },
+  "250/10000": {
+   "block": [
+    "bad-txns-type",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-txns-type"
+  },
+  "250/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "250/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "250/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "250/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "250/9999": {
+   "block": [
+    "bad-txns-type",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-txns-type"
+  },
+  "3/1": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "3/10000": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "3/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "3/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "3/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "3/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "3/9999": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "4/1": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "4/10000": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "4/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "4/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "4/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "4/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "4/9999": {
+   "block": [
+    "bad-protx-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-protx-payload"
+  },
+  "5/1": {
+   "block": [
+    "bad-cbtx-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-cbtx-invalid"
+  },
+  "5/10000": {
+   "block": [
+    "bad-cbtx-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-cbtx-invalid"
+  },
+  "5/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "5/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "5/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "5/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "5/9999": {
+   "block": [
+    "bad-cbtx-invalid",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-cbtx-invalid"
+  },
+  "6/1": {
+   "block": [
+    "bad-qc-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "qc-not-allowed"
+  },
+  "6/10000": {
+   "block": [
+    "bad-qc-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "qc-not-allowed"
+  },
+  "6/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "6/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "6/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "6/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "6/9999": {
+   "block": [
+    "bad-qc-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "qc-not-allowed"
+  },
+  "7/1": {
+   "block": [
+    "bad-mnhf-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-mnhf-payload"
+  },
+  "7/10000": {
+   "block": [
+    "bad-mnhf-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-mnhf-payload"
+  },
+  "7/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "7/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "7/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "7/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "7/9999": {
+   "block": [
+    "bad-mnhf-payload",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-mnhf-payload"
+  },
+  "8/1": {
+   "block": [
+    "bad-assetlocktx-no-return",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-assetlocktx-no-return"
+  },
+  "8/10000": {
+   "block": [
+    "bad-assetlocktx-no-return",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-assetlocktx-no-return"
+  },
+  "8/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "8/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "8/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "8/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "8/9999": {
+   "block": [
+    "bad-assetlocktx-no-return",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-assetlocktx-no-return"
+  },
+  "9/1": {
+   "block": [
+    "bad-assetunlocktx-have-input",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-assetunlocktx-payload"
+  },
+  "9/10000": {
+   "block": [
+    "bad-assetunlocktx-have-input",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-assetunlocktx-payload"
+  },
+  "9/10001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "9/119999": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "9/120000": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "9/120001": {
+   "block": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-payload-oversize",
+    "absent"
+   ],
+   "mempool": "bad-txns-payload-oversize"
+  },
+  "9/9999": {
+   "block": [
+    "bad-assetunlocktx-have-input",
+    "invalid"
+   ],
+   "block after a transaction that is not final": [
+    "bad-txns-nonfinal",
+    "invalid"
+   ],
+   "mempool": "bad-assetunlocktx-payload"
+  }
+ }
+}

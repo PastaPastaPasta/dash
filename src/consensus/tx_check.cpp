@@ -9,6 +9,7 @@
 #include <consensus/amount.h>
 #include <primitives/transaction.h>
 #include <consensus/validation.h>
+#include <llmq/params.h>
 
 bool CheckTransaction(const CTransaction& tx, TxValidationState& state)
 {
@@ -30,10 +31,14 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state)
     // Size limits
     if (::GetSerializeSize(TX_NO_WITNESS(tx)) > MAX_LEGACY_BLOCK_SIZE)
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-oversize");
-    // The types that can carry P-384 quorum objects get the larger bound here. Until the P-384
-    // deployment is active, ContextualCheckTransaction() holds them to MAX_TX_EXTRA_PAYLOAD as well.
-    const bool can_carry_p384{tx.nType == TRANSACTION_COINBASE || tx.nType == TRANSACTION_QUORUM_COMMITMENT ||
-                              tx.nType == TRANSACTION_MNHF_SIGNAL || tx.nType == TRANSACTION_ASSET_UNLOCK};
+    // Where the P-384 deployment can activate, the types that can carry P-384 quorum objects get
+    // the larger bound here, and until the deployment is active ContextualCheckTransaction() holds
+    // them to MAX_TX_EXTRA_PAYLOAD as well. Where it cannot activate the bound is what it always
+    // was, and it is applied here as it always was: a block that breaks it fails before its
+    // header is stored.
+    const bool can_carry_p384{Consensus::P384Possible() &&
+                              (tx.nType == TRANSACTION_COINBASE || tx.nType == TRANSACTION_QUORUM_COMMITMENT ||
+                               tx.nType == TRANSACTION_MNHF_SIGNAL || tx.nType == TRANSACTION_ASSET_UNLOCK)};
     if (tx.vExtraPayload.size() > (can_carry_p384 ? MAX_TX_EXTRA_PAYLOAD_P384 : MAX_TX_EXTRA_PAYLOAD))
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-payload-oversize");
 

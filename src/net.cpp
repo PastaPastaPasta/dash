@@ -4772,6 +4772,10 @@ CNode::CNode(NodeId idIn,
     if (inbound_onion) assert(conn_type_in == ConnectionType::INBOUND);
 
     for (const auto& msg : ALL_NET_MESSAGE_TYPES) {
+        // Counted with the other unknown messages where the P-384 deployment cannot activate
+        if (!Consensus::P384Possible() && (msg == NetMsgType::QBP384SHARES || msg == NetMsgType::P384CLSIG || msg == NetMsgType::MNAUTHP384)) {
+            continue;
+        }
         mapRecvBytesPerMsgType[msg] = 0;
     }
     mapRecvBytesPerMsgType[NET_MESSAGE_TYPE_OTHER] = 0;

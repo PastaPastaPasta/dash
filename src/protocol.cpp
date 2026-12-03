@@ -5,6 +5,7 @@
 
 #include <protocol.h>
 
+#include <llmq/params.h>
 #include <common/system.h>
 
 #include <algorithm>
@@ -204,7 +205,8 @@ const char* CInv::GetCommandInternal() const
         case MSG_QUORUM_PREMATURE_COMMITMENT:   return NetMsgType::QPCOMMITMENT;
         case MSG_QUORUM_RECOVERED_SIG:          return NetMsgType::QSIGREC;
         case MSG_CLSIG:                         return NetMsgType::CLSIG;
-        case MSG_P384_CLSIG:                    return NetMsgType::P384CLSIG;
+        // an unknown type where the P-384 deployment cannot activate
+        case MSG_P384_CLSIG:                    return Consensus::P384Possible() ? NetMsgType::P384CLSIG : nullptr;
         case MSG_ISDLOCK:                       return NetMsgType::ISDLOCK;
         case MSG_DSQ:                           return NetMsgType::DSQUEUE;
         case MSG_PLATFORM_BAN:                  return NetMsgType::PLATFORMBAN;
@@ -237,6 +239,8 @@ std::string CInv::ToString() const
 
 bool NetMessageViolatesBlocksOnly(const std::string& msg_type)
 {
+    // an unknown message where the P-384 deployment cannot activate
+    if (msg_type == NetMsgType::QBP384SHARES && !Consensus::P384Possible()) return false;
     return netMessageTypesViolateBlocksOnlySet.find(msg_type) != netMessageTypesViolateBlocksOnlySet.end();
 }
 

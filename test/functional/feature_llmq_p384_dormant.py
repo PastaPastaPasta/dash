@@ -13,21 +13,43 @@ offered to two nodes, as a transaction for the mempool and inside a block:
   build answers: the two then answer alike.
 - node 1 runs a network on which the deployment is scheduled and far from active. There the
   forms are known to the parser, and every one of them must still be refused.
+
+The table has the forms somebody thought of. The sweep that follows it does not depend on
+that. From the source tree it takes every P2P message name, every inventory type, every
+special transaction type and every payload size limit, and offers each to a node on a network
+where the deployment cannot activate (messages and inventory also to a blocks-only node; each
+transaction type with payloads at and around each limit, for the mempool, in a block, and in
+a block behind a transaction that is not final). What the node does with each (whether the
+peer stays connected, what it is scored, how the message is counted, whether the object is
+asked for, the reject reason, the status of the block's chain tip) is compared with what a
+build of the branch's base did: test/functional/data/p384_dormant_reference.json. A name or
+type the reference does not have, because the base does not, must get the answer the base
+gives to one it does not know.
+
+The reference is written by this test, run against the base:
+  P384_DORMANT_DEVELOP=1 P384_DORMANT_WRITE=1 DASHD=<dashd of the base> DASHCLI=<its dash-cli> <this test>
+Without P384_DORMANT_WRITE that run compares the base with the reference instead.
 """
 
 import copy
+import hashlib
+import json
 import os
+import re
 from io import BytesIO
 
 from test_framework.messages import (
     CBlock,
     CFinalCommitmentPayload,
+    CInv,
     COIN,
     COutPoint,
     CTransaction,
     CTxIn,
     CTxOut,
     msg_generic,
+    msg_getdata,
+    msg_inv,
     msg_isdlock,
     ser_compact_size,
     ser_uint256,
@@ -39,6 +61,10 @@ from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 DEVELOP = os.environ.get("P384_DORMANT_DEVELOP") == "1"
+WRITE_REFERENCE = DEVELOP and os.environ.get("P384_DORMANT_WRITE") == "1"
+# what stands for a message name, an inventory type and a transaction type that nobody knows
+UNKNOWN_MESSAGE = "zzunknown"
+UNKNOWN_TYPE = 250
 LLMQ_P384_CHAINLOCKS = 120
 P384_AUTH_FLAG = 0x100
 
@@ -49,12 +75,13 @@ class P384DormantTest(DashTestFramework):
 
     def set_test_params(self):
         # one masternode, so that a transaction for a masternode gets as far as the check of who signed it
+        # (the node before the masternode is started again for the sweep, as a node that relays no transactions)
         if DEVELOP:
-            self.set_dash_test_params(2, 1, [[], []])
+            self.set_dash_test_params(3, 1, [[], [], []])
         else:
             # scheduled, and not active within this test
             scheduled = ["-vbparams=p384tvrf:0:999999999999:100000:10:8:6:5:0", "-p384tvrfdelays=8:16:40:12:80:1"]
-            self.set_dash_test_params(3, 1, [[], scheduled, []])
+            self.set_dash_test_params(4, 1, [[], scheduled, [], []])
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -200,6 +227,7 @@ class P384DormantTest(DashTestFramework):
         assert all('p384' not in name for name in node.quorum('list'))
         node.disconnect_p2ps()
         if DEVELOP:
+            self.test_sweep()
             return
 
         self.log.info("Where the deployment is scheduled and not active, every form is refused in a block")
@@ -229,6 +257,151 @@ class P384DormantTest(DashTestFramework):
             refused[name] = self.in_block(scheduled, tx, coinbase_payload=coinbase_forms.get(name), hashed_payload_bytes=hashed)
             self.log.info(f"  {name}: block {refused[name]}")
         assert_equal(refused, expected)
+        self.test_sweep()
+
+    # ---- the sweep ----
+
+    def source(self, *path):
+        with open(os.path.join(self.config["environment"]["SRCDIR"], *path), encoding='utf8') as f:
+            return f.read()
+
+    def probe(self, node, send, name=None):
+        """A fresh peer sends something. Returns the peer, whether it is still connected, what it
+        was scored and, for a message called `name`, the name its bytes were counted under."""
+        known = {p['id'] for p in node.getpeerinfo()}
+        peer = node.add_p2p_connection(P2PInterface())
+        [peer_id] = {p['id'] for p in node.getpeerinfo()} - known
+        before = next(p for p in node.getpeerinfo() if p['id'] == peer_id)['bytesrecv_per_msg']
+        with open(node.debug_log_path, 'rb') as log:
+            log.seek(0, os.SEEK_END)
+            send(peer)
+            try:
+                peer.sync_with_ping(timeout=10)
+            except Exception:
+                pass
+            if not peer.is_connected:
+                peer.wait_for_disconnect()
+            written = log.read().decode('utf8', errors='replace')
+        score = sum(int(to) - int(was) for was, to in re.findall(rf"Misbehaving: peer={peer_id} \((\d+) -> (\d+)\)", written))
+        answer = {"connected": peer.is_connected, "score": score}
+        after = [p for p in node.getpeerinfo() if p['id'] == peer_id]
+        if name is not None:
+            # (a pong is sent by the test's peer anyway, so its own count says nothing)
+            now = after[0]['bytesrecv_per_msg'] if after else {}
+            answer["counted"] = next((n for n in (name, '*other*') if name != 'pong' and now.get(n, 0) > before.get(n, 0)), None)
+        return peer, answer
+
+    def observe(self):
+        node = self.nodes[0]
+        # a node that relays no transactions, on a network where the deployment cannot activate
+        index = 1 if DEVELOP else 2
+        blocksonly = self.nodes[index]
+        self.restart_node(index, extra_args=self.extra_args[index] + ["-blocksonly"])
+        junk = bytes(8)
+        seen = {}
+
+        messages = sorted(set(re.findall(r'inline constexpr const char\* \w+\{"(\w+)"\};', self.source('src', 'protocol.h'))))
+        assert len(messages) > 60 and "qbp384sigs" in messages and "version" in messages
+        seen["messages"] = {}
+        for name in messages + [UNKNOWN_MESSAGE]:
+            seen["messages"][name] = {}
+            for kind, target in (("relay", node), ("blocksonly", blocksonly)):
+                _, seen["messages"][name][kind] = self.probe(target, lambda peer: peer.send_message(msg_generic(name.encode(), junk)), name)
+                target.disconnect_p2ps()
+
+        inv_types = sorted({int(n) for n in re.findall(r'\bMSG_\w+\s*=\s*(\d+),', self.source('src', 'protocol.h'))})
+        assert len(inv_types) > 20 and 120 in inv_types
+        seen["inventory"] = {}
+        for inv_type in inv_types + [UNKNOWN_TYPE]:
+            item = CInv(inv_type, int.from_bytes(hashlib.sha256(b"p384 dormant %d" % inv_type).digest(), 'little'))
+            seen["inventory"][str(inv_type)] = {}
+            for kind, target in (("relay", node), ("blocksonly", blocksonly)):
+                answers = {}
+                for message_name, message in (("inv", msg_inv([item])), ("getdata", msg_getdata([item]))):
+                    peer, answer = self.probe(target, lambda peer: peer.send_message(message))
+                    # whether the node asked for what was announced, and whether it said it does not have what was asked for
+                    answer["asked"] = any(i.hash == item.hash for i in getattr(peer.last_message.get("getdata"), "inv", []))
+                    answer["notfound"] = "notfound" in peer.last_message
+                    answers[message_name] = answer
+                    target.disconnect_p2ps()
+                seen["inventory"][str(inv_type)][kind] = answers
+
+        tx_types = sorted({int(n) for n in re.findall(r'\bTRANSACTION_\w+\s*=\s*(\d+),', self.source('src', 'primitives', 'transaction.h'))})
+        assert len(tx_types) > 10 and 18 in tx_types
+        limits = sorted({int(n) for n in re.findall(r'\bMAX_TX_EXTRA_PAYLOAD\w*\s*=\s*(\d+);', self.source('src', 'consensus', 'consensus.h'))})
+        assert_equal(limits[0], 10000)
+        assert len(limits) >= 2
+        sizes = sorted({1} | {limit + d for limit in limits for d in (-1, 0, 1)})
+        utxo = self.coins.pop()
+        not_final = CTransaction()
+        not_final.vin = [CTxIn(COutPoint(0x1234, 0), nSequence=0)]
+        not_final.vout = [CTxOut(1000, b'\x51')]
+        not_final.nLockTime = 400000000 - 1
+        seen["transactions"] = {}
+        for tx_type in tx_types + [UNKNOWN_TYPE]:
+            for size in sizes:
+                tx = CTransaction()
+                tx.nVersion = 3
+                tx.nType = tx_type
+                tx.vin = [CTxIn(COutPoint(int(utxo['txid'], 16), utxo['vout']))]
+                tx.vout = [CTxOut(int(utxo['amount'] * COIN) - 100000, bytes.fromhex(utxo['scriptPubKey']))]
+                tx.vExtraPayload = bytes(size)
+                tx_hex = node.signrawtransactionwithwallet(tx.serialize().hex())['hex']
+                seen["transactions"][f"{tx_type}/{size}"] = {
+                    "mempool": node.testmempoolaccept([tx_hex])[0].get('reject-reason', 'accepted'),
+                    "block": self.block_answer(node, [tx_hex]),
+                    "block after a transaction that is not final": self.block_answer(node, [not_final.serialize().hex(), tx_hex]),
+                }
+        return seen
+
+    def block_answer(self, node, txs):
+        """What the node says to the next block with these transactions, and what becomes of the block's chain tip."""
+        block = copy.deepcopy(self.template)
+        for tx_hex in txs:
+            tx = CTransaction()
+            tx.deserialize(BytesIO(bytes.fromhex(tx_hex)))
+            tx.rehash()
+            block.vtx.append(tx)
+        block.hashMerkleRoot = block.calc_merkle_root()
+        block.solve()
+        tip = node.getbestblockhash()
+        reason = node.submitblock(block.serialize().hex())
+        if node.getbestblockhash() != tip:
+            node.invalidateblock(block.hash)
+            assert_equal(node.getbestblockhash(), tip)
+            reason = "accepted"
+        status = [t['status'] for t in node.getchaintips() if t['hash'] == block.hash]
+        return [reason, status[0] if status else "absent"]
+
+    def test_sweep(self):
+        self.log.info("Every message, inventory type and transaction type of the source tree gets the answer the base gives")
+        path = os.path.join(self.config["environment"]["SRCDIR"], 'test', 'functional', 'data', 'p384_dormant_reference.json')
+        seen = self.observe()
+        counts = {section: len(entries) for section, entries in seen.items()}
+        self.log.info(f"  offered: {counts}")
+        if WRITE_REFERENCE:
+            with open(path, 'w', encoding='utf8') as f:
+                json.dump(seen, f, indent=1, sort_keys=True)
+                f.write("\n")
+            self.log.info(f"  reference written to {path}")
+            return
+        with open(path, encoding='utf8') as f:
+            reference = json.load(f)
+        unknown = {"messages": UNKNOWN_MESSAGE, "inventory": str(UNKNOWN_TYPE)}
+        differences = []
+        for section, entries in seen.items():
+            for key, answer in entries.items():
+                expected = reference[section].get(key)
+                if expected is None:
+                    # the base does not know it: the answer it gives to what it does not know
+                    stand_in = unknown.get(section) or f"{UNKNOWN_TYPE}/{key.split('/')[1]}"
+                    expected = json.loads(json.dumps(reference[section][stand_in]).replace(f'"{UNKNOWN_MESSAGE}"', f'"{key}"'))
+                    self.log.info(f"  {section} {key}: not in the reference, compared with {stand_in}")
+                if answer != expected:
+                    differences.append(f"{section} {key}: {json.dumps(answer, sort_keys=True)} where the base has {json.dumps(expected, sort_keys=True)}")
+        for difference in differences:
+            self.log.error("  " + difference)
+        assert not differences, f"{len(differences)} answers differ from the base's"
 
 
 if __name__ == '__main__':
