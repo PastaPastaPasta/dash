@@ -94,4 +94,4 @@ int dash_p384_ecdsa_verify(const uint8_t digest[48], const uint8_t pubkey_xy[96]
 }
 #endif
 
-#endif /* BITCOIN_P384_BACKEND_H */
+#endif // BITCOIN_P384_BACKEND_H

@@ -53,6 +53,7 @@ EXPECTED_DASH_CIRCULAR_DEPENDENCIES = (
     "instantsend/instantsend -> node/blockstorage -> validation -> txmempool -> instantsend/instantsend",
     "llmq/blockprocessor -> llmq/utils -> llmq/snapshot -> llmq/blockprocessor",
     "llmq/commitment -> llmq/utils -> llmq/snapshot -> llmq/commitment",
+    "llmq/p384_stage -> validation -> llmq/p384_stage",
     "net -> netmessagemaker -> net",
     "netaddress -> netbase -> netaddress",
     "qt/bitcoinaddressvalidator -> qt/guiutil -> qt/bitcoinaddressvalidator",
