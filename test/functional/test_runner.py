@@ -118,6 +118,7 @@ BASE_SCRIPTS = [
     'feature_llmq_p384_p2p.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_ops.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_switch.py', # NOTE: needs dash_hash to pass
+    'feature_llmq_p384_switch_rule.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_dormant.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_shared.py', # NOTE: needs dash_hash to pass
     'feature_llmq_is_retroactive.py', # NOTE: needs dash_hash to pass
