@@ -77,6 +77,7 @@ add_executable(fuzz
   policy_estimator_io.cpp
   poolresource.cpp
   pow.cpp
+  pqattest.cpp
   prevector.cpp
   primitives_transaction.cpp
   process_message.cpp
@@ -127,6 +128,7 @@ target_link_libraries(fuzz
   bitcoin_cli
   bitcoin_node
   bitcoin_common
+  dash_pqattest
   blst
   minisketch
   leveldb

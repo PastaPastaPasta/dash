@@ -1,0 +1,359 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <consensus/validation.h>
+#include <evo/deterministicmns.h>
+#include <evo/dmnstate.h>
+#include <pqattest/attkey.h>
+#include <pqattest/certificate.h>
+#include <pqattest/keystore.h>
+#include <pqattest/protx.h>
+#include <pqattest/pqsig.h>
+#include <pqattest/quorum.h>
+#include <pqattest/registration.h>
+#include <streams.h>
+#include <test/fuzz/FuzzedDataProvider.h>
+#include <test/fuzz/fuzz.h>
+#include <test/fuzz/util.h>
+#include <univalue.h>
+
+#include <algorithm>
+#include <array>
+#include <cassert>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+using namespace pqattest;
+
+namespace {
+const uint256 CHAIN_ID{uint256S("f0f0")};
+
+/** Reads a T from the whole buffer. A T that reads must write back the bytes it was read
+ *  from: every encoding here is canonical. */
+template <typename T>
+std::optional<T> ReadCanonical(Span<const uint8_t> buffer)
+{
+    DataStream stream{buffer};
+    T obj;
+    try {
+        stream >> obj;
+    } catch (const std::ios_base::failure&) {
+        return std::nullopt;
+    }
+    const size_t consumed{buffer.size() - stream.size()};
+    DataStream out{};
+    out << obj;
+    assert(out.size() == consumed);
+    assert(std::equal(out.begin(), out.end(), MakeByteSpan(buffer).begin()));
+    return obj;
+}
+
+void TouchKey(const CAttestationKey& key)
+{
+    (void)key.GetId();
+    (void)key.ToString();
+    (void)key.ToJson();
+    if (!key.IsWellFormed()) return;
+    assert(key.SignatureSize() > 0 && key.SignatureSize() <= MAX_SIGNATURE_SIZE);
+    assert(key.LastHeight() >= key.StartHeight());
+    assert(key.CoversHeights(key.StartHeight(), key.StartHeight()));
+    if (key.GetScheme() == Scheme::XMSS) {
+        assert(key.XmssHeight());
+        assert(*key.LeafForHeight(key.StartHeight()) == XMSS_MANAGEMENT_LEAVES);
+        if (key.StartHeight() > 0) assert(!key.LeafForHeight(key.StartHeight() - 1));
+    } else {
+        assert(!key.LeafForHeight(key.StartHeight()));
+    }
+}
+
+struct TestQuorum {
+    Quorum quorum;
+    //! A valid signature of each member on (HEIGHT, BLOCK)
+    std::vector<std::vector<uint8_t>> sigs;
+    static constexpr int HEIGHT{100};
+    uint256 block{uint256S("b10c")};
+};
+
+/** Three ML-DSA-65 members with fixed keys, threshold two. Built once. */
+const TestQuorum& GetTestQuorum()
+{
+    static const TestQuorum instance{[] {
+        TestQuorum test;
+        test.quorum.params = Consensus::PQQuorumParams{Consensus::LLMQType::LLMQ_PQ_TEST, "fuzz", 3, 2, 8, 1, false};
+        test.quorum.scheme = static_cast<uint8_t>(Scheme::MLDSA65);
+        test.quorum.cycleHeight = 96;
+        const uint256 msg{AttestationHash(CHAIN_ID, TestQuorum::HEIGHT, test.block)};
+        const Span<const uint8_t> context{reinterpret_cast<const uint8_t*>(MLDSA_CONTEXT.data()), MLDSA_CONTEXT.size()};
+        for (uint8_t i = 0; i < 3; ++i) {
+            const std::array<uint8_t, mldsa65::SEED_SIZE> seed{i};
+            const std::array<uint8_t, mldsa65::RND_SIZE> rnd{};
+            std::vector<uint8_t> pubkey, sig;
+            SecureVector seckey;
+            const bool ok{mldsa65::KeyGen(seed, pubkey, seckey) &&
+                          mldsa65::Sign(seckey, Span{msg.begin(), msg.size()}, context, rnd, sig)};
+            assert(ok);
+            auto dmn{std::make_shared<CDeterministicMN>(i)};
+            dmn->proTxHash = uint256{static_cast<uint8_t>(i + 1)};
+            dmn->pdmnState = std::make_shared<CDeterministicMNState>();
+            test.quorum.members.push_back(
+                {dmn, std::make_shared<const CAttestationKey>(static_cast<uint8_t>(Scheme::MLDSA65), 0, pubkey)});
+            test.sigs.push_back(std::move(sig));
+        }
+        return test;
+    }()};
+    return instance;
+}
+} // namespace
+
+FUZZ_TARGET(pqattest_deserialize)
+{
+    if (buffer.empty()) return;
+    const uint8_t which{buffer[0]};
+    const Span<const uint8_t> data{buffer.subspan(1)};
+    switch (which % 6) {
+    case 0:
+        if (const auto key{ReadCanonical<CAttestationKey>(data)}) TouchKey(*key);
+        break;
+    case 1:
+        if (const auto set{ReadCanonical<CAttestationKeySet>(data)}) {
+            assert(set->size() <= CAttestationKeySet::MAX_KEYS);
+            for (const auto& key : set->Keys()) {
+                TouchKey(*key);
+                assert(set->Get(key->SchemeByte()) == key.get());
+            }
+            (void)set->ToJson();
+        }
+        break;
+    case 2:
+        if (const auto attestation{ReadCanonical<CAttestation>(data)}) {
+            assert(attestation->vchSig.size() <= MAX_SIGNATURE_SIZE);
+            (void)attestation->GetHash();
+            (void)attestation->ToString();
+        }
+        break;
+    case 3:
+        if (const auto cert{ReadCanonical<CChainLockCert>(data)}) {
+            assert(cert->signers.size() <= static_cast<size_t>(Consensus::MAX_PQ_QUORUM_SIZE));
+            assert(cert->sigs.size() == cert->CountSigners());
+            assert(::GetSerializeSize(*cert) <= MaxCertificateSize(Consensus::MAX_PQ_QUORUM_SIZE));
+            (void)cert->GetHash();
+            (void)cert->ToJson();
+        }
+        break;
+    case 4: {
+        DataStream stream{data};
+        CProUpAttTx payload;
+        try {
+            stream >> payload;
+        } catch (const std::ios_base::failure&) {
+            break;
+        }
+        TxValidationState state;
+        if (payload.IsTriviallyValid(state)) {
+            assert(payload.key.IsWellFormed());
+            assert(payload.vchPopSig.size() == payload.key.SignatureSize());
+        }
+        (void)payload.ToString();
+        (void)payload.ToJson();
+        (void)::SerializeSigHash(payload);
+        break;
+    }
+    case 5:
+        if (const auto registration{ReadCanonical<Registration>(data)}) TouchKey(registration->key);
+        break;
+    }
+}
+
+FUZZ_TARGET(pqattest_verify)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const uint256 msg{ConsumeUInt256(provider)};
+    const Span<const uint8_t> msg_bytes{msg.begin(), msg.size()};
+    const int32_t height{provider.ConsumeIntegral<int32_t>()};
+    const int32_t start_height{provider.ConsumeIntegral<int32_t>()};
+    const uint8_t scheme{provider.ConsumeIntegral<uint8_t>()};
+
+    // A public key that is sometimes exactly the right shape, so that verification gets past the length checks
+    std::vector<uint8_t> pubkey;
+    switch (provider.ConsumeIntegralInRange<int>(0, 2)) {
+    case 0:
+        pubkey = provider.ConsumeBytes<uint8_t>(mldsa65::PUBKEY_SIZE);
+        pubkey.resize(mldsa65::PUBKEY_SIZE);
+        break;
+    case 1:
+        pubkey = provider.ConsumeBytes<uint8_t>(xmss::PUBKEY_SIZE);
+        pubkey.resize(xmss::PUBKEY_SIZE);
+        pubkey[0] = pubkey[1] = pubkey[2] = 0;
+        pubkey[3] = 1 + pubkey[3] % 3;
+        break;
+    default:
+        pubkey = ConsumeRandomLengthByteVector(provider, MAX_PUBKEY_SIZE + 8);
+        break;
+    }
+    std::vector<uint8_t> sig;
+    switch (provider.ConsumeIntegralInRange<int>(0, 4)) {
+    case 0:
+        sig.resize(mldsa65::SIG_SIZE);
+        break;
+    case 1:
+    case 2:
+    case 3:
+        sig.resize(xmss::SigSize(provider.PickValueInArray({10, 16, 20})));
+        break;
+    default:
+        sig.resize(provider.ConsumeIntegralInRange<size_t>(0, MAX_SIGNATURE_SIZE + 8));
+        break;
+    }
+    const auto sig_bytes{provider.ConsumeBytes<uint8_t>(sig.size())};
+    std::copy(sig_bytes.begin(), sig_bytes.end(), sig.begin());
+
+    const Span<const uint8_t> context{reinterpret_cast<const uint8_t*>(MLDSA_CONTEXT.data()), MLDSA_CONTEXT.size()};
+    (void)mldsa65::Verify(pubkey, msg_bytes, context, sig);
+    (void)xmss::Verify(pubkey, msg_bytes, sig);
+    (void)xmss::LeafIndex(sig);
+    (void)xmss::HeightFromPubKey(pubkey);
+    (void)IsWellFormedPubKey(Scheme::MLDSA65, pubkey);
+    (void)IsWellFormedPubKey(Scheme::XMSS, pubkey);
+
+    const CAttestationKey key{scheme, start_height, pubkey};
+    TouchKey(key);
+    // No signature made of fuzz input verifies under a key made of fuzz input.
+    assert(!VerifyAttestation(key, CHAIN_ID, height, msg, sig));
+    assert(!VerifyManagement(key, msg, sig));
+    assert(!VerifyDomainSignature(key, msg, sig));
+}
+
+FUZZ_TARGET(pqattest_certificate)
+{
+    const TestQuorum& test{GetTestQuorum()};
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+
+    CChainLockCert cert;
+    if (provider.ConsumeBool()) {
+        // Start from a valid certificate and let the input damage it
+        cert.scheme = test.quorum.scheme;
+        cert.nHeight = TestQuorum::HEIGHT;
+        cert.blockHash = test.block;
+        cert.signers.assign(3, false);
+        for (size_t i = 0; i < 3; ++i) {
+            if (!provider.ConsumeBool()) continue;
+            cert.signers[i] = true;
+            cert.sigs.push_back(test.sigs[provider.ConsumeBool() ? i : provider.ConsumeIntegralInRange<size_t>(0, 2)]);
+        }
+        if (provider.ConsumeBool()) cert.nHeight = provider.ConsumeIntegral<int32_t>();
+        if (provider.ConsumeBool()) cert.scheme = provider.ConsumeIntegral<uint8_t>();
+        if (provider.ConsumeBool()) cert.blockHash = ConsumeUInt256(provider);
+        if (provider.ConsumeBool() && !cert.sigs.empty()) {
+            auto& sig{cert.sigs[provider.ConsumeIntegralInRange<size_t>(0, cert.sigs.size() - 1)]};
+            if (provider.ConsumeBool()) {
+                sig.resize(provider.ConsumeIntegralInRange<size_t>(0, MAX_SIGNATURE_SIZE));
+            } else if (!sig.empty()) {
+                sig[provider.ConsumeIntegralInRange<size_t>(0, sig.size() - 1)] ^= provider.ConsumeIntegralInRange<uint8_t>(1, 255);
+            }
+        }
+        if (provider.ConsumeBool()) cert.signers.resize(provider.ConsumeIntegralInRange<size_t>(0, 8));
+        if (provider.ConsumeBool()) cert.sigs.resize(provider.ConsumeIntegralInRange<size_t>(0, 4));
+    } else {
+        const auto read{ReadCanonical<CChainLockCert>(provider.ConsumeRemainingBytes<uint8_t>())};
+        if (!read) return;
+        cert = *read;
+    }
+
+    const CertError result{VerifyCertificate(cert, test.quorum, CHAIN_ID)};
+    (void)CertErrorString(result);
+    if (result == CertError::OK) {
+        // Only the real signatures of the claimed members on the real block pass.
+        assert(cert.scheme == test.quorum.scheme && cert.nHeight == TestQuorum::HEIGHT && cert.blockHash == test.block);
+        assert(cert.signers.size() == 3 && cert.CountSigners() >= 2);
+        size_t index{0};
+        for (size_t i = 0; i < 3; ++i) {
+            if (cert.signers[i]) assert(cert.sigs[index++] == test.sigs[i]);
+        }
+    }
+
+    CAttestation attestation;
+    attestation.nHeight = cert.nHeight;
+    attestation.blockHash = cert.blockHash;
+    attestation.scheme = cert.scheme;
+    attestation.proTxHash = uint256{static_cast<uint8_t>(1 + (buffer.size() % 4))};
+    if (!cert.sigs.empty()) attestation.vchSig = cert.sigs[0];
+    int member{-1};
+    if (VerifyAttestationMessage(attestation, test.quorum, CHAIN_ID, member) == CertError::OK) {
+        assert(member >= 0 && member < 3 && attestation.vchSig == test.sigs[member]);
+    } else {
+        assert(member == -1);
+    }
+}
+
+FUZZ_TARGET(pqattest_signer_files)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const bool fix_checksums{provider.ConsumeBool()};
+    const uint256 key_id{uint256S("1d")};
+
+    if (provider.ConsumeBool()) {
+        std::vector<uint8_t> data{ConsumeRandomLengthByteVector(provider, 4096)};
+        if (fix_checksums && data.size() >= 4) {
+            const auto check{keyfile::Checksum(Span<const uint8_t>{data}.first(data.size() - 4))};
+            std::copy(check.begin(), check.end(), data.end() - 4);
+        }
+        std::string error;
+        const auto key{keyfile::ParseKeyFile(data, error)};
+        if (key) {
+            assert(error.empty());
+            assert(key->scheme == Scheme::XMSS ? key->seed.size() == xmss::SEED_SIZE : key->seed.size() == mldsa65::SEED_SIZE);
+            assert(IsWellFormedPubKey(key->scheme, key->pubkey));
+        } else {
+            assert(!error.empty());
+        }
+        return;
+    }
+
+    std::vector<uint8_t> data;
+    if (provider.ConsumeBool()) {
+        data = {'P', 'Q', 'J', '1'};
+        data.insert(data.end(), key_id.begin(), key_id.end());
+    }
+    LIMITED_WHILE(provider.remaining_bytes() > 0, 2000)
+    {
+        if (provider.ConsumeBool()) {
+            keyfile::JournalRecord record;
+            record.type = provider.ConsumeIntegralInRange<uint8_t>(0, 4);
+            record.leaf = provider.ConsumeIntegral<uint32_t>();
+            record.height = provider.ConsumeIntegral<int32_t>();
+            record.msg = ConsumeUInt256(provider);
+            auto bytes{keyfile::EncodeJournalRecord(record)};
+            if (!fix_checksums) bytes[provider.ConsumeIntegralInRange<size_t>(0, bytes.size() - 1)] ^= 1;
+            data.insert(data.end(), bytes.begin(), bytes.end());
+        } else {
+            const auto raw{ConsumeRandomLengthByteVector(provider, 100)};
+            data.insert(data.end(), raw.begin(), raw.end());
+        }
+    }
+    const keyfile::Journal journal{keyfile::ParseJournal(data, key_id)};
+    switch (journal.state) {
+    case keyfile::JournalState::NOT_OURS:
+        assert(journal.records.empty() && journal.valid_size == 0);
+        break;
+    case keyfile::JournalState::USABLE: {
+        assert(journal.valid_size == keyfile::JOURNAL_HEADER_SIZE + journal.records.size() * keyfile::JOURNAL_RECORD_SIZE);
+        assert(journal.valid_size <= data.size());
+        // What follows the intact records is at most one record that was being written
+        assert(data.size() - journal.valid_size <= keyfile::JOURNAL_RECORD_SIZE);
+        // What a repaired journal reads back is exactly what was kept
+        const keyfile::Journal again{keyfile::ParseJournal(Span<const uint8_t>{data}.first(journal.valid_size), key_id)};
+        assert(again.state == keyfile::JournalState::USABLE && again.records.size() == journal.records.size());
+        break;
+    }
+    case keyfile::JournalState::DAMAGED:
+        assert(data.size() - journal.valid_size > keyfile::JOURNAL_RECORD_SIZE);
+        break;
+    }
+    for (const auto& record : journal.records) {
+        assert(record.type >= SigningKey::RECORD_ATTESTATION && record.type <= SigningKey::RECORD_JOURNAL_LOST);
+    }
+    assert(keyfile::ParseJournal(data, uint256S("1e")).state == keyfile::JournalState::NOT_OURS);
+}
