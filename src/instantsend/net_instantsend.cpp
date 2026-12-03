@@ -65,6 +65,10 @@ struct NetInstantSend::BatchVerificationData {
     //! Locks whose own signature was checked, by the batch verifier or against a stored recovered signature.
     //! Any other lock of the batch is dropped.
     Uint256HashSet checked;
+    //! Transactions for which a P-384 lock verified in this batch, and the locks left unverified
+    //! because their transaction already has a lock. Those are dropped without a score.
+    Uint256HashSet p384_locked_txids;
+    Uint256HashSet redundant;
     size_t verifyCount{0};
     size_t alreadyVerified{0};
 };
@@ -124,6 +128,12 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
 
         // The caller hands over the locks of one scheme with that scheme's quorum type
         const bool is_p384{Consensus::IsLLMQTypeP384(llmq_params.type)};
+        if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.IsLocked(islock->txid))) {
+            // Another certificate for a transaction whose lock this node holds, or verified
+            // earlier in this batch (see ProcessMessage)
+            data->redundant.emplace(hash);
+            continue;
+        }
         CBLSSignature sig;
         if (!is_p384) {
             sig = islock->sig.Get();
@@ -198,6 +208,7 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
                 data->batchVerifier.badMessages.emplace(hash);
                 continue;
             }
+            data->p384_locked_txids.emplace(islock->txid);
         } else {
             data->batchVerifier.PushMessage(nodeId, hash, signHash, sig, quorum->qc->quorumPublicKey);
         }
@@ -234,6 +245,7 @@ Uint256HashSet NetInstantSend::ApplyVerificationResults(
         auto nodeId = pending.node_id;
         const auto& islock = pending.islock;
 
+        if (data.redundant.count(hash) != 0) continue;
         const bool source_bad = data.batchVerifier.badSources.count(nodeId);
         const bool message_bad = data.batchVerifier.badMessages.count(hash);
 
@@ -325,6 +337,12 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
                                                                   : instantsend::InstantSendLock::CURRENT_VERSION)) {
         // Not scored: peers that predate this check accept and relay such locks, and a lock made
         // just before the switch can arrive just after it.
+        return;
+    }
+    if (islock->IsP384() && m_is_manager.IsLocked(islock->txid)) {
+        // Any threshold of members makes a valid certificate and a member can make any number of
+        // proofs, so there are many valid locks of one transaction. They say the same thing: once
+        // one is held the others are not worth their verification.
         return;
     }
 
