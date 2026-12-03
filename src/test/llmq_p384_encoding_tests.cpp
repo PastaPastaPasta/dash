@@ -1,0 +1,531 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <test/util/setup_common.h>
+
+#include <bls/bls.h>
+#include <chainlock/chainlock.h>
+#include <evo/assetlocktx.h>
+#include <evo/cbtx.h>
+#include <evo/mnhftx.h>
+#include <evo/specialtx.h>
+#include <hash.h>
+#include <instantsend/lock.h>
+#include <llmq/commitment.h>
+#include <llmq/dkgmessages.h>
+#include <llmq/net_signing.h>
+#include <llmq/p384_cert.h>
+#include <llmq/signing.h>
+#include <llmq/signing_shares.h>
+#include <primitives/transaction.h>
+#include <random.h>
+#include <streams.h>
+#include <tvrf/opkey.h>
+#include <tvrf/tvrf.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <vector>
+
+using Consensus::LLMQType;
+
+namespace {
+template <typename T>
+std::vector<uint8_t> Ser(const T& obj)
+{
+    DataStream ss{};
+    ss << obj;
+    return {UCharCast(ss.data()), UCharCast(ss.data()) + ss.size()};
+}
+
+template <typename T>
+T Deser(const std::vector<uint8_t>& bytes)
+{
+    DataStream ss{bytes};
+    T obj;
+    ss >> obj;
+    BOOST_CHECK(ss.empty());
+    return obj;
+}
+
+//! Whether the bytes read as a T with nothing left over
+template <typename T>
+bool Parses(const std::vector<uint8_t>& bytes)
+{
+    try {
+        DataStream ss{bytes};
+        T obj;
+        ss >> obj;
+        return ss.empty();
+    } catch (const std::exception&) {
+        return false;
+    }
+}
+
+//! A quorum of 3 with threshold 2, its message and the certificates of two different signer sets
+struct TestQuorum {
+    tvrf::Dealing dealing{tvrf::Deal(2, 3)};
+    tvrf::QuorumKey key{dealing.vvec, 3};
+    uint256 msg{GetRandHash()};
+
+    tvrf::PartialEval Eval(size_t member) const
+    {
+        return tvrf::Evaluate(dealing.shares[member], key.PublicShare(member), tvrf::MessageContext{msg});
+    }
+    tvrf::Certificate Cert(uint16_t a, uint16_t b) const
+    {
+        return *tvrf::BuildCertificate(3, 2, {{a, Eval(a)}, {b, Eval(b)}});
+    }
+};
+
+CBLSSignature RandomBLSSig()
+{
+    CBLSSecretKey key;
+    key.MakeNewKey();
+    return key.Sign(GetRandHash());
+}
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(llmq_p384_encoding_tests, BasicTestingSetup)
+
+// A P-384 commitment carries the verification vector, the certificate and one signature per signer;
+// its vector hash is derived when read. A BLS commitment's encoding is what it was.
+BOOST_AUTO_TEST_CASE(commitment)
+{
+    const TestQuorum quorum;
+    llmq::CFinalCommitment qc;
+    qc.nVersion = llmq::CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
+    qc.llmqType = LLMQType::LLMQ_P384_CHAINLOCKS;
+    qc.quorumHash = GetRandHash();
+    qc.signers = {true, true, false};
+    qc.validMembers = {true, true, true};
+    qc.p384Vvec = quorum.dealing.vvec;
+    qc.quorumVvecHash = tvrf::HashVerificationVector(qc.p384Vvec);
+    qc.p384QuorumCert = quorum.Cert(0, 1);
+    qc.p384MembersSigs = {tvrf::SignEcdsa(tvrf::RandomScalar(), quorum.msg), tvrf::SignEcdsa(tvrf::RandomScalar(), quorum.msg)};
+    BOOST_CHECK(qc.IsP384());
+    BOOST_CHECK(!qc.IsNull());
+
+    const auto bytes{Ser(qc)};
+    // version, type, quorum hash, two bit sets, vector, certificate, signatures
+    BOOST_CHECK_EQUAL(bytes.size(), 2 + 1 + 32 + 2 + 2 + (1 + 2 * 49) + (1 + 1 + 2 * 113) + (1 + 2 * 96));
+    const auto read{Deser<llmq::CFinalCommitment>(bytes)};
+    BOOST_CHECK(read.p384Vvec == qc.p384Vvec);
+    BOOST_CHECK(read.p384QuorumCert == qc.p384QuorumCert);
+    BOOST_CHECK(read.p384MembersSigs == qc.p384MembersSigs);
+    BOOST_CHECK(read.quorumVvecHash == qc.quorumVvecHash);
+    BOOST_CHECK_EQUAL(read.QuorumPublicKeyString(), qc.p384Vvec[0].ToString());
+    BOOST_CHECK(Ser(read) == bytes);
+
+    // the indexed version adds the quorum index
+    qc.nVersion = llmq::CFinalCommitment::P384_INDEXED_QUORUM_VERSION;
+    qc.llmqType = LLMQType::LLMQ_P384_INSTANTSEND;
+    qc.quorumIndex = 1;
+    BOOST_CHECK_EQUAL(Ser(qc).size(), bytes.size() + 2);
+    BOOST_CHECK_EQUAL(Deser<llmq::CFinalCommitment>(Ser(qc)).quorumIndex, 1);
+
+    // cut short, followed by something, or with a point that is not on the curve
+    for (size_t cut : {size_t{1}, size_t{40}, bytes.size() / 2, bytes.size() - 1}) {
+        BOOST_CHECK(!Parses<llmq::CFinalCommitment>({bytes.begin(), bytes.begin() + cut}));
+    }
+    auto trailing{bytes};
+    trailing.push_back(0);
+    BOOST_CHECK(!Parses<llmq::CFinalCommitment>(trailing));
+    auto bad_point{bytes};
+    bad_point[2 + 1 + 32 + 2 + 2 + 1] = 0x05;
+    BOOST_CHECK(!Parses<llmq::CFinalCommitment>(bad_point));
+
+    // a null P-384 commitment has no vector, certificate or signatures
+    llmq::CFinalCommitment null_qc;
+    null_qc.nVersion = llmq::CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
+    null_qc.llmqType = LLMQType::LLMQ_P384_CHAINLOCKS;
+    null_qc.quorumHash = GetRandHash();
+    null_qc.signers.assign(3, false);
+    null_qc.validMembers.assign(3, false);
+    BOOST_CHECK(null_qc.IsNull());
+    BOOST_CHECK(Deser<llmq::CFinalCommitment>(Ser(null_qc)).IsNull());
+
+    // a BLS commitment: the same bytes in and out, none of the P-384 fields in them
+    llmq::CFinalCommitment bls_qc;
+    bls_qc.nVersion = llmq::CFinalCommitment::BASIC_BLS_NON_INDEXED_QUORUM_VERSION;
+    bls_qc.llmqType = LLMQType::LLMQ_TEST;
+    bls_qc.quorumHash = GetRandHash();
+    bls_qc.signers = {true, true, false};
+    bls_qc.validMembers = {true, true, true};
+    bls_qc.quorumVvecHash = GetRandHash();
+    bls_qc.quorumSig = RandomBLSSig();
+    bls_qc.membersSig = RandomBLSSig();
+    BOOST_CHECK(!bls_qc.IsP384());
+    BOOST_CHECK_EQUAL(Ser(bls_qc).size(), 2 + 1 + 32 + 2 + 2 + 48 + 32 + 96 + 96);
+    BOOST_CHECK(Ser(Deser<llmq::CFinalCommitment>(Ser(bls_qc))) == Ser(bls_qc));
+}
+
+BOOST_AUTO_TEST_CASE(dkg_messages)
+{
+    const TestQuorum quorum;
+    const p384::Scalar operator_key{tvrf::RandomScalar()};
+    const uint256 context{GetRandHash()};
+
+    llmq::CDKGContribution contribution;
+    contribution.llmqType = LLMQType::LLMQ_P384_CHAINLOCKS;
+    contribution.quorumHash = GetRandHash();
+    contribution.proTxHash = GetRandHash();
+    contribution.p384Vvec = std::make_shared<const std::vector<p384::Point>>(quorum.dealing.vvec);
+    contribution.p384Pop = tvrf::SignEcdsa(quorum.dealing.secret, context);
+    const std::vector<std::optional<p384::Point>> recipients(3, p384::Point::MulGen(operator_key));
+    contribution.p384Shares = std::make_shared<const tvrf::EncryptedShares>(tvrf::EncryptShares(recipients, quorum.dealing.shares, context));
+    contribution.p384Sig = tvrf::SignEcdsa(operator_key, context);
+    const auto contribution_bytes{Ser(contribution)};
+    BOOST_CHECK_EQUAL(contribution_bytes.size(), 1 + 32 + 32 + (1 + 2 * 49) + 96 + (49 + 1 + 3 * 64) + 96);
+    const auto contribution_read{Deser<llmq::CDKGContribution>(contribution_bytes)};
+    BOOST_CHECK(*contribution_read.p384Vvec == *contribution.p384Vvec);
+    BOOST_CHECK(contribution_read.p384Pop == contribution.p384Pop);
+    BOOST_CHECK(contribution_read.p384Sig == contribution.p384Sig);
+    BOOST_CHECK(Ser(contribution_read) == contribution_bytes);
+    // the member can read its share back, and only its own
+    const auto share{tvrf::DecryptShare(*contribution_read.p384Shares, 1, operator_key, p384::Point::MulGen(operator_key), context)};
+    BOOST_REQUIRE(share);
+    BOOST_CHECK(*share == quorum.dealing.shares[1]);
+    BOOST_CHECK(!tvrf::DecryptShare(*contribution_read.p384Shares, 1, operator_key, p384::Point::MulGen(operator_key), GetRandHash()));
+    BOOST_CHECK(!Parses<llmq::CDKGContribution>({contribution_bytes.begin(), contribution_bytes.end() - 1}));
+
+    // a vector or a share list longer than any quorum is refused before it is read
+    DataStream oversized{};
+    oversized << uint8_t{120} << uint256{} << uint256{};
+    WriteCompactSize(oversized, 401);
+    BOOST_CHECK(!Parses<llmq::CDKGContribution>({UCharCast(oversized.data()), UCharCast(oversized.data()) + oversized.size()}));
+
+    llmq::CDKGComplaint complaint;
+    complaint.llmqType = LLMQType::LLMQ_P384_CHAINLOCKS;
+    complaint.quorumHash = GetRandHash();
+    complaint.proTxHash = GetRandHash();
+    complaint.badMembers = {false, true, false};
+    complaint.complainForMembers = {true, false, false};
+    complaint.p384Sig = tvrf::SignEcdsa(operator_key, complaint.GetSignHash());
+    const auto complaint_read{Deser<llmq::CDKGComplaint>(Ser(complaint))};
+    BOOST_CHECK(complaint_read.p384Sig == complaint.p384Sig);
+    BOOST_CHECK(complaint_read.GetSignHash() == complaint.GetSignHash());
+    BOOST_CHECK(tvrf::VerifyEcdsa(p384::Point::MulGen(operator_key), complaint_read.GetSignHash(), complaint_read.p384Sig));
+
+    llmq::CDKGJustification justification;
+    justification.llmqType = LLMQType::LLMQ_P384_CHAINLOCKS;
+    justification.quorumHash = GetRandHash();
+    justification.proTxHash = GetRandHash();
+    justification.p384Contributions = {{0, quorum.dealing.shares[0]}, {2, quorum.dealing.shares[2]}};
+    justification.p384Sig = tvrf::SignEcdsa(operator_key, justification.GetSignHash());
+    const auto justification_bytes{Ser(justification)};
+    BOOST_CHECK_EQUAL(justification_bytes.size(), 1 + 32 + 32 + 1 + 2 * (4 + 48) + 96);
+    const auto justification_read{Deser<llmq::CDKGJustification>(justification_bytes)};
+    BOOST_CHECK(justification_read.p384Contributions[1].share == quorum.dealing.shares[2]);
+    BOOST_CHECK(justification_read.GetSignHash() == justification.GetSignHash());
+    // a share that is not below the group order
+    auto bad_share{justification_bytes};
+    std::fill_n(bad_share.begin() + 1 + 32 + 32 + 1 + 4, 48, 0xff);
+    BOOST_CHECK(!Parses<llmq::CDKGJustification>(bad_share));
+
+    llmq::CDKGPrematureCommitment commitment;
+    commitment.llmqType = LLMQType::LLMQ_P384_CHAINLOCKS;
+    commitment.quorumHash = GetRandHash();
+    commitment.proTxHash = GetRandHash();
+    commitment.validMembers = {true, true, true};
+    commitment.p384QuorumPublicKey = quorum.key.PublicKey();
+    commitment.quorumVvecHash = tvrf::HashVerificationVector(quorum.dealing.vvec);
+    commitment.p384QuorumSig = quorum.Eval(0);
+    commitment.p384Sig = tvrf::SignEcdsa(operator_key, commitment.GetSignHash());
+    const auto commitment_bytes{Ser(commitment)};
+    BOOST_CHECK_EQUAL(commitment_bytes.size(), 1 + 32 + 32 + 2 + 49 + 32 + 113 + 96);
+    const auto commitment_read{Deser<llmq::CDKGPrematureCommitment>(commitment_bytes)};
+    BOOST_CHECK(commitment_read.p384QuorumPublicKey == commitment.p384QuorumPublicKey);
+    BOOST_CHECK(commitment_read.GetSignHash() == commitment.GetSignHash());
+    // the commitment hash covers the valid members
+    commitment.validMembers[2] = false;
+    BOOST_CHECK(commitment.GetSignHash() != commitment_read.GetSignHash());
+}
+
+BOOST_AUTO_TEST_CASE(sig_shares)
+{
+    const TestQuorum quorum;
+    const uint256 quorum_hash{GetRandHash()}, id{GetRandHash()}, msg_hash{GetRandHash()};
+
+    const llmq::CSigShare share{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, 2, quorum.Eval(2)};
+    const auto bytes{Ser(share)};
+    BOOST_CHECK_EQUAL(bytes.size(), 1 + 32 + 2 + 32 + 32 + 113);
+    const auto read{Deser<llmq::CSigShare>(bytes)};
+    BOOST_REQUIRE(read.p384Share != nullptr);
+    BOOST_CHECK(Ser(*read.p384Share) == Ser(*share.p384Share));
+    BOOST_CHECK_EQUAL(read.getQuorumMember(), 2);
+    BOOST_CHECK(read.GetSignHash() == llmq::SignHash(LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash).Get());
+    BOOST_CHECK(!Parses<llmq::CSigShare>({bytes.begin(), bytes.end() - 1}));
+    // the same bytes under a BLS type are not a share: 113 bytes where a 96-byte signature goes
+    auto as_bls{bytes};
+    as_bls[0] = 100;
+    BOOST_CHECK(!Parses<llmq::CSigShare>(as_bls));
+
+    // a batch of P-384 shares in its own wire form
+    llmq::CBatchedSigShares batch;
+    batch.sessionId = 77;
+    batch.p384Shares = {{0, quorum.Eval(0)}, {2, quorum.Eval(2)}};
+    BOOST_CHECK_EQUAL(batch.Count(), 2U);
+    DataStream wire{};
+    wire << std::vector<llmq::CBatchedSigShares>{} ;
+    wire.clear();
+    WriteCompactSize(wire, 1);
+    wire << Using<llmq::P384BatchedSigSharesFormatter>(batch);
+    BOOST_CHECK_EQUAL(wire.size(), 1 + 1 + 1 + 2 * (2 + 113));
+    const auto batches{llmq::UnserializeBatchedSigShares(wire, /*p384=*/true)};
+    BOOST_REQUIRE_EQUAL(batches.size(), 1U);
+    BOOST_CHECK_EQUAL(batches[0].sessionId, 77U);
+    BOOST_CHECK(batches[0].sigShares.empty());
+    BOOST_REQUIRE_EQUAL(batches[0].p384Shares.size(), 2U);
+    BOOST_CHECK_EQUAL(batches[0].p384Shares[1].first, 2);
+
+    // more shares in one message than the largest quorum has members
+    DataStream too_many{};
+    WriteCompactSize(too_many, 1);
+    too_many << VARINT(uint32_t{1});
+    WriteCompactSize(too_many, llmq::MAX_MSGS_TOTAL_BATCHED_SIGS + 1);
+    BOOST_CHECK_THROW(llmq::UnserializeBatchedSigShares(too_many, /*p384=*/true), std::ios_base::failure);
+}
+
+// Two certificates of one request are one recovered signature: the same hash. A BLS one hashes its bytes.
+BOOST_AUTO_TEST_CASE(recovered_sig)
+{
+    const TestQuorum quorum;
+    const uint256 quorum_hash{GetRandHash()}, id{GetRandHash()}, msg_hash{GetRandHash()};
+
+    const llmq::CRecoveredSig a{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, quorum.Cert(0, 1)};
+    const llmq::CRecoveredSig b{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, quorum.Cert(1, 2)};
+    BOOST_CHECK(Ser(a) != Ser(b));
+    BOOST_CHECK(a.GetHash() == b.GetHash());
+    BOOST_CHECK(a.GetHash() != llmq::CRecoveredSig(LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, GetRandHash(), quorum.Cert(0, 1)).GetHash());
+    BOOST_CHECK_EQUAL(Ser(a).size(), 1 + 32 + 32 + 32 + 1 + 1 + 2 * 113);
+    const auto read{Deser<llmq::CRecoveredSig>(Ser(a))};
+    BOOST_REQUIRE(read.p384Cert != nullptr);
+    BOOST_CHECK(*read.p384Cert == *a.p384Cert);
+    BOOST_CHECK(read.GetHash() == a.GetHash());
+    BOOST_CHECK(read.buildSignHash().Get() == a.buildSignHash().Get());
+
+    const llmq::CRecoveredSig bls{LLMQType::LLMQ_TEST, quorum_hash, id, msg_hash, RandomBLSSig()};
+    BOOST_CHECK(!bls.IsP384());
+    BOOST_CHECK_EQUAL(Ser(bls).size(), 1 + 32 + 32 + 32 + 96);
+    BOOST_CHECK(bls.GetHash() == Hash(Ser(bls)));
+    BOOST_CHECK(Deser<llmq::CRecoveredSig>(Ser(bls)).GetHash() == bls.GetHash());
+}
+
+BOOST_AUTO_TEST_CASE(chainlock_sig)
+{
+    const TestQuorum quorum;
+    const uint256 block_hash{GetRandHash()};
+
+    const chainlock::ChainLockSig a{1000, block_hash, quorum.Cert(0, 1)};
+    const chainlock::ChainLockSig b{1000, block_hash, quorum.Cert(0, 2)};
+    BOOST_CHECK(a.IsP384());
+    BOOST_CHECK(a.GetHash() == b.GetHash());
+    BOOST_CHECK(a.GetHash() != chainlock::ChainLockSig(1001, block_hash, quorum.Cert(0, 1)).GetHash());
+    BOOST_CHECK_EQUAL(Ser(a).size(), 4 + 32 + 1 + 1 + 2 * 113);
+    DataStream wire{Ser(a)};
+    chainlock::ChainLockSig read;
+    wire >> Using<chainlock::P384ChainLockFormatter>(read);
+    BOOST_CHECK(wire.empty());
+    BOOST_CHECK(read.IsP384());
+    BOOST_CHECK(read.getP384Cert() == a.getP384Cert());
+    BOOST_CHECK_EQUAL(read.getHeight(), 1000);
+    BOOST_CHECK(read.GetHash() == a.GetHash());
+
+    // a BLS ChainLock is what it was: 132 bytes, announced by the hash of them
+    const chainlock::ChainLockSig bls{1000, block_hash, RandomBLSSig()};
+    BOOST_CHECK(!bls.IsP384());
+    BOOST_CHECK_EQUAL(Ser(bls).size(), 4 + 32 + 96);
+    BOOST_CHECK(bls.GetHash() == Hash(Ser(bls)));
+    BOOST_CHECK(bls.GetHash() != a.GetHash());
+    BOOST_CHECK(!Deser<chainlock::ChainLockSig>(Ser(bls)).IsP384());
+}
+
+// Version 5 of the coinbase payload only appends: every earlier field is where version 4 has it.
+BOOST_AUTO_TEST_CASE(coinbase_payload)
+{
+    const TestQuorum quorum;
+    CCbTx cbtx;
+    cbtx.nVersion = CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS;
+    cbtx.nHeight = 123456;
+    cbtx.merkleRootMNList = GetRandHash();
+    cbtx.merkleRootQuorums = GetRandHash();
+    cbtx.bestCLHeightDiff = 3;
+    cbtx.bestCLSignature.Set(RandomBLSSig());
+    cbtx.creditPoolBalance = 987654321;
+    cbtx.merkleRootAssetUnlocks = GetRandHash();
+    const auto v4{Ser(cbtx)};
+    BOOST_CHECK(!cbtx.HasP384ChainLock());
+
+    cbtx.nVersion = CCbTx::Version::P384_CHAINLOCK;
+    const auto v5_none{Ser(cbtx)};
+    BOOST_CHECK_EQUAL(v5_none.size(), v4.size() + 1 + 49 + 1);
+    BOOST_CHECK(std::equal(v4.begin() + 2, v4.end(), v5_none.begin() + 2));
+    BOOST_CHECK(!Deser<CCbTx>(v5_none).HasP384ChainLock());
+
+    const tvrf::Certificate cert{quorum.Cert(0, 1)};
+    cbtx.p384BestCLHeightDiff = 300;
+    cbtx.p384BestCLOutput = tvrf::Combine(cert)->ToCompressed();
+    cbtx.p384BestCLCert = cert;
+    const auto v5{Ser(cbtx)};
+    BOOST_CHECK_EQUAL(v5.size(), v4.size() + 3 + 49 + (1 + 1 + 2 * 113));
+    BOOST_CHECK(std::equal(v4.begin() + 2, v4.end(), v5.begin() + 2));
+    const auto read{Deser<CCbTx>(v5)};
+    BOOST_CHECK(read.HasP384ChainLock());
+    BOOST_CHECK_EQUAL(read.p384BestCLHeightDiff, 300U);
+    BOOST_CHECK(read.p384BestCLOutput == cbtx.p384BestCLOutput);
+    BOOST_CHECK(read.p384BestCLCert == cert);
+    BOOST_CHECK_EQUAL(read.creditPoolBalance, 987654321);
+    BOOST_CHECK(!Parses<CCbTx>({v5.begin(), v5.end() - 1}));
+    // a version 4 payload followed by the appended fields is not a version 4 payload
+    auto v4_with_tail{v5};
+    v4_with_tail[0] = 4;
+    BOOST_CHECK(!Parses<CCbTx>(v4_with_tail));
+}
+
+BOOST_AUTO_TEST_CASE(instantsend_lock)
+{
+    const TestQuorum quorum;
+    instantsend::InstantSendLock lock;
+    lock.inputs = {COutPoint{GetRandHash(), 1}, COutPoint{GetRandHash(), 0}};
+    lock.txid = GetRandHash();
+    lock.cycleHash = GetRandHash();
+    lock.sig.Set(RandomBLSSig());
+    BOOST_CHECK(!lock.IsP384());
+    const auto v1{Ser(lock)};
+    BOOST_CHECK_EQUAL(v1.size(), 1 + 1 + 2 * 36 + 32 + 32 + 96);
+    BOOST_CHECK(Ser(Deser<instantsend::InstantSendLock>(v1)) == v1);
+
+    lock.nVersion = instantsend::InstantSendLock::P384_VERSION;
+    lock.p384Cert = quorum.Cert(1, 2);
+    const auto v2{Ser(lock)};
+    BOOST_CHECK_EQUAL(v2.size(), 1 + 1 + 2 * 36 + 32 + 32 + (1 + 1 + 2 * 113));
+    const auto read{Deser<instantsend::InstantSendLock>(v2)};
+    BOOST_CHECK(read.IsP384());
+    BOOST_CHECK(read.p384Cert == lock.p384Cert);
+    BOOST_CHECK(read.GetRequestId() == lock.GetRequestId());
+    BOOST_CHECK(read.TriviallyValid());
+    // a version 1 lock with a certificate where the signature goes, and the reverse
+    auto wrong_version{v2};
+    wrong_version[0] = 1;
+    BOOST_CHECK(!Parses<instantsend::InstantSendLock>(wrong_version));
+    wrong_version = v1;
+    wrong_version[0] = 2;
+    BOOST_CHECK(!Parses<instantsend::InstantSendLock>(wrong_version));
+}
+
+BOOST_AUTO_TEST_CASE(ehf_signal)
+{
+    const TestQuorum quorum;
+    MNHFTxPayload payload;
+    payload.signal.versionBit = 9;
+    payload.signal.quorumHash = GetRandHash();
+    payload.signal.sig = RandomBLSSig();
+    const auto v1{Ser(payload)};
+    BOOST_CHECK_EQUAL(v1.size(), 1 + 1 + 32 + 96);
+    BOOST_CHECK(Ser(Deser<MNHFTxPayload>(v1)) == v1);
+    TxValidationState state;
+    BOOST_CHECK(payload.IsTriviallyValid(state));
+
+    payload.nVersion = MNHFTxPayload::P384_VERSION;
+    payload.signal.p384Cert = quorum.Cert(0, 2);
+    const auto v2{Ser(payload)};
+    BOOST_CHECK_EQUAL(v2.size(), 1 + 1 + 32 + (1 + 1 + 2 * 113));
+    const auto read{Deser<MNHFTxPayload>(v2)};
+    BOOST_CHECK(read.IsP384());
+    BOOST_CHECK(read.signal.p384Cert == payload.signal.p384Cert);
+    BOOST_CHECK_EQUAL(read.signal.versionBit, 9);
+    BOOST_CHECK(read.GetRequestId() == payload.GetRequestId());
+    BOOST_CHECK(read.IsTriviallyValid(state));
+    payload.nVersion = 3;
+    BOOST_CHECK(!payload.IsTriviallyValid(state));
+}
+
+// A version 3 asset unlock has a proof of any length, and a txid that does not depend on it
+BOOST_AUTO_TEST_CASE(asset_unlock)
+{
+    const TestQuorum quorum;
+    const auto cert_bytes{Ser(quorum.Cert(0, 1))};
+    const auto other_cert_bytes{Ser(quorum.Cert(1, 2))};
+    const uint256 quorum_hash{GetRandHash()};
+
+    const auto make_tx = [](const CAssetUnlockPayload& payload) {
+        CMutableTransaction tx;
+        tx.nVersion = 3;
+        tx.nType = TRANSACTION_ASSET_UNLOCK;
+        tx.vout.emplace_back(12345, CScript{} << OP_TRUE);
+        SetTxPayload(tx, payload);
+        return tx;
+    };
+
+    const CAssetUnlockPayload payload{7, 2000, 500, quorum_hash, CAssetUnlockPayload::SCHEME_P384_TVRF, cert_bytes};
+    const auto bytes{Ser(payload)};
+    BOOST_CHECK_EQUAL(bytes.size(), 1 + 8 + 4 + 4 + 32 + 1 + 1 + cert_bytes.size());
+    const auto read{Deser<CAssetUnlockPayload>(bytes)};
+    BOOST_CHECK(read.HasProof());
+    BOOST_CHECK_EQUAL(read.getVersion(), 3);
+    BOOST_CHECK_EQUAL(read.getIndex(), 7U);
+    BOOST_CHECK_EQUAL(read.getSchemeId(), CAssetUnlockPayload::SCHEME_P384_TVRF);
+    BOOST_CHECK(read.getProof() == cert_bytes);
+
+    const CMutableTransaction tx{make_tx(payload)};
+    BOOST_CHECK(IsAssetUnlockPayload(tx));
+    BOOST_CHECK(IsAssetUnlockWithStableTxid(tx));
+    BOOST_CHECK_EQUAL(GetAssetUnlockIndex(tx), 7U);
+    // another certificate, another height, another quorum, another scheme: the same withdrawal, the same txid
+    const CMutableTransaction resigned{make_tx({7, 2000, 501, GetRandHash(), CAssetUnlockPayload::SCHEME_P384_TVRF, other_cert_bytes})};
+    const CMutableTransaction bls_proof{make_tx({7, 2000, 500, quorum_hash, CAssetUnlockPayload::SCHEME_BLS, Ser(RandomBLSSig())})};
+    BOOST_CHECK(tx.GetHash() == resigned.GetHash());
+    BOOST_CHECK(tx.GetHash() == bls_proof.GetHash());
+    BOOST_CHECK(CTransaction{tx}.GetInstanceHash() != CTransaction{resigned}.GetInstanceHash());
+    BOOST_CHECK(CTransaction{tx}.GetHash() == CTransaction{resigned}.GetHash());
+    // the index, the fee and the outputs are the withdrawal
+    BOOST_CHECK(tx.GetHash() != make_tx({8, 2000, 500, quorum_hash, CAssetUnlockPayload::SCHEME_P384_TVRF, cert_bytes}).GetHash());
+    BOOST_CHECK(tx.GetHash() != make_tx({7, 2001, 500, quorum_hash, CAssetUnlockPayload::SCHEME_P384_TVRF, cert_bytes}).GetHash());
+    CMutableTransaction other_output{tx};
+    other_output.vout[0].nValue += 1;
+    BOOST_CHECK(tx.GetHash() != other_output.GetHash());
+
+    // the smallest version 3 payload, and one byte less
+    CMutableTransaction smallest{make_tx({7, 2000, 500, quorum_hash, CAssetUnlockPayload::SCHEME_P384_TVRF, {}})};
+    BOOST_CHECK_EQUAL(smallest.vExtraPayload.size(), ASSET_UNLOCK_PROOF_PAYLOAD_MIN_SIZE);
+    BOOST_CHECK(IsAssetUnlockPayload(smallest));
+    smallest.vExtraPayload.pop_back();
+    BOOST_CHECK(!IsAssetUnlockPayload(smallest));
+
+    // versions 1 and 2 are what they were: 145 bytes, and for version 2 a txid with the signing info zeroed
+    const CAssetUnlockPayload v2{2, 7, 2000, 500, quorum_hash, RandomBLSSig()};
+    BOOST_CHECK(!v2.HasProof());
+    const CMutableTransaction v2_tx{make_tx(v2)};
+    BOOST_CHECK_EQUAL(v2_tx.vExtraPayload.size(), ASSET_UNLOCK_PAYLOAD_SIZE);
+    DataStream zeroed{};
+    zeroed << v2_tx;
+    std::fill(zeroed.end() - ASSET_UNLOCK_QUORUM_INFO_SIZE, zeroed.end(), std::byte{0});
+    BOOST_CHECK(v2_tx.GetHash() == Hash(zeroed));
+    BOOST_CHECK(v2_tx.GetHash() != tx.GetHash());
+    const CMutableTransaction v1_tx{make_tx({1, 7, 2000, 500, quorum_hash, RandomBLSSig()})};
+    BOOST_CHECK(!IsAssetUnlockWithStableTxid(v1_tx));
+    BOOST_CHECK(v1_tx.GetHash() == (HashWriter{} << TX_NO_WITNESS(v1_tx)).GetHash());
+}
+
+// A certificate that verified is not verified again; one that did not is, every time
+BOOST_AUTO_TEST_CASE(verified_certificates_are_remembered)
+{
+    const TestQuorum quorum;
+    const tvrf::Certificate cert{quorum.Cert(0, 1)};
+    tvrf::Certificate bad{cert};
+    bad.evals[0].c[0] ^= 1;
+
+    BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));
+    BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));
+    BOOST_CHECK(llmq::VerifyP384Certificate(quorum.key, quorum.msg, cert));
+    BOOST_CHECK(llmq::VerifyP384Certificate(quorum.key, quorum.msg, cert));
+    // remembered for this quorum and this message only
+    BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, GetRandHash(), cert));
+    const TestQuorum other;
+    BOOST_CHECK(!llmq::VerifyP384Certificate(other.key, quorum.msg, cert));
+    BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));
+}
+
+BOOST_AUTO_TEST_SUITE_END()

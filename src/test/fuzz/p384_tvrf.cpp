@@ -1,0 +1,361 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <chainlock/chainlock.h>
+#include <chainparams.h>
+#include <evo/assetlocktx.h>
+#include <evo/cbtx.h>
+#include <evo/mnhftx.h>
+#include <evo/providertx.h>
+#include <instantsend/lock.h>
+#include <llmq/commitment.h>
+#include <llmq/dkgmessages.h>
+#include <llmq/net_dkg.h>
+#include <llmq/net_signing.h>
+#include <llmq/params.h>
+#include <llmq/signing.h>
+#include <llmq/signing_shares.h>
+#include <p384/p384.h>
+#include <protocol.h>
+#include <streams.h>
+#include <tvrf/opkey.h>
+#include <tvrf/tvrf.h>
+#include <util/chaintype.h>
+
+#include <test/fuzz/FuzzedDataProvider.h>
+#include <test/fuzz/fuzz.h>
+#include <test/fuzz/util.h>
+
+#include <array>
+#include <cassert>
+#include <optional>
+#include <vector>
+
+namespace {
+//! One quorum of 3 with threshold 2 per process, with a certificate of its members 0 and 1
+struct FuzzQuorum {
+    tvrf::Dealing dealing{tvrf::Deal(2, 3)};
+    tvrf::QuorumKey key{dealing.vvec, 3};
+    uint256 msg{uint256::ONE};
+    tvrf::MessageContext ctx{msg};
+    tvrf::PartialEval eval{tvrf::Evaluate(dealing.shares[0], key.PublicShare(0), ctx)};
+    tvrf::Certificate cert{*tvrf::BuildCertificate(
+        3, 2, {{0, eval}, {1, tvrf::Evaluate(dealing.shares[1], key.PublicShare(1), ctx)}})};
+};
+
+const FuzzQuorum& Quorum()
+{
+    static const FuzzQuorum quorum;
+    return quorum;
+}
+
+template <typename T>
+std::vector<uint8_t> Ser(const T& obj)
+{
+    DataStream ss{};
+    ss << obj;
+    return {UCharCast(ss.data()), UCharCast(ss.data()) + ss.size()};
+}
+
+//! Read a T from all of the bytes, or nothing
+template <typename T>
+std::optional<T> Parse(Span<const uint8_t> bytes)
+{
+    try {
+        DataStream ss{bytes};
+        T obj;
+        ss >> obj;
+        if (!ss.empty()) return std::nullopt;
+        return obj;
+    } catch (const std::ios_base::failure&) {
+        return std::nullopt;
+    }
+}
+
+//! An encoding that parses is the only encoding of what it parsed to
+template <typename T>
+std::optional<T> ParseCanonical(Span<const uint8_t> bytes)
+{
+    auto obj{Parse<T>(bytes)};
+    if (obj) {
+        const auto again{Ser(*obj)};
+        assert(std::ranges::equal(again, bytes));
+    }
+    return obj;
+}
+
+//! The shape of the largest P-384 quorum type, which every P-384 type's messages fit
+Consensus::LLMQParams P384Params(FuzzedDataProvider& provider)
+{
+    Consensus::LLMQParams params{Consensus::available_llmqs.at(
+        provider.ConsumeIntegralInRange<size_t>(0, Consensus::available_llmqs.size() - 1))};
+    params.type = Consensus::LLMQType::LLMQ_P384_CHAINLOCKS;
+    return params;
+}
+} // namespace
+
+void initialize_p384_chain_params()
+{
+    SelectParams(ChainType::REGTEST);
+}
+
+FUZZ_TARGET(p384_point_scalar)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const auto point_bytes{provider.ConsumeBytes<uint8_t>(p384::POINT_SIZE)};
+    const auto scalar_bytes{provider.ConsumeBytes<uint8_t>(p384::SCALAR_SIZE)};
+
+    const auto point{p384::Point::FromCompressed(point_bytes)};
+    const auto scalar{p384::Scalar::FromBytes(scalar_bytes)};
+    if (point) {
+        assert(!point->IsIdentity());
+        assert(std::ranges::equal(point->ToCompressed(), point_bytes));
+    }
+    if (scalar) {
+        assert(std::ranges::equal(scalar->ToBytes(), scalar_bytes));
+    }
+    if (point && scalar) {
+        // the constant-time and the variable-time multiplication agree, and a point can be undone
+        const p384::Point product{point->Mul(*scalar)};
+        assert(product == p384::MultiMulVartime(std::array{*scalar}, std::array{*point}));
+        if (!scalar->IsZero()) assert(product.Mul(scalar->Inverse()) == *point);
+        assert(p384::Point::MulGen(*scalar) == p384::FixedBaseTable::Generator().MulVartime(*scalar));
+    }
+    const auto wide{provider.ConsumeBytes<uint8_t>(p384::WIDE_SIZE)};
+    if (wide.size() == p384::WIDE_SIZE) (void)p384::Scalar::FromWideBytes(wide);
+    (void)p384::HashToCurve(provider.ConsumeRemainingBytes<uint8_t>(), Span<const uint8_t>{});
+}
+
+// Nothing the fuzzer makes is a partial evaluation of the fixed message unless it has the one right value
+FUZZ_TARGET(tvrf_partial_eval)
+{
+    const FuzzQuorum& quorum{Quorum()};
+    const auto eval{ParseCanonical<tvrf::PartialEval>(buffer)};
+    if (!eval) return;
+    for (size_t member{0}; member < 3; ++member) {
+        if (tvrf::VerifyPartial(quorum.key.PublicShare(member), quorum.ctx, *eval)) {
+            assert(member == 0);
+            assert(eval->sigma == quorum.eval.sigma);
+        }
+    }
+}
+
+FUZZ_TARGET(tvrf_certificate)
+{
+    const FuzzQuorum& quorum{Quorum()};
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+
+    // a valid certificate with one byte changed is not one
+    auto mutated{Ser(quorum.cert)};
+    const size_t position{provider.ConsumeIntegralInRange<size_t>(0, mutated.size() - 1)};
+    const uint8_t change{provider.ConsumeIntegral<uint8_t>()};
+    mutated[position] ^= change;
+    const auto mutated_cert{Parse<tvrf::Certificate>(mutated)};
+    assert(change == 0 ? mutated_cert && tvrf::VerifyCertificate(quorum.key, quorum.msg, *mutated_cert)
+                       : !mutated_cert || !tvrf::VerifyCertificate(quorum.key, quorum.msg, *mutated_cert));
+
+    // anything else: it parses or not, and verifies only if it combines to the quorum's output
+    const auto bytes{provider.ConsumeRemainingBytes<uint8_t>()};
+    const auto cert{ParseCanonical<tvrf::Certificate>(bytes)};
+    if (!cert) return;
+    assert(cert->signers.size() <= tvrf::MAX_MEMBERS);
+    assert(cert->CountSigners() == cert->evals.size());
+    assert(cert->SignerIndexes().size() == cert->evals.size());
+    if (tvrf::VerifyCertificate(quorum.key, quorum.msg, *cert)) {
+        assert(*tvrf::Combine(*cert) == *tvrf::Combine(quorum.cert));
+    }
+    (void)tvrf::Combine(*cert);
+}
+
+FUZZ_TARGET(p384_ecdsa)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const uint256 hash{ConsumeUInt256(provider)};
+    const auto key{p384::Scalar::FromBytes(provider.ConsumeBytes<uint8_t>(p384::SCALAR_SIZE))};
+    if (key && !key->IsZero()) {
+        const p384::Point pubkey{p384::Point::MulGen(*key)};
+        const tvrf::EcdsaSig sig{tvrf::SignEcdsa(*key, hash)};
+        assert(tvrf::VerifyEcdsa(pubkey, hash, sig));
+        // the other value of s is the same signature to plain ECDSA and is refused here
+        const auto s{p384::Scalar::FromBytes(Span{sig.bytes}.subspan(p384::SCALAR_SIZE))};
+        assert(s);
+        tvrf::EcdsaSig high_s{sig};
+        std::ranges::copy(s->Negate().ToBytes(), high_s.bytes.begin() + p384::SCALAR_SIZE);
+        assert(!tvrf::VerifyEcdsa(pubkey, hash, high_s));
+    }
+    const auto pubkey{p384::Point::FromCompressed(provider.ConsumeBytes<uint8_t>(p384::POINT_SIZE))};
+    const auto sig{Parse<tvrf::EcdsaSig>(provider.ConsumeBytes<uint8_t>(tvrf::ECDSA_SIG_SIZE))};
+    if (pubkey && sig) (void)tvrf::VerifyEcdsa(*pubkey, hash, *sig);
+    (void)ParseCanonical<tvrf::OperatorPubKey>(provider.ConsumeRemainingBytes<uint8_t>());
+}
+
+FUZZ_TARGET(tvrf_share_encryption)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const uint256 context{ConsumeUInt256(provider)};
+    const size_t index{provider.ConsumeIntegralInRange<size_t>(0, 2)};
+    const auto key{p384::Scalar::FromBytes(provider.ConsumeBytes<uint8_t>(p384::SCALAR_SIZE))};
+    const auto share{p384::Scalar::FromBytes(provider.ConsumeBytes<uint8_t>(p384::SCALAR_SIZE))};
+    if (!key || key->IsZero() || !share) return;
+    const p384::Point pubkey{p384::Point::MulGen(*key)};
+
+    std::vector<std::optional<p384::Point>> recipients(3);
+    recipients[index] = pubkey;
+    const std::vector<p384::Scalar> shares(3, *share);
+    const tvrf::EncryptedShares encrypted{tvrf::EncryptShares(recipients, shares, context)};
+    const auto decrypted{tvrf::DecryptShare(encrypted, index, *key, pubkey, context)};
+    assert(decrypted && *decrypted == *share);
+    assert(!tvrf::DecryptShare(encrypted, (index + 1) % 3, *key, pubkey, context));
+    assert(!tvrf::DecryptShare(encrypted, index, *key, pubkey, uint256::ONE == context ? uint256::ZERO : uint256::ONE));
+
+    // a ciphertext from the wire
+    const auto wire{ParseCanonical<tvrf::EncryptedShares>(provider.ConsumeRemainingBytes<uint8_t>())};
+    if (wire) {
+        for (size_t i{0}; i < wire->blobs.size(); ++i) (void)tvrf::DecryptShare(*wire, i, *key, pubkey, context);
+    }
+}
+
+// As dkg_message_framing for the P-384 form of the messages: what the worker accepts, intake accepts
+FUZZ_TARGET(p384_dkg_messages, .init = initialize_p384_chain_params)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const Consensus::LLMQParams params{P384Params(provider)};
+    const uint8_t which{provider.ConsumeIntegralInRange<uint8_t>(0, 3)};
+    auto payload{provider.ConsumeRemainingBytes<uint8_t>()};
+    // the type is the first byte of every DKG message
+    if (!payload.empty() && provider.ConsumeBool()) payload[0] = static_cast<uint8_t>(params.type);
+    const DataStream stream{payload};
+
+    const auto check = [&]<typename Message>(std::string_view msg_type) {
+        const auto msg{Parse<Message>(payload)};
+        const bool typed_ok{msg && msg->IsP384() && llmq::CheckDKGMessageStructure(*msg, params)};
+        const bool framing_ok{llmq::CheckDKGMessageWireStructure(msg_type, stream, params)};
+        if (msg && msg->IsP384()) {
+            assert(Ser(*msg) == payload);
+            assert(!typed_ok || framing_ok);
+        }
+    };
+    switch (which) {
+    case 0:
+        check.operator()<llmq::CDKGContribution>(NetMsgType::QCONTRIB);
+        break;
+    case 1:
+        check.operator()<llmq::CDKGComplaint>(NetMsgType::QCOMPLAINT);
+        break;
+    case 2:
+        check.operator()<llmq::CDKGJustification>(NetMsgType::QJUSTIFICATION);
+        break;
+    default:
+        check.operator()<llmq::CDKGPrematureCommitment>(NetMsgType::QPCOMMITMENT);
+        break;
+    }
+}
+
+FUZZ_TARGET(p384_commitment, .init = initialize_p384_chain_params)
+{
+    const auto qc{Parse<llmq::CFinalCommitment>(buffer)};
+    if (!qc) return;
+    if (qc->IsP384()) {
+        assert(std::ranges::equal(Ser(*qc), buffer));
+        assert(qc->p384Vvec.size() <= Consensus::MAX_LLMQ_SIZE);
+        assert(qc->p384MembersSigs.size() <= Consensus::MAX_LLMQ_SIZE);
+        assert(qc->p384Vvec.empty() || qc->quorumVvecHash == tvrf::HashVerificationVector(qc->p384Vvec));
+    }
+    (void)qc->IsNull();
+    (void)qc->VerifyNull();
+    (void)qc->CountSigners();
+    (void)qc->QuorumPublicKeyString();
+    for (const auto& params : Consensus::available_llmqs) (void)qc->VerifySizes(params);
+}
+
+// Everything that carries a share or a certificate over the network, in a block or in a database
+FUZZ_TARGET(p384_signed_objects, .init = initialize_p384_chain_params)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const uint8_t which{provider.ConsumeIntegralInRange<uint8_t>(0, 8)};
+    const auto bytes{provider.ConsumeRemainingBytes<uint8_t>()};
+    switch (which) {
+    case 0:
+        if (const auto share{Parse<llmq::CSigShare>(bytes)}; share && share->p384Share) {
+            assert(Ser(*share) == bytes);
+            (void)share->GetSignHash();
+        }
+        break;
+    case 1:
+        if (const auto sig{Parse<llmq::CRecoveredSig>(bytes)}) {
+            (void)sig->GetHash();
+            if (sig->IsP384()) {
+                assert(sig->p384Cert != nullptr);
+                assert(Ser(*sig) == bytes);
+            }
+        }
+        break;
+    case 2:
+        try {
+            DataStream stream{bytes};
+            const auto batches{llmq::UnserializeBatchedSigShares(stream, /*p384=*/true)};
+            size_t total{0};
+            for (const auto& batch : batches) {
+                assert(batch.sigShares.empty());
+                total += batch.p384Shares.size();
+                (void)batch.ToInvString();
+            }
+            assert(total <= llmq::MAX_MSGS_TOTAL_BATCHED_SIGS);
+        } catch (const std::ios_base::failure&) {
+        }
+        break;
+    case 3:
+        try {
+            DataStream stream{bytes};
+            chainlock::ChainLockSig clsig;
+            stream >> Using<chainlock::P384ChainLockFormatter>(clsig);
+            if (stream.empty()) {
+                assert(clsig.IsP384());
+                assert(Ser(clsig) == bytes);
+                (void)clsig.GetHash();
+                (void)clsig.ToString();
+            }
+        } catch (const std::ios_base::failure&) {
+        }
+        break;
+    case 4:
+        if (const auto lock{Parse<instantsend::InstantSendLock>(bytes)}) {
+            (void)lock->GetRequestId();
+            (void)lock->TriviallyValid();
+            if (lock->IsP384()) assert(Ser(*lock) == bytes);
+        }
+        break;
+    case 5:
+        if (const auto payload{Parse<MNHFTxPayload>(bytes)}) {
+            TxValidationState state;
+            (void)payload->IsTriviallyValid(state);
+            (void)payload->GetRequestId();
+            if (payload->IsP384()) assert(Ser(*payload) == bytes);
+        }
+        break;
+    case 6:
+        if (const auto payload{Parse<CAssetUnlockPayload>(bytes)}) {
+            if (payload->HasProof()) assert(Ser(*payload) == bytes);
+            CMutableTransaction tx;
+            tx.nVersion = 3;
+            tx.nType = TRANSACTION_ASSET_UNLOCK;
+            tx.vExtraPayload = bytes;
+            (void)tx.GetHash();
+            (void)CTransaction{tx}.GetInstanceHash();
+        }
+        break;
+    case 7:
+        if (const auto cbtx{Parse<CCbTx>(bytes)}; cbtx && cbtx->nVersion >= CCbTx::Version::P384_CHAINLOCK) {
+            (void)cbtx->HasP384ChainLock();
+            (void)cbtx->ToString();
+        }
+        break;
+    default:
+        if (const auto payload{Parse<CProUpP384Tx>(bytes)}) {
+            TxValidationState state;
+            (void)payload->IsTriviallyValid(state);
+        }
+        break;
+    }
+}

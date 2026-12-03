@@ -89,6 +89,7 @@ add_executable(test_bitcoin
   llmq_dkg_tests.cpp
   llmq_hash_tests.cpp
   llmq_invalid_type_tests.cpp
+  llmq_p384_encoding_tests.cpp
   llmq_p384_tests.cpp
   llmq_params_tests.cpp
   llmq_qgetdata_tests.cpp

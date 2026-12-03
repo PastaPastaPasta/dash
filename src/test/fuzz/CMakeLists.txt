@@ -67,6 +67,7 @@ add_executable(fuzz
   netbase_dns_lookup.cpp
   node_eviction.cpp
   p2p_transport_serialization.cpp
+  p384_tvrf.cpp
   package_eval.cpp
   parse_hd_keypath.cpp
   parse_numbers.cpp
