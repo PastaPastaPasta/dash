@@ -7049,6 +7049,11 @@ bool IsBIP30Unspendable(const CBlockIndex& block_index)
     return false;
 }
 
+pqattest::Stages pqattest::GetStages(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
+{
+    return GetStages(pindexPrev, chainman.GetConsensus(), chainman.VersionBitsCacheFor(pindexPrev));
+}
+
 SpecialTxRules GetSpecialTxRules(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
 {
     const pqattest::Stages pqcl_stages{pqattest::GetStages(pindexPrev, chainman)};

@@ -337,7 +337,8 @@ bool CSpecialTxProcessor::CheckSpecialTxInner(const CChain* chain, const CTransa
         case TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR:
             return CheckProUpSharedRegTx(tx, pindexPrev, m_dmnman, m_consensus_params, rules.v24, state, check_sigs);
         case TRANSACTION_PROVIDER_UPDATE_ATTESTATION:
-            return pqattest::CheckProUpAttTx(tx, pindexPrev, m_dmnman, m_consensus_params, rules, state, check_sigs);
+            return pqattest::CheckProUpAttTx(tx, pindexPrev, m_dmnman, m_consensus_params,
+                                             {rules.pqcl, rules.pqcl_frozen, rules.bls_scheme}, state, check_sigs);
         case TRANSACTION_COINBASE: {
             if (!tx.IsCoinBase()) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-invalid");

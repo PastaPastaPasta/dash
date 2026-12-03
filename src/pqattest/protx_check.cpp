@@ -12,7 +12,6 @@
 #include <evo/dmnstate.h>
 #include <evo/providertx.h>
 #include <evo/specialtx.h>
-#include <evo/specialtxman.h>
 #include <logging.h>
 #include <pqattest/protx.h>
 
@@ -35,9 +34,9 @@ CDeterministicMNCPtr FindAttestationKeyHolder(const CDeterministicMNList& mn_lis
 
 bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev,
                      CDeterministicMNManager& dmnman, const Consensus::Params& consensus_params,
-                     const SpecialTxRules& rules, TxValidationState& state, bool check_sigs)
+                     const AttestationTxRules& rules, TxValidationState& state, bool check_sigs)
 {
-    if (!rules.pqcl) {
+    if (!rules.active) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-proupatt-too-early");
     }
     if (tx.nType != CProUpAttTx::SPECIALTX_TYPE) {
@@ -85,7 +84,7 @@ bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
     }
 
     const CAttestationKey* const current{dmn->pdmnState->attKeys.Get(key.SchemeByte())};
-    if (rules.pqcl_frozen) {
+    if (rules.frozen) {
         if (opt_ptx->authType != CProUpAttTx::AUTH_ATTESTATION_KEY) {
             return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-frozen");
         }

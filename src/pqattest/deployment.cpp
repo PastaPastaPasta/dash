@@ -6,7 +6,6 @@
 
 #include <chain.h>
 #include <consensus/params.h>
-#include <validation.h>
 #include <versionbits.h>
 
 namespace pqattest {
@@ -30,11 +29,6 @@ Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params,
     stages.enforcement = AddDelay(stages.activation, params.pqcl.enforceDelay);
     stages.freeze = AddDelay(stages.activation, params.pqcl.freezeDelay);
     return stages;
-}
-
-Stages GetStages(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
-{
-    return GetStages(pindexPrev, chainman.GetConsensus(), chainman.VersionBitsCacheFor(pindexPrev));
 }
 
 } // namespace pqattest

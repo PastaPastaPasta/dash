@@ -40,6 +40,7 @@ struct Stages {
 /** Stage heights as seen by the block after pindexPrev. All NEVER until that
  *  block is one for which the deployment is active. */
 [[nodiscard]] Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params, VersionBitsCache& cache);
+/** Defined with ChainstateManager in validation.cpp, so that this module does not depend on it. */
 [[nodiscard]] Stages GetStages(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 
 } // namespace pqattest
