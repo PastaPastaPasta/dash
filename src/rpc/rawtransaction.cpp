@@ -637,7 +637,8 @@ static RPCHelpMan getislocks()
                     }},
                     {RPCResult::Type::STR_HEX, "id", "Request ID"},
                     {RPCResult::Type::STR_HEX, "cycleHash", "The Cycle Hash"},
-                    {RPCResult::Type::STR_HEX, "signature", "The InstantSend's BLS signature"},
+                    {RPCResult::Type::STR_HEX, "signature", "The InstantSend's BLS signature, or the certificate of a lock made by the P-384 quorum type"},
+                    {RPCResult::Type::STR, "scheme", /*optional=*/true, "\"p384tvrf\" for a lock made by the P-384 quorum type. Absent for a BLS lock."},
                     {RPCResult::Type::STR_HEX, "hex", "The serialized, hex-encoded data for 'txid'"},
                 },
                 // An element is the plain string "None" when no InstantSend Lock is known for
@@ -675,7 +676,14 @@ static RPCHelpMan getislocks()
             objIS.pushKV("inputs", inputs);
             objIS.pushKV("id", islock->GetRequestId().ToString());
             objIS.pushKV("cycleHash", islock->cycleHash.ToString());
-            objIS.pushKV("signature", islock->sig.ToString());
+            if (islock->IsP384()) {
+                DataStream cert_bytes{};
+                cert_bytes << islock->p384Cert;
+                objIS.pushKV("signature", HexStr(cert_bytes));
+                objIS.pushKV("scheme", "p384tvrf");
+            } else {
+                objIS.pushKV("signature", islock->sig.ToString());
+            }
             {
                 DataStream ssTx{};
                 ssTx << *islock;

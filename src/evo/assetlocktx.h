@@ -16,6 +16,7 @@
 #include <univalue.h>
 
 #include <optional>
+#include <vector>
 
 class CBlockIndex;
 class CChain;
@@ -80,6 +81,17 @@ public:
      *  info (requestedHeight, quorumHash, quorumSig) so every re-signed instance of one withdrawal
      *  shares one txid; see IsAssetUnlockWithStableTxid(). Gated on DEPLOYMENT_V24. */
     static constexpr uint8_t CURRENT_VERSION = 2;
+    /** With a scheme id and a proof where the BLS signature was, so that a quorum of another
+     *  scheme can authorise the withdrawal. The txid excludes the signing info as in version 2.
+     *  Valid from the shadow stage of DEPLOYMENT_P384TVRF. */
+    static constexpr uint8_t PROOF_VERSION = ASSET_UNLOCK_PROOF_VERSION;
+    //! The quorum signature scheme of a version 3 payload's proof
+    enum Scheme : uint8_t {
+        //! A 96-byte BLS12-381 threshold signature of the Platform quorum type
+        SCHEME_BLS = 0,
+        //! A certificate of the P-384 Platform quorum type
+        SCHEME_P384_TVRF = 1,
+    };
     static constexpr auto SPECIALTX_TYPE = TRANSACTION_ASSET_UNLOCK;
     static_assert(CURRENT_VERSION >= ASSET_UNLOCK_STABLE_TXID_VERSION);
 
@@ -92,6 +104,8 @@ private:
     uint32_t requestedHeight{0};
     uint256 quorumHash{0};
     CBLSSignature quorumSig{};
+    uint8_t schemeId{SCHEME_BLS};
+    std::vector<uint8_t> proof;
 
 public:
     CAssetUnlockPayload(uint8_t nVersion, uint64_t index, uint32_t fee, uint32_t requestedHeight,
@@ -104,6 +118,18 @@ public:
         quorumSig(quorumSig)
     {}
 
+    //! A version 3 payload
+    CAssetUnlockPayload(uint64_t index, uint32_t fee, uint32_t requestedHeight, uint256 quorumHash, uint8_t scheme_id,
+                        std::vector<uint8_t> proof) :
+        nVersion(PROOF_VERSION),
+        index(index),
+        fee(fee),
+        requestedHeight(requestedHeight),
+        quorumHash(quorumHash),
+        schemeId(scheme_id),
+        proof(std::move(proof))
+    {}
+
     CAssetUnlockPayload() = default;
 
     SERIALIZE_METHODS(CAssetUnlockPayload, obj)
@@ -113,10 +139,18 @@ public:
             obj.index,
             obj.fee,
             obj.requestedHeight,
-            obj.quorumHash,
-            obj.quorumSig
+            obj.quorumHash
         );
+        if (obj.nVersion >= PROOF_VERSION) {
+            READWRITE(obj.schemeId, obj.proof);
+        } else {
+            READWRITE(obj.quorumSig);
+        }
     }
+
+    [[nodiscard]] bool HasProof() const { return nVersion >= PROOF_VERSION; }
+    [[nodiscard]] uint8_t getSchemeId() const { return schemeId; }
+    [[nodiscard]] const std::vector<uint8_t>& getProof() const { return proof; }
 
     std::string ToString() const;
 
@@ -168,11 +202,15 @@ public:
 };
 
 bool CheckAssetLockTx(const CTransaction& tx, TxValidationState& state, bool is_v24_active);
-bool CheckAssetUnlockTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev, const std::optional<CRangesSet>& indexes, bool is_v24_active, TxValidationState& state, bool check_sigs = true);
+/**
+ * A version 3 payload is valid from the shadow stage of the P-384 deployment (`is_p384_shadow`).
+ * From its exclusive stage only a version 3 payload with a P-384 proof is valid.
+ */
+bool CheckAssetUnlockTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev, const std::optional<CRangesSet>& indexes, bool is_v24_active, TxValidationState& state, bool check_sigs = true, bool is_p384_shadow = false, bool is_p384_exclusive = false);
 bool CheckAssetUnlockTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CChain& chain,
                         const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev,
                         const std::optional<CRangesSet>& indexes, bool is_v24_active, TxValidationState& state,
-                        bool check_sigs = true)
+                        bool check_sigs = true, bool is_p384_shadow = false, bool is_p384_exclusive = false)
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 bool GetAssetUnlockFee(const CTransaction& tx, CAmount& txfee, TxValidationState& state);
 

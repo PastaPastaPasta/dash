@@ -15,7 +15,9 @@
 #include <deploymentstatus.h>
 #include <logging.h>
 #include <node/blockstorage.h>
+#include <streams.h>
 #include <tinyformat.h>
+#include <tvrf/tvrf.h>
 #include <util/ranges_set.h>
 
 #include <algorithm>
@@ -113,10 +115,38 @@ static bool VerifyAssetUnlockSig(const CAssetUnlockPayload& payload, ScanQuorums
     // and the sig must validate against that specific quorumHash.
 
 
-    Consensus::LLMQType llmqType = Params().GetConsensus().llmqTypePlatform;
+    // The proof of a version 3 payload names its scheme, and with it the quorum type that signed
+    std::optional<CBLSSignature> bls_sig;
+    std::optional<tvrf::Certificate> p384_cert;
+    if (!payload.HasProof()) {
+        bls_sig = payload.getQuorumSig();
+    } else if (payload.getSchemeId() == CAssetUnlockPayload::SCHEME_BLS) {
+        try {
+            DataStream stream{payload.getProof()};
+            stream >> bls_sig.emplace();
+            if (!stream.empty()) bls_sig.reset();
+        } catch (const std::exception&) {
+            bls_sig.reset();
+        }
+    } else if (payload.getSchemeId() == CAssetUnlockPayload::SCHEME_P384_TVRF) {
+        try {
+            DataStream stream{payload.getProof()};
+            stream >> p384_cert.emplace();
+            if (!stream.empty()) p384_cert.reset();
+        } catch (const std::exception&) {
+            p384_cert.reset();
+        }
+    }
+    if (!bls_sig && !p384_cert) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-assetunlock-proof");
+    }
+
+    Consensus::LLMQType llmqType = p384_cert ? Params().GetConsensus().llmqTypePlatformP384 : Params().GetConsensus().llmqTypePlatform;
 
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
-    assert(llmq_params_opt.has_value());
+    if (!llmq_params_opt.has_value()) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-assetunlock-proof");
+    }
 
     // We check all active quorums + 1 the latest inactive
     const int quorums_to_scan = llmq_params_opt->signingActiveQuorumCount + 1;
@@ -149,7 +179,8 @@ static bool VerifyAssetUnlockSig(const CAssetUnlockPayload& payload, ScanQuorums
     const uint256 requestId = ::SerializeHash(std::make_pair(ASSET_UNLOCK_REQUESTID_PREFIX, payload.getIndex()));
 
     if (const llmq::SignHash signHash(llmqType, quorum->qc->quorumHash, requestId, msgHash);
-        payload.getQuorumSig().VerifyInsecure(quorum->qc->quorumPublicKey, signHash.Get())) {
+        p384_cert ? quorum->VerifyP384(signHash.Get(), *p384_cert)
+                  : bls_sig->VerifyInsecure(quorum->qc->quorumPublicKey, signHash.Get())) {
         return true;
     }
 
@@ -183,7 +214,7 @@ template <typename VerifySig>
 static bool CheckAssetUnlockTxImpl(const BlockManager& blockman, VerifySig&& verify_sig, const CTransaction& tx,
                                    gsl::not_null<const CBlockIndex*> pindexPrev,
                                    const std::optional<CRangesSet>& indexes, bool is_v24_active,
-                                   TxValidationState& state)
+                                   bool is_p384_shadow, bool is_p384_exclusive, TxValidationState& state)
 {
     // Some checks depends from blockchain status also, such as `known indexes` and `withdrawal limits`
     // They are omitted here and done by CCreditPool
@@ -210,8 +241,13 @@ static bool CheckAssetUnlockTxImpl(const BlockManager& blockman, VerifySig&& ver
     }
     auto& assetUnlockTx = *opt_assetUnlockTx;
 
-    if (assetUnlockTx.getVersion() == 0 || assetUnlockTx.getVersion() > CAssetUnlockPayload::CURRENT_VERSION) {
+    if (assetUnlockTx.getVersion() == 0 ||
+        assetUnlockTx.getVersion() > (is_p384_shadow ? CAssetUnlockPayload::PROOF_VERSION : CAssetUnlockPayload::CURRENT_VERSION)) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-assetunlocktx-version");
+    }
+    if (is_p384_exclusive && !(assetUnlockTx.HasProof() && assetUnlockTx.getSchemeId() == CAssetUnlockPayload::SCHEME_P384_TVRF)) {
+        // BLS quorums authorise nothing from the exclusive stage on
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-assetunlock-bls-exclusive");
     }
     if (!is_v24_active && assetUnlockTx.getVersion() > CAssetUnlockPayload::INITIAL_VERSION) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-assetunlocktx-version-2");
@@ -225,9 +261,15 @@ static bool CheckAssetUnlockTxImpl(const BlockManager& blockman, VerifySig&& ver
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-assetunlock-quorum-hash");
     }
 
-    // Copy transaction except `quorumSig` field to calculate hash
+    // Copy transaction except `quorumSig` field to calculate hash. For a version 3 payload that
+    // is the proof: the message keeps the scheme id next to requestedHeight and quorumHash.
     CMutableTransaction tx_copy(tx);
-    const CAssetUnlockPayload payload_copy{assetUnlockTx.getVersion(), assetUnlockTx.getIndex(), assetUnlockTx.getFee(), assetUnlockTx.getRequestedHeight(), assetUnlockTx.getQuorumHash(), CBLSSignature{}};
+    const CAssetUnlockPayload payload_copy{
+        assetUnlockTx.HasProof()
+            ? CAssetUnlockPayload{assetUnlockTx.getIndex(), assetUnlockTx.getFee(), assetUnlockTx.getRequestedHeight(),
+                                  assetUnlockTx.getQuorumHash(), assetUnlockTx.getSchemeId(), {}}
+            : CAssetUnlockPayload{assetUnlockTx.getVersion(), assetUnlockTx.getIndex(), assetUnlockTx.getFee(),
+                                  assetUnlockTx.getRequestedHeight(), assetUnlockTx.getQuorumHash(), CBLSSignature{}}};
     SetTxPayload(tx_copy, payload_copy);
 
     // The signed message must commit to requestedHeight and quorumHash even though the version 2
@@ -239,24 +281,25 @@ static bool CheckAssetUnlockTxImpl(const BlockManager& blockman, VerifySig&& ver
 
 bool CheckAssetUnlockTx(const BlockManager& blockman, const llmq::CQuorumManager& qman, const CTransaction& tx,
                         gsl::not_null<const CBlockIndex*> pindexPrev, const std::optional<CRangesSet>& indexes,
-                        bool is_v24_active, TxValidationState& state, bool check_sigs)
+                        bool is_v24_active, TxValidationState& state, bool check_sigs, bool is_p384_shadow,
+                        bool is_p384_exclusive)
 {
     return CheckAssetUnlockTxImpl(blockman, [&](const CAssetUnlockPayload& payload, const uint256& msg_hash,
                                                 const CBlockIndex* pindex, TxValidationState& tx_state) {
         return payload.VerifySig(qman, msg_hash, pindex, tx_state, check_sigs);
-    }, tx, pindexPrev, indexes, is_v24_active, state);
+    }, tx, pindexPrev, indexes, is_v24_active, is_p384_shadow, is_p384_exclusive, state);
 }
 
 bool CheckAssetUnlockTx(const BlockManager& blockman, const llmq::CQuorumManager& qman, const CChain& chain,
                         const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev,
                         const std::optional<CRangesSet>& indexes, bool is_v24_active, TxValidationState& state,
-                        bool check_sigs)
+                        bool check_sigs, bool is_p384_shadow, bool is_p384_exclusive)
 {
     AssertLockHeld(::cs_main);
     return CheckAssetUnlockTxImpl(blockman, [&](const CAssetUnlockPayload& payload, const uint256& msg_hash,
                                                 const CBlockIndex* pindex, TxValidationState& tx_state) NO_THREAD_SAFETY_ANALYSIS {
         return payload.VerifySig(qman, chain, msg_hash, pindex, tx_state, check_sigs);
-    }, tx, pindexPrev, indexes, is_v24_active, state);
+    }, tx, pindexPrev, indexes, is_v24_active, is_p384_shadow, is_p384_exclusive, state);
 }
 
 bool GetAssetUnlockFee(const CTransaction& tx, CAmount& txfee, TxValidationState& state)

@@ -141,7 +141,9 @@ RPCResult CAssetUnlockPayload::GetJsonHelp(const std::string& key, bool optional
         {RPCResult::Type::NUM, "fee", "Transaction fee in duffs awarded to the miner"},
         {RPCResult::Type::NUM, "requestedHeight", "Payment chain block height known by Platform when signing the withdrawal"},
         GetRpcResult("quorumHash"),
-        GetRpcResult("quorumSig"),
+        GetRpcResult("quorumSig", /*optional=*/true),
+        {RPCResult::Type::NUM, "scheme", /*optional=*/true, "In a version 3 payload, in place of quorumSig: the scheme of the proof, 0 for a BLS signature and 1 for a P-384 certificate"},
+        {RPCResult::Type::STR_HEX, "proof", /*optional=*/true, "In a version 3 payload: the quorum's signature or certificate"},
     }};
 }
 
@@ -413,7 +415,8 @@ RPCResult MNHFTx::GetJsonHelp(const std::string& key, bool optional)
     {
         {RPCResult::Type::NUM, "versionBit", "Version bit associated with the hard fork"},
         GetRpcResult("quorumHash"),
-        {RPCResult::Type::STR_HEX, "sig", "BLS signature by a quorum public key"},
+        {RPCResult::Type::STR_HEX, "sig", "BLS signature by a quorum public key, or in a version 2 payload the certificate of a P-384 quorum"},
+        {RPCResult::Type::STR, "scheme", /*optional=*/true, "\"p384tvrf\" in a version 2 payload. Absent otherwise."},
     }};
 }
 

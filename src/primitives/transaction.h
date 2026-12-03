@@ -53,6 +53,13 @@ static constexpr size_t ASSET_UNLOCK_PAYLOAD_SIZE{1 + 8 + 4 + ASSET_UNLOCK_QUORU
 /** First asset unlock payload version whose transaction hash excludes the quorum signing info,
  *  so that every re-signed instance of one withdrawal shares one txid. */
 static constexpr uint8_t ASSET_UNLOCK_STABLE_TXID_VERSION{2};
+/** First asset unlock payload version that has a scheme id and a proof of any length where the
+ *  BLS signature was: version | index | fee | requestedHeight | quorumHash | scheme | proof. */
+static constexpr uint8_t ASSET_UNLOCK_PROOF_VERSION{3};
+/** The payload fields before the quorum signing info: version (1) + index (8) + fee (4). */
+static constexpr size_t ASSET_UNLOCK_STABLE_PREFIX_SIZE{1 + 8 + 4};
+/** Size of the smallest version 3 payload, one with an empty proof. */
+static constexpr size_t ASSET_UNLOCK_PROOF_PAYLOAD_MIN_SIZE{ASSET_UNLOCK_STABLE_PREFIX_SIZE + 4 + 32 + 1 + 1};
 /** DIP-27 signing request id prefix; the request id SHA256d(prefix ‖ index) identifies a
  *  withdrawal across every instance and version of its asset unlock transaction. */
 static constexpr std::string_view ASSET_UNLOCK_REQUESTID_PREFIX{"plwdtx"};
@@ -404,7 +411,8 @@ template <typename TxType>
 inline bool IsAssetUnlockPayload(const TxType& tx)
 {
     return tx.nVersion >= CTransaction::SPECIAL_VERSION && tx.nType == TRANSACTION_ASSET_UNLOCK &&
-           tx.vExtraPayload.size() == ASSET_UNLOCK_PAYLOAD_SIZE;
+           (tx.vExtraPayload.size() == ASSET_UNLOCK_PAYLOAD_SIZE ||
+            (tx.vExtraPayload.size() >= ASSET_UNLOCK_PROOF_PAYLOAD_MIN_SIZE && tx.vExtraPayload[0] >= ASSET_UNLOCK_PROOF_VERSION));
 }
 
 /** Whether this asset unlock's hash is computed with the quorum signing info zeroed (payload

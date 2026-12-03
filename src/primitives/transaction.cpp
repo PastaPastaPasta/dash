@@ -81,6 +81,13 @@ namespace {
 template <typename TxType>
 uint256 ComputeStableUnlockHash(const TxType& tx)
 {
+    if (tx.vExtraPayload.size() != ASSET_UNLOCK_PAYLOAD_SIZE) {
+        // A version 3 payload: its signing info has no fixed size, so it is cut off, not zeroed.
+        // The hash is that of the transaction with only version, index and fee in its payload.
+        CMutableTransaction stable{tx};
+        stable.vExtraPayload.resize(ASSET_UNLOCK_STABLE_PREFIX_SIZE);
+        return (HashWriter{} << TX_NO_WITNESS(stable)).GetHash();
+    }
     DataStream ss{};
     ss << tx;
     std::fill(ss.end() - ASSET_UNLOCK_QUORUM_INFO_SIZE, ss.end(), std::byte{0});

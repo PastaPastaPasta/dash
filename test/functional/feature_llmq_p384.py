@@ -11,7 +11,8 @@ produce verifies with the independent Python implementation of the scheme.
 
 import struct
 
-from test_framework.messages import hash256, ser_compact_size, ser_string, ser_uint256
+from test_framework.blocktools import TIME_GENESIS_BLOCK
+from test_framework.messages import CMnEhf, CTransaction, hash256, ser_compact_size, ser_string, ser_uint256
 from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, softfork_active
 from test_framework import p384, tvrf
@@ -22,6 +23,8 @@ SIGNING_DELAY = 68
 EXCLUSIVE_DELAY = 92
 SHADOW_HEIGHT = ACTIVATION_HEIGHT + SIGNING_DELAY
 EXCLUSIVE_HEIGHT = ACTIVATION_HEIGHT + EXCLUSIVE_DELAY
+EHF_START_OFFSET = 10 ** 7
+TESTDUMMY_BIT = 28
 LLMQ_P384_CHAINLOCKS = 120
 
 
@@ -56,6 +59,8 @@ class LLMQP384Test(DashTestFramework):
             args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}")
             # a new ChainLock in the coinbase every second block, so that both a new and a repeated one are seen
             args.append("-p384clcoinbaseinterval=2")
+            # a deployment that masternodes activate, whose window opens only when the test moves time there
+            args.append(f"-vbparams=testdummy:{TIME_GENESIS_BLOCK + EHF_START_OFFSET}:999999999999:0:4:4:4:5:1")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -75,6 +80,7 @@ class LLMQP384Test(DashTestFramework):
         self.test_signing(quorum_hash)
         self.test_shadow_chainlocks(quorum_hash)
         self.test_exclusive_chainlocks(quorum_hash)
+        self.test_exclusive_ehf(quorum_hash)
 
     def test_before_activation(self):
         node = self.nodes[0]
@@ -335,6 +341,42 @@ class LLMQP384Test(DashTestFramework):
             self.bump_mocktime(5, nodes=[other])
             return other.getbestblockhash() == locked
         self.wait_until(back_on_locked_block, timeout=30)
+
+    def test_exclusive_ehf(self, quorum_hash):
+        node = self.nodes[0]
+        self.log.info("In the exclusive stage the P-384 quorum signs the EHF signal, and a BLS-signed one is refused")
+        assert_equal(node.getdeploymentinfo()['deployments']['testdummy']['bip9']['status'], 'defined')
+        self.bump_mocktime(TIME_GENESIS_BLOCK + EHF_START_OFFSET - self.mocktime + 1, update_schedulers=False)
+
+        def signal_in_block():
+            self.bump_mocktime(1)
+            block = node.getblock(self.generate(node, 1)[0], 2)
+            return [tx['mnhfTx'] for tx in block['tx'] if tx['type'] == 7]
+        signals = []
+        for _ in range(30):
+            signals = signal_in_block()
+            if signals:
+                break
+        [signal] = signals
+        assert_equal(signal['version'], 2)
+        assert_equal(signal['signal']['versionBit'], TESTDUMMY_BIT)
+        assert_equal(signal['signal']['scheme'], 'p384tvrf')
+        assert_equal(signal['signal']['quorumHash'], quorum_hash)
+        cert = bytes.fromhex(signal['signal']['sig'])
+        assert_equal(len(cert), 1 + 1 + self.llmq_threshold * tvrf.PARTIAL_EVAL_SIZE)
+
+        # the same request signed by the BLS quorum type, as before the deployment
+        bls_quorum = node.quorum('list')['llmq_test'][0]
+        bls_signal = CMnEhf(version=1, versionBit=TESTDUMMY_BIT, quorumHash=int(bls_quorum, 16), quorumSig=b'\x00' * 96)
+        tx = CTransaction()
+        tx.nVersion = 3
+        tx.nType = 7
+        tx.vExtraPayload = bls_signal.serialize()
+        assert_raises_rpc_error(-26, "bad-mnhf-bls-exclusive", node.sendrawtransaction, tx.serialize().hex())
+
+        self.log.info("The signal counts: the deployment it carries locks in")
+        self.wait_until(lambda: signal_in_block() == [] and
+                        node.getdeploymentinfo()['deployments']['testdummy']['bip9']['status'] in ('locked_in', 'active'), timeout=60)
 
 
 if __name__ == '__main__':

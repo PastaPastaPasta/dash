@@ -60,6 +60,16 @@ P384Stage GetP384StageAtHeight(int height, const CBlockIndex* pindexTip, const C
     return P384StageForHeight(height, *activation_height, chainman.GetConsensus());
 }
 
+Consensus::LLMQType GetInstantSendLLMQType(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
+{
+    const auto& params{chainman.GetConsensus()};
+    if (params.llmqTypeInstantSendP384 != Consensus::LLMQType::LLMQ_NONE &&
+        GetP384Stage(pindexPrev, chainman) >= P384Stage::EXCLUSIVE) {
+        return params.llmqTypeInstantSendP384;
+    }
+    return params.llmqTypeDIP0024InstantSend;
+}
+
 Consensus::LLMQType GetBLSTwin(Consensus::LLMQType p384_type, const Consensus::Params& params)
 {
     switch (p384_type) {

@@ -528,7 +528,8 @@ void NetQuorum::CheckQuorumConnections(const Consensus::LLMQParams& llmqParams,
     auto deletableQuorums = GetQuorumsToDelete(llmqParams, pindexNew);
 
     const bool watchOtherISQuorums = is_masternode &&
-        llmqParams.type == Params().GetConsensus().llmqTypeDIP0024InstantSend &&
+        (llmqParams.type == Params().GetConsensus().llmqTypeDIP0024InstantSend ||
+         llmqParams.type == Params().GetConsensus().llmqTypeInstantSendP384) &&
         std::ranges::any_of(lastQuorums, [&proTxHash](const auto& old_quorum) { return old_quorum->IsMember(proTxHash); });
 
     for (const auto& quorum : lastQuorums) {

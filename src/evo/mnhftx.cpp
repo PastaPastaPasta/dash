@@ -97,7 +97,7 @@ CMNHFManager::Signals CMNHFManager::GetSignalsStage(const CBlockIndex* const pin
 
 bool MNHFTxPayload::IsTriviallyValid(TxValidationState& state) const
 {
-    if (nVersion == 0 || nVersion > CURRENT_VERSION) {
+    if (nVersion == 0 || nVersion > P384_VERSION) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-version");
     }
     if (signal.versionBit >= VERSIONBITS_NUM_BITS) {
@@ -109,7 +109,8 @@ bool MNHFTxPayload::IsTriviallyValid(TxValidationState& state) const
 
 template <typename GetQuorum>
 static bool CheckMNHFTxImpl(const node::BlockManager& blockman, GetQuorum&& get_quorum,
-                            const CTransaction& tx, const CBlockIndex* pindexPrev, TxValidationState& state)
+                            const CTransaction& tx, const CBlockIndex* pindexPrev, bool p384_shadow,
+                            bool p384_exclusive, TxValidationState& state)
 {
     if (!tx.IsSpecialTxVersion() || tx.nType != TRANSACTION_MNHF_SIGNAL) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-type");
@@ -123,6 +124,12 @@ static bool CheckMNHFTxImpl(const node::BlockManager& blockman, GetQuorum&& get_
 
     if (!mnhfTx.IsTriviallyValid(state)) {
         return false;
+    }
+    if (mnhfTx.IsP384() && !p384_shadow) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-version");
+    }
+    if (!mnhfTx.IsP384() && p384_exclusive) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-bls-exclusive");
     }
 
     if (!Params().IsValidMNActivation(mnhfTx.signal.versionBit, pindexPrev->GetMedianTimePast())) {
@@ -143,38 +150,45 @@ static bool CheckMNHFTxImpl(const node::BlockManager& blockman, GetQuorum&& get_
     CMutableTransaction tx_copy(tx);
     auto payload_copy = mnhfTx;
     payload_copy.signal.sig = CBLSSignature();
+    payload_copy.signal.p384Cert = tvrf::Certificate{};
     SetTxPayload(tx_copy, payload_copy);
     const uint256 msgHash = tx_copy.GetHash();
 
-    const Consensus::LLMQType llmqType = Params().GetConsensus().llmqTypeMnhf;
+    const Consensus::LLMQType llmqType = mnhfTx.IsP384() ? Params().GetConsensus().llmqTypeMnhfP384
+                                                          : Params().GetConsensus().llmqTypeMnhf;
+    if (llmqType == Consensus::LLMQType::LLMQ_NONE) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-missing-quorum");
+    }
     const auto quorum = get_quorum(llmqType, mnhfTx.signal.quorumHash);
     if (!quorum) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-missing-quorum");
     }
 
     const llmq::SignHash signHash{llmqType, quorum->qc->quorumHash, mnhfTx.GetRequestId(), msgHash};
-    if (!mnhfTx.signal.sig.VerifyInsecure(quorum->qc->quorumPublicKey, signHash.Get())) {
+    if (mnhfTx.IsP384() ? !quorum->VerifyP384(signHash.Get(), mnhfTx.signal.p384Cert)
+                        : !mnhfTx.signal.sig.VerifyInsecure(quorum->qc->quorumPublicKey, signHash.Get())) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-invalid");
     }
 
     return true;
 }
 
-bool CheckMNHFTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman,
-                 const CTransaction& tx, const CBlockIndex* pindexPrev, TxValidationState& state)
+bool CheckMNHFTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CTransaction& tx,
+                 const CBlockIndex* pindexPrev, bool p384_shadow, bool p384_exclusive, TxValidationState& state)
 {
     return CheckMNHFTxImpl(blockman, [&](Consensus::LLMQType llmq_type, const uint256& quorum_hash) {
         return qman.GetQuorum(llmq_type, quorum_hash);
-    }, tx, pindexPrev, state);
+    }, tx, pindexPrev, p384_shadow, p384_exclusive, state);
 }
 
 bool CheckMNHFTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CChain& chain,
-                 const CTransaction& tx, const CBlockIndex* pindexPrev, TxValidationState& state)
+                 const CTransaction& tx, const CBlockIndex* pindexPrev, bool p384_shadow, bool p384_exclusive,
+                 TxValidationState& state)
 {
     AssertLockHeld(::cs_main);
     return CheckMNHFTxImpl(blockman, [&](Consensus::LLMQType llmq_type, const uint256& quorum_hash) NO_THREAD_SAFETY_ANALYSIS {
         return qman.GetQuorum(llmq_type, quorum_hash, chain);
-    }, tx, pindexPrev, state);
+    }, tx, pindexPrev, p384_shadow, p384_exclusive, state);
 }
 
 std::optional<uint8_t> extractEHFSignal(const CTransaction& tx)

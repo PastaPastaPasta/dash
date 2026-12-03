@@ -12,6 +12,7 @@
 #include <versionbits.h>
 
 #include <bls/bls.h>
+#include <tvrf/tvrf.h>
 #include <unordered_lru_cache.h>
 
 #include <gsl/pointers.h>
@@ -44,6 +45,8 @@ public:
     uint8_t versionBit{0};
     uint256 quorumHash{0};
     CBLSSignature sig{};
+    //! In a version 2 payload, in place of sig: the certificate of the P-384 quorum that signed
+    tvrf::Certificate p384Cert;
 
     MNHFTx() = default;
 
@@ -64,6 +67,8 @@ class MNHFTxPayload
 public:
     static constexpr auto SPECIALTX_TYPE = TRANSACTION_MNHF_SIGNAL;
     static constexpr uint16_t CURRENT_VERSION = 1;
+    //! Signed by the P-384 quorum type that holds the EHF role, with its certificate in place of the BLS signature
+    static constexpr uint16_t P384_VERSION = 2;
 
     uint8_t nVersion{CURRENT_VERSION};
     MNHFTx signal;
@@ -85,9 +90,16 @@ public:
      */
     bool IsTriviallyValid(TxValidationState& state) const;
 
+    [[nodiscard]] bool IsP384() const { return nVersion == P384_VERSION; }
+
     SERIALIZE_METHODS(MNHFTxPayload, obj)
     {
-        READWRITE(obj.nVersion, obj.signal);
+        READWRITE(obj.nVersion);
+        if (obj.IsP384()) {
+            READWRITE(obj.signal.versionBit, obj.signal.quorumHash, obj.signal.p384Cert);
+        } else {
+            READWRITE(obj.signal);
+        }
     }
 
     std::string ToString() const;
@@ -192,9 +204,15 @@ private:
 };
 
 std::optional<uint8_t> extractEHFSignal(const CTransaction& tx);
-bool CheckMNHFTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CTransaction& tx, const CBlockIndex* pindexPrev, TxValidationState& state);
+/**
+ * A signal signed by the P-384 quorum type (payload version 2) is valid from the shadow stage of
+ * the P-384 deployment (`p384_shadow`); one signed by the BLS type until its exclusive stage.
+ */
+bool CheckMNHFTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CTransaction& tx,
+                 const CBlockIndex* pindexPrev, bool p384_shadow, bool p384_exclusive, TxValidationState& state);
 bool CheckMNHFTx(const node::BlockManager& blockman, const llmq::CQuorumManager& qman, const CChain& chain,
-                 const CTransaction& tx, const CBlockIndex* pindexPrev, TxValidationState& state)
+                 const CTransaction& tx, const CBlockIndex* pindexPrev, bool p384_shadow, bool p384_exclusive,
+                 TxValidationState& state)
     EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
 #endif // BITCOIN_EVO_MNHFTX_H

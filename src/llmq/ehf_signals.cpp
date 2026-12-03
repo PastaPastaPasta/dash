@@ -10,6 +10,7 @@
 #include <evo/mnhftx.h>
 #include <index/txindex.h> // g_txindex
 #include <llmq/commitment.h>
+#include <llmq/p384_stage.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signing_shares.h>
 #include <primitives/transaction.h>
@@ -69,7 +70,13 @@ void CEHFSignalsHandler::trySignEHFSignal(int bit, const CBlockIndex* const pind
     mnhfPayload.signal.versionBit = bit;
     const uint256 requestId = mnhfPayload.GetRequestId();
 
-    const Consensus::LLMQType& llmqType = Params().GetConsensus().llmqTypeMnhf;
+    // BLS quorums sign the signal until the exclusive stage of the P-384 deployment, the P-384
+    // quorum type that holds the role from then on. One signal per bit is mined, so one scheme signs.
+    const bool use_p384{Params().GetConsensus().llmqTypeMnhfP384 != Consensus::LLMQType::LLMQ_NONE &&
+                        llmq::GetP384Stage(pindex, m_chainman) >= llmq::P384Stage::EXCLUSIVE};
+    if (use_p384) mnhfPayload.nVersion = MNHFTxPayload::P384_VERSION;
+    const Consensus::LLMQType llmqType = use_p384 ? Params().GetConsensus().llmqTypeMnhfP384
+                                                  : Params().GetConsensus().llmqTypeMnhf;
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
     if (!llmq_params_opt.has_value()) {
         return;
@@ -123,7 +130,13 @@ RecoveredSigResult CEHFSignalsHandler::HandleNewRecoveredSig(const CRecoveredSig
         }
 
         mnhfPayload.signal.quorumHash = recoveredSig.getQuorumHash();
-        mnhfPayload.signal.sig = recoveredSig.sig.Get();
+        if (recoveredSig.IsP384()) {
+            if (recoveredSig.p384Cert == nullptr) return std::monostate{};
+            mnhfPayload.nVersion = MNHFTxPayload::P384_VERSION;
+            mnhfPayload.signal.p384Cert = *recoveredSig.p384Cert;
+        } else {
+            mnhfPayload.signal.sig = recoveredSig.sig.Get();
+        }
 
         CMutableTransaction tx = mnhfPayload.PrepareTx();
 

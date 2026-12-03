@@ -55,6 +55,13 @@ P384Stage GetP384Stage(const CBlockIndex* pindexPrev, const ChainstateManager& c
  */
 P384Stage GetP384StageAtHeight(int height, const CBlockIndex* pindexTip, const ChainstateManager& chainman);
 
+/**
+ * The quorum type that signs InstantSend locks under the rules for the block after `pindexPrev`:
+ * the BLS type until the exclusive stage, the P-384 type from then on. InstantSend has no
+ * shadow stage: a lock per transaction from both schemes would double its signing work.
+ */
+Consensus::LLMQType GetInstantSendLLMQType(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
+
 /** The BLS quorum type that holds the same role as a P-384 quorum type on this chain. */
 Consensus::LLMQType GetBLSTwin(Consensus::LLMQType p384_type, const Consensus::Params& params);
 

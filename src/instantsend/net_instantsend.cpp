@@ -14,6 +14,7 @@
 #include <instantsend/lock.h>
 #include <instantsend/signing.h>
 #include <llmq/commitment.h>
+#include <llmq/p384_stage.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signhash.h>
 #include <llmq/signing.h>
@@ -121,10 +122,15 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
         auto nodeId = pending.node_id;
         const auto& islock = pending.islock;
 
-        CBLSSignature sig = islock->sig.Get();
-        if (!sig.IsValid()) {
-            data->batchVerifier.badSources.emplace(nodeId);
-            continue;
+        // The caller hands over the locks of one scheme with that scheme's quorum type
+        const bool is_p384{Consensus::IsLLMQTypeP384(llmq_params.type)};
+        CBLSSignature sig;
+        if (!is_p384) {
+            sig = islock->sig.Get();
+            if (!sig.IsValid()) {
+                data->batchVerifier.badSources.emplace(nodeId);
+                continue;
+            }
         }
 
         auto id = islock->GetRequestId();
@@ -174,24 +180,40 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
         }
         llmq::CRecoveredSig recovered_sig;
         if (m_sigman.GetRecoveredSig(llmq_params.type, id, islock->txid, recovered_sig) &&
-            recovered_sig.getQuorumHash() == quorum->qc->quorumHash && recovered_sig.sig.Get() == sig) {
+            recovered_sig.getQuorumHash() == quorum->qc->quorumHash &&
+            (is_p384 ? recovered_sig.p384Cert != nullptr && *recovered_sig.p384Cert == islock->p384Cert
+                     : recovered_sig.sig.Get() == sig)) {
             data->alreadyVerified++;
             data->checked.emplace(hash);
             continue;
         }
 
         uint256 signHash = llmq::SignHash{llmq_params.type, quorum->qc->quorumHash, id, islock->txid}.Get();
-        data->batchVerifier.PushMessage(nodeId, hash, signHash, sig, quorum->qc->quorumPublicKey);
         data->verifyCount++;
         data->checked.emplace(hash);
+        if (is_p384) {
+            // A certificate is checked on its own; there is nothing to batch
+            if (!quorum->VerifyP384(signHash, islock->p384Cert)) {
+                data->batchVerifier.badSources.emplace(nodeId);
+                data->batchVerifier.badMessages.emplace(hash);
+                continue;
+            }
+        } else {
+            data->batchVerifier.PushMessage(nodeId, hash, signHash, sig, quorum->qc->quorumPublicKey);
+        }
 
         // We can reconstruct the CRecoveredSig objects from the islock and pass it to the signing manager, which
         // avoids unnecessary double-verification of the signature. We however only do this when verification here
         // turns out to be good (which is checked further down)
         const bool scoring_only{ban && llmq_params.useRotation};
         if (!scoring_only && !m_sigman.HasRecoveredSigForId(llmq_params.type, id)) {
-            data->recSigs.try_emplace(hash, llmq::CRecoveredSig(llmq_params.type, quorum->qc->quorumHash, id, islock->txid,
-                                                                islock->sig));
+            if (is_p384) {
+                data->recSigs.try_emplace(hash, llmq::CRecoveredSig(llmq_params.type, quorum->qc->quorumHash, id,
+                                                                    islock->txid, islock->p384Cert));
+            } else {
+                data->recSigs.try_emplace(hash, llmq::CRecoveredSig(llmq_params.type, quorum->qc->quorumHash, id, islock->txid,
+                                                                    islock->sig));
+            }
         }
     }
 
@@ -254,6 +276,12 @@ Uint256HashSet NetInstantSend::ApplyVerificationResults(
 }
 
 namespace {
+//! The quorum type whose members signed this lock
+Consensus::LLMQType LockLLMQType(const instantsend::InstantSendLock& islock)
+{
+    return islock.IsP384() ? Params().GetConsensus().llmqTypeInstantSendP384 : Params().GetConsensus().llmqTypeDIP0024InstantSend;
+}
+
 Uint256HashSet GetIdsFromLockable(const std::vector<COutPoint>& outpoints)
 {
     Uint256HashSet ret{};
@@ -290,8 +318,13 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
 
     WITH_LOCK(::cs_main, m_peer_manager->PeerEraseObjectRequest(from, CInv{MSG_ISDLOCK, hash}));
 
-    if (islock->nVersion != instantsend::InstantSendLock::CURRENT_VERSION) {
-        // Not scored: peers that predate this check accept and relay such locks.
+    // The scheme that signs InstantSend locks at this node's tip decides which version is taken:
+    // BLS locks until the exclusive stage of the P-384 deployment, P-384 locks from then on
+    const Consensus::LLMQType llmqType{WITH_LOCK(::cs_main, return llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman))};
+    if (islock->nVersion != (Consensus::IsLLMQTypeP384(llmqType) ? instantsend::InstantSendLock::P384_VERSION
+                                                                  : instantsend::InstantSendLock::CURRENT_VERSION)) {
+        // Not scored: peers that predate this check accept and relay such locks, and a lock made
+        // just before the switch can arrive just after it.
         return;
     }
 
@@ -306,7 +339,6 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
         return;
     }
 
-    auto llmqType = Params().GetConsensus().llmqTypeDIP0024InstantSend;
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
     assert(llmq_params_opt);
     if (!ValidateDeterministicCycleHeight(*cycle_height, *llmq_params_opt, from)) {
@@ -365,8 +397,25 @@ Uint256HashSet NetInstantSend::ProcessPendingInstantSendLocks(
 
 void NetInstantSend::ProcessPendingISLocks(std::vector<instantsend::PendingISLockEntry>&& locks_to_process)
 {
-    // TODO Investigate if leaving this is ok
-    auto llmqType = Params().GetConsensus().llmqTypeDIP0024InstantSend;
+    // Around the switch to the P-384 scheme locks of both versions can be pending. Each goes to
+    // the quorum type of its version.
+    if (const auto p384_begin{std::stable_partition(locks_to_process.begin(), locks_to_process.end(),
+                                                    [](const auto& pending) { return !pending.islock->IsP384(); })};
+        p384_begin != locks_to_process.end()) {
+        std::vector<instantsend::PendingISLockEntry> p384_locks{std::make_move_iterator(p384_begin),
+                                                                std::make_move_iterator(locks_to_process.end())};
+        locks_to_process.erase(p384_begin, locks_to_process.end());
+        ProcessPendingISLocksOfType(Params().GetConsensus().llmqTypeInstantSendP384, std::move(p384_locks));
+    }
+    if (!locks_to_process.empty()) {
+        ProcessPendingISLocksOfType(Params().GetConsensus().llmqTypeDIP0024InstantSend, std::move(locks_to_process));
+    }
+    uiInterface.NotifyInstantSendChanged();
+}
+
+void NetInstantSend::ProcessPendingISLocksOfType(Consensus::LLMQType llmqType,
+                                                 std::vector<instantsend::PendingISLockEntry>&& locks_to_process)
+{
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
     assert(llmq_params_opt);
     const auto& llmq_params = llmq_params_opt.value();
@@ -390,7 +439,6 @@ void NetInstantSend::ProcessPendingISLocks(std::vector<instantsend::PendingISLoc
         // Without rotation there is no previous set: the same quorum is looked up again and may accept the lock
         ProcessPendingInstantSendLocks(llmq_params, dkgInterval, /*ban=*/true, still_pending);
     }
-    uiInterface.NotifyInstantSendChanged();
 }
 
 void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock)
@@ -686,7 +734,7 @@ void NetInstantSend::TruncateRecoveredSigsForInputs(const instantsend::InstantSe
         m_signer->ClearInputsFromQueue(ids);
     }
     for (const auto& id : ids) {
-        m_sigman.TruncateRecoveredSig(Params().GetConsensus().llmqTypeDIP0024InstantSend, id);
+        m_sigman.TruncateRecoveredSig(LockLLMQType(islock), id);
     }
 }
 
@@ -703,7 +751,7 @@ void NetInstantSend::HandleFullyConfirmedBlock(const CBlockIndex* pindex)
 
         // And we don't need the recovered sig for the ISLOCK anymore, as the block in which it got mined is considered
         // fully confirmed now
-        m_sigman.TruncateRecoveredSig(Params().GetConsensus().llmqTypeDIP0024InstantSend, islock->GetRequestId());
+        m_sigman.TruncateRecoveredSig(LockLLMQType(*islock), islock->GetRequestId());
 
         // No need to keep recovered sigs for fully confirmed IS locks, as there is no chance for conflicts
         // from now on. All inputs are spent now and can't be spend in any other TX.

@@ -106,6 +106,8 @@ private:
 
     [[nodiscard]] bool IsInstantSendMempoolSigningEnabled() const;
 
+    //! The quorum type that signs InstantSend locks at the tip: BLS, or P-384 from the exclusive stage of its deployment
+    [[nodiscard]] Consensus::LLMQType SigningLLMQType() const;
     [[nodiscard]] bool TrySignInputLocks(const CTransaction& tx, bool allowResigning, Consensus::LLMQType llmqType,
                                          const Consensus::Params& params)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_input_requests);

@@ -8,6 +8,7 @@
 #include <bls/bls.h>
 #include <consensus/consensus.h>
 #include <serialize.h>
+#include <tvrf/tvrf.h>
 #include <uint256.h>
 
 #include <cstdint>
@@ -21,6 +22,8 @@ class CTransaction;
 namespace instantsend {
 struct InstantSendLock {
     static constexpr uint8_t CURRENT_VERSION{1};
+    //! A lock signed by the P-384 InstantSend quorum type: p384Cert in place of sig
+    static constexpr uint8_t P384_VERSION{2};
     // An islock pins the same outpoints as the locked transaction's inputs, so it can
     // never carry more inputs than a consensus-valid transaction. Such a transaction must
     // fit in a block (MaxBlockSize()) and each transaction input (CTxIn) serializes to at
@@ -36,8 +39,11 @@ struct InstantSendLock {
     uint256 txid;
     uint256 cycleHash;
     CBLSLazySignature sig;
+    tvrf::Certificate p384Cert;
 
     InstantSendLock() = default;
+
+    [[nodiscard]] bool IsP384() const { return nVersion == P384_VERSION; }
 
     SERIALIZE_METHODS(InstantSendLock, obj)
     {
@@ -45,7 +51,11 @@ struct InstantSendLock {
         READWRITE(obj.inputs);
         READWRITE(obj.txid);
         READWRITE(obj.cycleHash);
-        READWRITE(obj.sig);
+        if (obj.IsP384()) {
+            READWRITE(obj.p384Cert);
+        } else {
+            READWRITE(obj.sig);
+        }
     }
 
     uint256 GetRequestId() const;

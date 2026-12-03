@@ -1405,6 +1405,17 @@ static RPCHelpMan verifyislock()
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Block height out of range");
     }
 
+    if (IsP384ChainLockProof(request.params[2].get_str())) {
+        // Not the 96 bytes of a BLS signature: the certificate of a lock made by the P-384 InstantSend quorum type
+        const auto cert{ParseP384Certificate(request.params[2].get_str())};
+        const auto p384_params{Params().GetLLMQ(Params().GetConsensus().llmqTypeInstantSendP384)};
+        if (!cert || !p384_params) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid signature format");
+        }
+        const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
+        return VerifyRecoveredSigLatestQuorums(*p384_params, active_chain, *EnsureActiveEvo(node).qman, signHeight, id, txid, *cert);
+    }
+
     CBLSSignature sig;
     const BLSScheme scheme{BLSSchemeAfter(pBlockIndex, chainman.GetConsensus())};
     if (!sig.SetHexStr(request.params[2].get_str(), scheme)) {

@@ -132,6 +132,11 @@ UniValue CAssetUnlockPayload::ToJson() const
     ret.pushKV("fee", fee);
     ret.pushKV("requestedHeight", requestedHeight);
     ret.pushKV("quorumHash", quorumHash.ToString());
+    if (HasProof()) {
+        ret.pushKV("scheme", schemeId);
+        ret.pushKV("proof", HexStr(proof));
+        return ret;
+    }
     ret.pushKV("quorumSig", quorumSig.ToString());
     return ret;
 }
@@ -573,6 +578,13 @@ UniValue MNHFTx::ToJson() const
     UniValue obj(UniValue::VOBJ);
     obj.pushKV("versionBit", versionBit);
     obj.pushKV("quorumHash", quorumHash.ToString());
+    if (!p384Cert.IsNull()) {
+        DataStream cert_bytes{};
+        cert_bytes << p384Cert;
+        obj.pushKV("sig", HexStr(cert_bytes));
+        obj.pushKV("scheme", "p384tvrf");
+        return obj;
+    }
     obj.pushKV("sig", sig.ToString());
     return obj;
 }
