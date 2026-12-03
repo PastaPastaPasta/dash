@@ -208,7 +208,13 @@ std::optional<p384::Scalar> CQuorum::GetP384SkShare() const
 
 bool CQuorum::VerifyP384(const uint256& sign_hash, const tvrf::Certificate& cert) const
 {
-    return m_p384_key != nullptr && VerifyP384Certificate(*m_p384_key, sign_hash, cert);
+    if (m_p384_key == nullptr) return false;
+    // The threshold counts valid members. The vector gives a public share for every index of the
+    // quorum type, also for a member the DKG excluded, whose share is refused when it is relayed.
+    for (const uint16_t index : cert.SignerIndexes()) {
+        if (index >= members.size() || !qc->validMembers[index]) return false;
+    }
+    return VerifyP384Certificate(*m_p384_key, sign_hash, cert);
 }
 
 bool CQuorum::HasSkShare() const

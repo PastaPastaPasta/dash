@@ -4,15 +4,20 @@
 
 #include <test/util/setup_common.h>
 
+#include <bls/bls_worker.h>
+#include <chain.h>
 #include <chainparams.h>
 #include <common/args.h>
 #include <consensus/params.h>
 #include <deploymentinfo.h>
+#include <evo/deterministicmns.h>
 #include <evo/dmnstate.h>
 #include <evo/providertx.h>
 #include <evo/specialtx.h>
+#include <llmq/commitment.h>
 #include <llmq/p384_stage.h>
 #include <llmq/params.h>
+#include <llmq/quorums.h>
 #include <streams.h>
 #include <tvrf/opkey.h>
 #include <tvrf/tvrf.h>
@@ -445,6 +450,55 @@ BOOST_AUTO_TEST_CASE(key_registration_payload)
     tx.vExtraPayload.pop_back();
     tx.nType = TRANSACTION_PROVIDER_UPDATE_REVOKE;
     BOOST_CHECK(!GetTxPayload<CProUpP384Tx>(CTransaction{tx}, /*assert_type=*/false).has_value());
+}
+
+// A quorum's certificate counts the shares of its valid members only
+BOOST_AUTO_TEST_CASE(certificate_signers_are_valid_members)
+{
+    const auto& llmq_params{LLMQ(Params(), LLMQType::LLMQ_P384_CHAINLOCKS)};
+    const size_t size{static_cast<size_t>(llmq_params.size)}, threshold{static_cast<size_t>(llmq_params.threshold)};
+    BOOST_REQUIRE(size == 3 && threshold == 2);
+    const tvrf::Dealing dealing{tvrf::Deal(threshold, size)};
+    const tvrf::QuorumKey key{dealing.vvec, size};
+    const uint256 sign_hash{uint256S("0x384")};
+    const tvrf::MessageContext ctx{sign_hash};
+    const auto certificate = [&](uint16_t a, uint16_t b) {
+        const auto cert{tvrf::BuildCertificate(size, threshold, {{a, tvrf::Evaluate(dealing.shares[a], key.PublicShare(a), ctx)},
+                                                                 {b, tvrf::Evaluate(dealing.shares[b], key.PublicShare(b), ctx)}})};
+        BOOST_REQUIRE(cert.has_value());
+        // every pair of shares of the dealt key is a certificate for the vector alone
+        BOOST_CHECK(tvrf::VerifyCertificate(key, sign_hash, *cert));
+        return *cert;
+    };
+
+    CBLSWorker worker;
+    CBlockIndex base;
+    const auto quorum = [&](size_t member_count, std::vector<bool> valid) {
+        auto qc{std::make_unique<llmq::CFinalCommitment>()};
+        qc->llmqType = llmq_params.type;
+        qc->nVersion = llmq::CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
+        qc->validMembers = std::move(valid);
+        qc->p384Vvec = dealing.vvec;
+        std::vector<CDeterministicMNCPtr> members;
+        for (size_t i{0}; i < member_count; ++i) members.push_back(std::make_shared<const CDeterministicMN>(i));
+        return llmq::CQuorum{llmq_params, worker, std::move(qc), &base, uint256::ONE, members};
+    };
+
+    const auto all_valid{quorum(3, {true, true, true})};
+    BOOST_CHECK(all_valid.VerifyP384(sign_hash, certificate(0, 1)));
+    BOOST_CHECK(all_valid.VerifyP384(sign_hash, certificate(1, 2)));
+    BOOST_CHECK(!all_valid.VerifyP384(uint256S("0x385"), certificate(1, 2)));
+
+    // member 2 was excluded by the DKG: its share fits the vector, and does not count
+    const auto one_excluded{quorum(3, {true, true, false})};
+    BOOST_CHECK(one_excluded.VerifyP384(sign_hash, certificate(0, 1)));
+    BOOST_CHECK(!one_excluded.VerifyP384(sign_hash, certificate(0, 2)));
+    BOOST_CHECK(!one_excluded.VerifyP384(sign_hash, certificate(1, 2)));
+
+    // a quorum of two members under a type of three: there is no member 2
+    const auto two_members{quorum(2, {true, true, false})};
+    BOOST_CHECK(two_members.VerifyP384(sign_hash, certificate(0, 1)));
+    BOOST_CHECK(!two_members.VerifyP384(sign_hash, certificate(1, 2)));
 }
 
 BOOST_AUTO_TEST_SUITE_END()
