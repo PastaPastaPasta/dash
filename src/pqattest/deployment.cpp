@@ -21,8 +21,12 @@ int AddDelay(int activation, int delay)
 Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params, VersionBitsCache& cache)
 {
     Stages stages;
-    if (cache.State(pindexPrev, params, Consensus::DEPLOYMENT_PQCL) != ThresholdState::ACTIVE) return stages;
-    stages.activation = cache.StateSinceHeight(pindexPrev, params, Consensus::DEPLOYMENT_PQCL);
+    if (params.pqcl.activationHeight != Consensus::PQCLParams::NEVER) {
+        stages.activation = params.pqcl.activationHeight;
+    } else {
+        if (cache.State(pindexPrev, params, Consensus::DEPLOYMENT_PQCL) != ThresholdState::ACTIVE) return stages;
+        stages.activation = cache.StateSinceHeight(pindexPrev, params, Consensus::DEPLOYMENT_PQCL);
+    }
     stages.enforcement = AddDelay(stages.activation, params.pqcl.enforceDelay);
     stages.freeze = AddDelay(stages.activation, params.pqcl.freezeDelay);
     return stages;

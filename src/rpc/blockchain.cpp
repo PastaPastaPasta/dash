@@ -1690,6 +1690,9 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
                              Consensus::DEPLOYMENT_EVO_SHARES,
                              Consensus::DEPLOYMENT_PQCL,
                              Consensus::DEPLOYMENT_TESTDUMMY }) {
+        if (ehf_deploy == Consensus::DEPLOYMENT_PQCL && pqattest::PushFixedActivation(blockindex, chainman.GetConsensus(), softforks)) {
+            continue;
+        }
         SoftForkDescPushBack(blockindex, ehf_signals, softforks, chainman, ehf_deploy);
     }
     return softforks;

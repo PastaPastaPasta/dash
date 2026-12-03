@@ -188,6 +188,7 @@ public:
         };
         std::optional<uint8_t> scheme{};
         std::optional<Quorum> chainlocks{};
+        std::optional<int> activation_height{};
         std::optional<int> enforce_delay{};
         std::optional<int> freeze_delay{};
         std::optional<Quorum> platform{};

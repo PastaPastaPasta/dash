@@ -808,6 +808,7 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         const auto& deployment{consensus.vDeployments[Consensus::DEPLOYMENT_PQCL]};
         BOOST_CHECK_EQUAL(deployment.bit, 17);
         BOOST_CHECK_EQUAL(deployment.nStartTime, Consensus::BIP9Deployment::NEVER_ACTIVE);
+        BOOST_CHECK_EQUAL(consensus.pqcl.activationHeight, Consensus::PQCLParams::NEVER);
         BOOST_CHECK_EQUAL(consensus.pqcl.enforceDelay, Consensus::PQCLParams::NEVER);
         BOOST_CHECK_EQUAL(consensus.pqcl.freezeDelay, Consensus::PQCLParams::NEVER);
         BOOST_CHECK_GE(consensus.pqcl.minXmssHeight, 16);
@@ -854,11 +855,14 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK_EQUAL(pqcl.scheme, 2);
         BOOST_CHECK_EQUAL(pqcl.enforceDelay, Consensus::PQCLParams::NEVER);
         BOOST_CHECK_EQUAL(pqcl.freezeDelay, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(pqcl.activationHeight, Consensus::PQCLParams::NEVER);
     }
+    BOOST_CHECK_EQUAL(regtest_with({"-pqclactivationheight=120"})->GetConsensus().pqcl.activationHeight, 120);
     for (const std::string bad : {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9",
                                   "-pqclparams=xmss:0:0:9", "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0",
                                   "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2", "-pqclparams=xmss:4:3:9:1:2:3",
-                                  "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3"}) {
+                                  "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3", "-pqclactivationheight=0",
+                                  "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);
     }
 }

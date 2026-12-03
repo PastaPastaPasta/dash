@@ -40,6 +40,9 @@ struct PQCLParams {
     uint8_t registrationSchemes{0x03};
     //! Smallest XMSS tree height a ProUpAttTx may register
     int minXmssHeight{16};
+    //! Devnet and regtest only: the height at which the deployment is active whatever the
+    //! version bit says, or NEVER. A devnet evaluates no version bit below MinBIP9WarningHeight.
+    int activationHeight{NEVER};
     //! Blocks from activation until ChainLocks are certificates, or NEVER
     int enforceDelay{NEVER};
     //! Blocks from activation until operator-BLS authorisation of attestation keys ends, or NEVER

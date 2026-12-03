@@ -724,6 +724,19 @@ std::optional<int> SubmitChainLockProof(const NodeContext& node, const uint256& 
     return node.chainlocks->GetBestChainLock().getHeight();
 }
 
+bool PushFixedActivation(const CBlockIndex* blockindex, const Consensus::Params& params, UniValue& softforks)
+{
+    const int height{params.pqcl.activationHeight};
+    if (height == Consensus::PQCLParams::NEVER) return false;
+    UniValue rv{UniValue::VOBJ};
+    rv.pushKV("type", "buried");
+    // As for buried deployments: active from when the chain height is one below the activation height
+    rv.pushKV("active", blockindex != nullptr && blockindex->nHeight + 1 >= height);
+    rv.pushKV("height", height);
+    softforks.pushKV("pqcl", rv);
+    return true;
+}
+
 bool IsAttestationQuorumType(Consensus::LLMQType type) { return Params().GetConsensus().pqcl.GetQuorum(type) != nullptr; }
 
 UniValue AttestationQuorumInfo(const NodeContext& node, Consensus::LLMQType type, const uint256& quorum_hash)

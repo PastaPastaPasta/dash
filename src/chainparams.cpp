@@ -66,6 +66,13 @@ static void ReadPQCLArgs(const ArgsManager& args, CChainParams::PQCLOptions& opt
         }
         LogPrintf("Setting pqcl parameters to %s\n", args.GetArg("-pqclparams", ""));
     }
+    if (args.IsArgSet("-pqclactivationheight")) {
+        options.activation_height = ParsePQCLInt(args.GetArg("-pqclactivationheight", ""), "-pqclactivationheight");
+        if (*options.activation_height < 1) {
+            throw std::runtime_error("-pqclactivationheight must be a block height above the genesis block");
+        }
+        LogPrintf("Setting pqcl activation height to %d\n", *options.activation_height);
+    }
     if (args.IsArgSet("-pqclplatformparams")) {
         const std::vector<std::string> params{SplitString(args.GetArg("-pqclplatformparams", ""), ':')};
         if (params.size() != 3) {
@@ -410,6 +417,7 @@ void SetupChainParamsOptions(ArgsManager& argsman)
     argsman.AddArg("-llmqtestplatformparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_TEST_PLATFORM quorum (default: 3:2, regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-minimumdifficultyblocks=<n>", "The number of blocks that can be mined with the minimum difficulty at the start of a chain (default: 0, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-pqclparams=<scheme>:<size>:<threshold>:<cycle>(:<enforce_delay>(:<freeze_delay>))", "Set the signature scheme (mldsa65 or xmss) and the quorum of ChainLock certificates, and how many blocks after activation of the pqcl deployment certificates are enforced and attestation key registration is frozen (-1: never, the default). (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-pqclactivationheight=<n>", "Activate the pqcl deployment at this block height instead of by its version bit. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-pqclplatformparams=<size>:<threshold>:<cycle>", "Set the attestation quorum of the Platform type. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-powtargetspacing=<n>", "Override the default PowTargetSpacing value in seconds (default: 2.5 minutes, devnet-only)", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-testactivationheight=name@height.", "Set the activation height of 'name' (bip147, bip34, dersig, cltv, csv, brr, dip0001, dip0008, dip0024, v19, v20, mn_rr, ipv4_optional). (regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);

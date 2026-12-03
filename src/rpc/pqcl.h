@@ -13,6 +13,9 @@
 #include <vector>
 
 class CBlockIndex;
+namespace Consensus {
+struct Params;
+} // namespace Consensus
 class UniValue;
 struct RPCResult;
 namespace chainlock {
@@ -48,6 +51,10 @@ void AddChainLockProofFields(const node::NodeContext& node, const chainlock::Cha
                                              const uint256& quorum_hash);
 /** `quorum listextended`: adds the recent quorums of each attestation quorum type, once the deployment is active. */
 void AppendAttestationQuorums(const node::NodeContext& node, const CBlockIndex* pindex, UniValue& result);
+
+/** `getdeploymentinfo`: where a startup parameter fixes the activation height (devnet,
+ *  regtest), adds the deployment in the shape of a buried one and returns true. */
+bool PushFixedActivation(const CBlockIndex* blockindex, const Consensus::Params& params, UniValue& softforks);
 
 } // namespace pqattest
 
