@@ -125,6 +125,11 @@ bool CChainParams::IsValidMNActivation(int nBit, int64_t timePast) const
     for (int index = 0; index < Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++index) {
         if (consensus.vDeployments[index].bit == nBit) {
             auto& deployment = consensus.vDeployments[index];
+            if (index == Consensus::DEPLOYMENT_P384TVRF && consensus.nP384ActivationHeight <= 0 &&
+                deployment.nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE) {
+                // Where this deployment cannot activate, its bit is as unassigned as it was
+                continue;
+            }
             if (timePast > deployment.nTimeout || timePast < deployment.nStartTime) {
                 LogPrintf("%s: activation by bit=%d deployment='%s' is out of time range start=%lld timeout=%lld\n", __func__, nBit, VersionBitsDeploymentInfo[Consensus::DeploymentPos(index)].name, deployment.nStartTime, deployment.nTimeout);
                 continue;

@@ -310,6 +310,13 @@ bool CheckLLMQCommitment(const llmq::UtilParameters& util_params, const CFinalCo
                  util_params.m_base_index->nHeight, std23::to_underlying(qcTx.commitment.llmqType));
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-qc-commitment-type");
     }
+    if (Consensus::IsLLMQTypeP384(qcTx.commitment.llmqType) &&
+        !util_params.m_chainman.IsQuorumTypeEnabled(qcTx.commitment.llmqType, util_params.m_base_index)) {
+        // Before the DKG stage a P-384 quorum type is as unknown as where it does not exist. The
+        // rules for the number of commitments in a block look at enabled types only, so without
+        // this a commitment of the type, null or not, would be accepted there.
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-qc-commitment-type");
+    }
 
     if (LogAcceptDebug(BCLog::LLMQ)) {
         // Clamp to validMembers.size() because the wire-format DYNBITSET may be smaller than

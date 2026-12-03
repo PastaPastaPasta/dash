@@ -4485,7 +4485,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
     if (pfrom.nTimeFirstMessageReceived.load() == 0s) {
         // First message after VERSION/VERACK
         pfrom.nTimeFirstMessageReceived = GetTime<std::chrono::seconds>();
-        pfrom.fFirstMessageIsMNAUTH = msg_type == NetMsgType::MNAUTH || msg_type == NetMsgType::MNAUTHP384;
+        pfrom.fFirstMessageIsMNAUTH = msg_type == NetMsgType::MNAUTH ||
+                                      (msg_type == NetMsgType::MNAUTHP384 && Consensus::P384Possible());
         // Note: do not break the flow here
 
         if (pfrom.m_masternode_probe_connection && !pfrom.fFirstMessageIsMNAUTH) {

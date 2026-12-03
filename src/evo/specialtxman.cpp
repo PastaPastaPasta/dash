@@ -412,6 +412,7 @@ bool CSpecialTxProcessor::CheckSpecialTxInner(const CChain* chain, const CTransa
         case TRANSACTION_PROVIDER_UPDATE_REVOKE:
             return CheckProUpRevTx(tx, pindexPrev, m_dmnman, m_consensus_params, rules, state, check_sigs);
         case TRANSACTION_PROVIDER_UPDATE_P384_KEY:
+            if (!Consensus::P384Possible()) break; // not a type where the deployment cannot activate
             return CheckProUpP384Tx(tx, pindexPrev, m_dmnman, rules, state, check_sigs);
         case TRANSACTION_PROVIDER_DISSOLVE:
             return CheckProDisTx(tx, pindexPrev, m_dmnman, m_consensus_params, rules.v24, state, check_sigs);

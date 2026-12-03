@@ -2850,6 +2850,8 @@ void RegisterEvoRPCCommands(CRPCTable& t)
         {"evo", &protx_info},
     };
     for (const auto& command : commands) {
+        // The commands of the P-384 deployment exist where it can activate
+        if (!Consensus::P384Possible() && (command.name.starts_with("p384") || command.name == "protx update_p384_key")) continue;
         t.appendCommand(command.name, &command);
     }
     // If we aren't compiling with wallet support, we still need to register RPCs that are

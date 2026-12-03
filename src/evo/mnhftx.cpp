@@ -97,7 +97,8 @@ CMNHFManager::Signals CMNHFManager::GetSignalsStage(const CBlockIndex* const pin
 
 bool MNHFTxPayload::IsTriviallyValid(TxValidationState& state) const
 {
-    if (nVersion == 0 || nVersion > P384_VERSION) {
+    // Version 2 exists only where the P-384 deployment can activate; elsewhere it is as unknown as it was
+    if (nVersion == 0 || nVersion > (Consensus::P384Possible() ? P384_VERSION : CURRENT_VERSION)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-mnhf-version");
     }
     if (signal.versionBit >= VERSIONBITS_NUM_BITS) {

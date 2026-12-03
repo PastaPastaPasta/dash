@@ -329,7 +329,8 @@ static bool ContextualCheckTransaction(const CTransaction& tx, TxValidationState
                 tx.nType != TRANSACTION_PROVIDER_DISSOLVE &&
                 tx.nType != TRANSACTION_PROVIDER_UPDATE_SHARE &&
                 tx.nType != TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR &&
-                tx.nType != TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+                // a type only where the P-384 deployment can activate
+                (tx.nType != TRANSACTION_PROVIDER_UPDATE_P384_KEY || !Consensus::P384Possible())) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-type");
             }
             if (tx.IsCoinBase() && tx.nType != TRANSACTION_COINBASE)
