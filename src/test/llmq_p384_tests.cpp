@@ -355,7 +355,7 @@ BOOST_AUTO_TEST_CASE(key_registration_payload)
     BOOST_CHECK(!GetTxPayload<CProUpP384Tx>(CTransaction{tx}).has_value());
     tx.vExtraPayload.pop_back();
     tx.nType = TRANSACTION_PROVIDER_UPDATE_REVOKE;
-    BOOST_CHECK(!GetTxPayload<CProUpP384Tx>(CTransaction{tx}).has_value());
+    BOOST_CHECK(!GetTxPayload<CProUpP384Tx>(CTransaction{tx}, /*assert_type=*/false).has_value());
 }
 
 BOOST_AUTO_TEST_SUITE_END()
