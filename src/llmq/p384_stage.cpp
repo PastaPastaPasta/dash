@@ -105,7 +105,15 @@ std::string RebuildAdvice()
 
 int64_t FirstP384SwitchCheckHeight(int activation_height, const Consensus::Params& params)
 {
-    return std::max<int64_t>(int64_t{activation_height} + params.nP384ExclusiveDelay - params.nP384SwitchPeriod - 1, 0);
+    // The chain is checked after the blocks at heights A + E - P - 1 + k * P. A check is made
+    // when its block is connected with the deployment active for the next one, so the first
+    // block that can be checked is A - 1: with a delay below the period the heights before it
+    // are not check blocks, and the first check is the first of the sequence at or above A - 1.
+    const int64_t period{std::max(1, params.nP384SwitchPeriod)};
+    const int64_t earliest{int64_t{activation_height} - 1};
+    int64_t first{int64_t{activation_height} + params.nP384ExclusiveDelay - period - 1};
+    if (first < earliest) first += (earliest - first + period - 1) / period * period;
+    return first;
 }
 
 uint256 P384StaticRuleId(const CChainParams& chainparams)

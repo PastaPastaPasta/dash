@@ -471,6 +471,35 @@ BOOST_AUTO_TEST_CASE(key_registration_payload)
     BOOST_CHECK(!GetTxPayload<CProUpP384Tx>(CTransaction{tx}, /*assert_type=*/false).has_value());
 }
 
+// The chain is checked from the first block of the sequence that is connected with the deployment active
+BOOST_AUTO_TEST_CASE(first_switch_check_is_never_before_the_deployment)
+{
+    Consensus::Params params{Params().GetConsensus()};
+    const int activation{260};
+    const auto first = [&](int delay, int period) {
+        params.nP384ExclusiveDelay = delay;
+        params.nP384SwitchPeriod = period;
+        return llmq::FirstP384SwitchCheckHeight(activation, params);
+    };
+    // a delay above the period: one period and a block before the earliest start of the stage
+    BOOST_CHECK_EQUAL(first(49, 24), 284);
+    BOOST_CHECK_EQUAL(first(24, 24), 259);
+    BOOST_CHECK_EQUAL(first(25, 24), 260);
+    // a delay below the period: the sequence starts before the deployment, where nothing is checked
+    BOOST_CHECK_EQUAL(first(10, 24), 269);
+    BOOST_CHECK_EQUAL(first(0, 100), 259);
+    BOOST_CHECK_EQUAL(first(0, 1), 259);
+    for (int delay{0}; delay < 70; ++delay) {
+        for (int period{1}; period < 50; ++period) {
+            const int64_t height{first(delay, period)};
+            // block A - 1 is the first that is connected with the deployment active for the next
+            BOOST_CHECK(height >= activation - 1 && height < activation - 1 + std::max(period, delay - period + 1));
+            BOOST_CHECK_EQUAL((height - (activation + delay - period - 1)) % period, 0);
+            if (delay >= period) BOOST_CHECK_EQUAL(height, activation + delay - period - 1);
+        }
+    }
+}
+
 // A quorum's certificate counts the shares of its valid members only
 BOOST_AUTO_TEST_CASE(certificate_signers_are_valid_members)
 {

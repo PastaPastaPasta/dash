@@ -28,6 +28,8 @@ SIGNING_DELAY = 20
 EXCLUSIVE_DELAY = 44
 PERIOD = 12
 KEY_PERCENT = 80
+# a period above the delay: its sequence of check heights starts before the deployment does
+LONG_PERIOD = 60
 # v24 becomes active between the second check and the third
 V24_HEIGHT = 350
 EARLIEST_HEIGHT = ACTIVATION_HEIGHT + EXCLUSIVE_DELAY
@@ -196,6 +198,21 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert 'exclusive_height' not in stages
         self.restart_node(0, changed)
         assert 'exclusive_height' not in self.stages()
+
+        self.log.info("With a period longer than the delay the first check is the first of its sequence that the deployment reaches")
+        long_period = [a.replace(f":{PERIOD}:{KEY_PERCENT}:0", f":{LONG_PERIOD}:{KEY_PERCENT}:0") if a.startswith("-p384tvrfdelays=") else a for a in args]
+        assert long_period != args
+        self.stop_node(0)
+        self.start_node(0, long_period + ["-reindex-chainstate"])
+        self.wait_until(lambda: node.getbestblockhash() == tip)
+        stages = self.stages()
+        # the sequence starts before the deployment; its first block at or above the activation is checked, without v24
+        first_long_check = ACTIVATION_HEIGHT + EXCLUSIVE_DELAY - LONG_PERIOD - 1 + LONG_PERIOD
+        assert ACTIVATION_HEIGHT - 1 <= first_long_check < V24_HEIGHT <= node.getblockcount() < first_long_check + LONG_PERIOD
+        assert 'exclusive_height' not in stages
+        assert_equal((stages['exclusive_rule']['period'], stages['exclusive_rule']['next_check_after_height']),
+                     (LONG_PERIOD, first_long_check + LONG_PERIOD))
+
         self.stop_node(0)
         node.assert_start_raises_init_error(args, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
         self.start_node(0, args + ["-reindex-chainstate"])
