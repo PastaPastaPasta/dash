@@ -61,7 +61,9 @@ struct XmssKey {
     std::vector<uint8_t> nodes;
     std::vector<uint8_t> pubkey;
 
-    explicit XmssKey(int height_in, int threads) : height{height_in}, seed(xmss::SEED_SIZE, 0x5a)
+    explicit XmssKey(int height_in, int threads) :
+        height{height_in},
+        seed(xmss::SEED_SIZE, 0x5a)
     {
         const bool ok{xmss::BuildTree(height, seed, threads, nodes)};
         assert(ok);
@@ -86,7 +88,8 @@ struct XmssKey {
 Quorum MakeQuorum(Scheme scheme, int size, int threshold, const std::vector<CAttestationKey>& keys)
 {
     Quorum quorum;
-    quorum.params = Consensus::PQQuorumParams{Consensus::LLMQType::LLMQ_PQ_TEST, "bench", size, threshold, 24, 1, false};
+    quorum.params =
+        Consensus::PQQuorumParams{Consensus::LLMQType::LLMQ_PQ_TEST, "bench", size, threshold, 24, 1, false};
     quorum.scheme = static_cast<uint8_t>(scheme);
     quorum.cycleHeight = CYCLE;
     for (int i = 0; i < size; ++i) {

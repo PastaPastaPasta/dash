@@ -155,8 +155,7 @@ void ChainlockHandler::ProcessCertificateLock(const chainlock::ChainLockSig& loc
             EnforceBestChainLock();
         },
         std::chrono::seconds{0});
-    LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- processed new certificate lock (%s)\n", __func__,
-             lock.ToString());
+    LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- processed new certificate lock (%s)\n", __func__, lock.ToString());
 }
 
 MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from, const chainlock::ChainLockSig& clsig,

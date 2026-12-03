@@ -4,6 +4,7 @@ src/batchedlogger.*
 src/bench/blockfilter_index.cpp
 src/bench/bls*.cpp
 src/bench/net_processing.cpp
+src/bench/pqattest.cpp
 src/bls/*.cpp
 src/bls/*.h
 src/cachemap.h
@@ -121,6 +122,7 @@ src/test/dip14_tests.cpp
 src/test/dynamic_activation*.cpp
 src/test/evo*.cpp
 src/test/fuzz/dkg_message_framing.cpp
+src/test/fuzz/pqattest.cpp
 src/test/llmq*.cpp
 src/test/quorum_proofs_tests.cpp
 src/test/masternode_params_tests.cpp

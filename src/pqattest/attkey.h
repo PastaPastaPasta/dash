@@ -125,7 +125,8 @@ public:
     void Serialize(Stream& s) const
     {
         WriteCompactSize(s, m_keys.size());
-        for (const auto& key : m_keys) s << *key;
+        for (const auto& key : m_keys)
+            s << *key;
     }
     template <typename Stream>
     void Unserialize(Stream& s)

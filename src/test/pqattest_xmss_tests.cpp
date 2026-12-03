@@ -135,7 +135,8 @@ BOOST_AUTO_TEST_CASE(sign_matches_reference_and_malformed_input)
 {
     const int height{10};
     std::vector<uint8_t> seed(xmss::SEED_SIZE);
-    for (size_t i = 0; i < seed.size(); ++i) seed[i] = static_cast<uint8_t>(i * 7 + 1);
+    for (size_t i = 0; i < seed.size(); ++i)
+        seed[i] = static_cast<uint8_t>(i * 7 + 1);
     const std::vector<uint8_t> msg(32, 0xab);
 
     std::vector<uint8_t> nodes;

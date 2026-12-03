@@ -40,7 +40,10 @@ class Signer
 public:
     Signer(const ChainstateManager& chainman, const CActiveMasternodeManager& nodeman, Manager& manager,
            KeyStore& keystore) :
-        m_chainman{chainman}, m_nodeman{nodeman}, m_manager{manager}, m_keystore{keystore}
+        m_chainman{chainman},
+        m_nodeman{nodeman},
+        m_manager{manager},
+        m_keystore{keystore}
     {
     }
 

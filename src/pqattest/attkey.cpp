@@ -31,10 +31,7 @@ CAttestationKey::CAttestationKey(uint8_t scheme, int32_t start_height, std::vect
     UpdateId();
 }
 
-void CAttestationKey::UpdateId()
-{
-    m_id = (HashWriter{} << m_scheme << m_pubkey).GetHash();
-}
+void CAttestationKey::UpdateId() { m_id = (HashWriter{} << m_scheme << m_pubkey).GetHash(); }
 
 bool CAttestationKey::IsWellFormed() const
 {
@@ -87,7 +84,8 @@ std::string CAttestationKey::ToString() const
 UniValue CAttestationKey::ToJson() const
 {
     UniValue obj{UniValue::VOBJ};
-    obj.pushKV("scheme", IsValidScheme(m_scheme) ? std::string{SchemeName(GetScheme())} : strprintf("unknown-%d", m_scheme));
+    obj.pushKV("scheme",
+               IsValidScheme(m_scheme) ? std::string{SchemeName(GetScheme())} : strprintf("unknown-%d", m_scheme));
     obj.pushKV("schemeId", m_scheme);
     obj.pushKV("keyId", m_id.ToString());
     obj.pushKV("startHeight", m_start_height);
@@ -137,7 +135,8 @@ std::string CAttestationKeySet::ToString() const
 UniValue CAttestationKeySet::ToJson() const
 {
     UniValue arr{UniValue::VARR};
-    for (const auto& key : m_keys) arr.push_back(key->ToJson());
+    for (const auto& key : m_keys)
+        arr.push_back(key->ToJson());
     return arr;
 }
 
@@ -164,8 +163,7 @@ uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const ui
         .GetHash();
 }
 
-uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const uint256& request_id,
-                       const uint256& msg_hash)
+uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const uint256& request_id, const uint256& msg_hash)
 {
     return (HashWriter{} << std::string_view{"DashPQCL/sign/v1"} << chain_id << domain << request_id << msg_hash).GetHash();
 }

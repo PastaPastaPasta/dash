@@ -262,7 +262,8 @@ static UniValue BuildQuorumInfo(const llmq::CQuorumBlockProcessor& quorum_block_
 
 static RPCHelpMan quorum_info()
 {
-    return RPCHelpMan{"quorum info",
+    return RPCHelpMan{
+        "quorum info",
         "Return information about a quorum\n",
         {
             {"llmqType", RPCArg::Type::NUM, RPCArg::Optional::NO, "LLMQ type."},
@@ -271,68 +272,88 @@ static RPCHelpMan quorum_info()
              RPCArgOptions{.skip_type_check = true}},
         },
         RPCResult{
-            RPCResult::Type::OBJ, "", "",
+            RPCResult::Type::OBJ,
+            "",
+            "",
             {
                 {RPCResult::Type::NUM, "height", "Quorum Height"},
                 {RPCResult::Type::STR, "type", "Quorum type"},
                 GetRpcResult("quorumHash"),
                 GetRpcResult("quorumIndex"),
                 {RPCResult::Type::STR_HEX, "minedBlock", "Blockhash where the commitment was mined."},
-                {RPCResult::Type::NUM, "previousConsecutiveDKGFailures", /*optional=*/true, "Number of previous consecutive DKG failures. Only present for rotation-enabled quorums."},
-                {RPCResult::Type::ARR, "members", "Members of quorum",
+                {RPCResult::Type::NUM, "previousConsecutiveDKGFailures", /*optional=*/true,
+                 "Number of previous consecutive DKG failures. Only present for rotation-enabled quorums."},
+                {
+                    RPCResult::Type::ARR,
+                    "members",
+                    "Members of quorum",
                     {
-                        {RPCResult::Type::OBJ, "", "",
-                        {
-                            GetRpcResult("proTxHash"),
-                            GetRpcResult("service", /*optional=*/true),
-                            GetRpcResult("addresses"),
-                            GetRpcResult("pubKeyOperator"),
-                            {RPCResult::Type::BOOL, "valid", "True if member is valid for this DKG"},
-                            {RPCResult::Type::STR_HEX, "pubKeyShare", /*optional=*/true, "Share of BLS public key of the member. Only present if member is valid."},
-                            {RPCResult::Type::OBJ, "attestationKey", /*optional=*/true, "Attestation quorums only: the member's attestation key", {}, /*skip_type_check=*/true},
-                        }},
+                        {RPCResult::Type::OBJ,
+                         "",
+                         "",
+                         {
+                             GetRpcResult("proTxHash"),
+                             GetRpcResult("service", /*optional=*/true),
+                             GetRpcResult("addresses"),
+                             GetRpcResult("pubKeyOperator"),
+                             {RPCResult::Type::BOOL, "valid", "True if member is valid for this DKG"},
+                             {RPCResult::Type::STR_HEX, "pubKeyShare", /*optional=*/true,
+                              "Share of BLS public key of the member. Only present if member is valid."},
+                             {RPCResult::Type::OBJ,
+                              "attestationKey",
+                              /*optional=*/true,
+                              "Attestation quorums only: the member's attestation key",
+                              {},
+                              /*skip_type_check=*/true},
+                         }},
                     },
                 },
-                {RPCResult::Type::STR_HEX, "quorumPublicKey", /*optional=*/true, "BLS public key of the quorum. Absent for attestation quorums, which have none."},
-                {RPCResult::Type::STR_HEX, "secretKeyShare", /*optional=*/true, "Share of the BLS secret key of the quorum. Only present if includeSkShare is set and the share is valid."},
+                {RPCResult::Type::STR_HEX, "quorumPublicKey", /*optional=*/true,
+                 "BLS public key of the quorum. Absent for attestation quorums, which have none."},
+                {RPCResult::Type::STR_HEX, "secretKeyShare", /*optional=*/true,
+                 "Share of the BLS secret key of the quorum. Only present if includeSkShare is set and the share is "
+                 "valid."},
                 {RPCResult::Type::NUM, "llmqType", /*optional=*/true, "Attestation quorums only: the quorum type number"},
-                {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Attestation quorums only: last block height the quorum attests"},
-                {RPCResult::Type::STR_HEX, "workBlockHash", /*optional=*/true, "Attestation quorums only: the block whose masternode list the members were drawn from"},
+                {RPCResult::Type::NUM, "lastHeight", /*optional=*/true,
+                 "Attestation quorums only: last block height the quorum attests"},
+                {RPCResult::Type::STR_HEX, "workBlockHash", /*optional=*/true,
+                 "Attestation quorums only: the block whose masternode list the members were drawn from"},
                 {RPCResult::Type::NUM, "workBlockHeight", /*optional=*/true, "Attestation quorums only: its height"},
                 {RPCResult::Type::STR_HEX, "modifier", /*optional=*/true, "Attestation quorums only: the selection modifier"},
                 {RPCResult::Type::STR, "scheme", /*optional=*/true, "Attestation quorums only: signature scheme"},
                 {RPCResult::Type::NUM, "schemeId", /*optional=*/true, "Attestation quorums only: scheme byte"},
                 {RPCResult::Type::NUM, "size", /*optional=*/true, "Attestation quorums only: number of members"},
-                {RPCResult::Type::NUM, "threshold", /*optional=*/true, "Attestation quorums only: signatures a certificate needs"},
-                {RPCResult::Type::BOOL, "valid", /*optional=*/true, "Attestation quorums only: whether enough masternodes were eligible"},
+                {RPCResult::Type::NUM, "threshold", /*optional=*/true,
+                 "Attestation quorums only: signatures a certificate needs"},
+                {RPCResult::Type::BOOL, "valid", /*optional=*/true,
+                 "Attestation quorums only: whether enough masternodes were eligible"},
             },
         },
         RPCExamples{""},
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    const NodeContext& node = EnsureAnyNodeContext(request.context);
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            const NodeContext& node = EnsureAnyNodeContext(request.context);
 
-    // Attestation quorums have no DKG: members and their attestation keys, no quorum public key
-    if (const auto pq_type{static_cast<Consensus::LLMQType>(request.params[0].getInt<uint8_t>())};
-        pqattest::IsAttestationQuorumType(pq_type)) {
-        return pqattest::AttestationQuorumInfo(node, pq_type, ParseHashV(request.params[1], "quorumHash"));
-    }
+            // Attestation quorums have no DKG: members and their attestation keys, no quorum public key
+            if (const auto pq_type{static_cast<Consensus::LLMQType>(request.params[0].getInt<uint8_t>())};
+                pqattest::IsAttestationQuorumType(pq_type)) {
+                return pqattest::AttestationQuorumInfo(node, pq_type, ParseHashV(request.params[1], "quorumHash"));
+            }
 
-    const Consensus::LLMQType llmqType{ParseLLMQType(request.params[0])};
+            const Consensus::LLMQType llmqType{ParseLLMQType(request.params[0])};
 
-    const uint256 quorumHash(ParseHashV(request.params[1], "quorumHash"));
-    bool includeSkShare = false;
-    if (!request.params[2].isNull()) {
-        includeSkShare = ParseBoolV(request.params[2], "includeSkShare");
-    }
+            const uint256 quorumHash(ParseHashV(request.params[1], "quorumHash"));
+            bool includeSkShare = false;
+            if (!request.params[2].isNull()) {
+                includeSkShare = ParseBoolV(request.params[2], "includeSkShare");
+            }
 
-    const auto quorum = EnsureActiveEvo(node).qman->GetQuorum(llmqType, quorumHash);
-    if (!quorum) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER, "quorum not found");
-    }
+            const auto quorum = EnsureActiveEvo(node).qman->GetQuorum(llmqType, quorumHash);
+            if (!quorum) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "quorum not found");
+            }
 
-    return BuildQuorumInfo(*EnsureActiveEvo(node).quorum_block_processor, *quorum, true, includeSkShare);
-},
+            return BuildQuorumInfo(*EnsureActiveEvo(node).quorum_block_processor, *quorum, true, includeSkShare);
+        },
     };
 }
 

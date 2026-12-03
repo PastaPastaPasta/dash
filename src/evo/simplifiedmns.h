@@ -66,16 +66,10 @@ public:
 
     bool operator==(const CSimplifiedMNListEntry& rhs) const
     {
-        return proRegTxHash == rhs.proRegTxHash &&
-               confirmedHash == rhs.confirmedHash &&
-               util::shared_ptr_equal(netInfo, rhs.netInfo) &&
-               pubKeyOperator == rhs.pubKeyOperator &&
-               keyIDVoting == rhs.keyIDVoting &&
-               isValid == rhs.isValid &&
-               nVersion == rhs.nVersion &&
-               nType == rhs.nType &&
-               platformHTTPPort == rhs.platformHTTPPort &&
-               platformNodeID == rhs.platformNodeID &&
+        return proRegTxHash == rhs.proRegTxHash && confirmedHash == rhs.confirmedHash &&
+               util::shared_ptr_equal(netInfo, rhs.netInfo) && pubKeyOperator == rhs.pubKeyOperator &&
+               keyIDVoting == rhs.keyIDVoting && isValid == rhs.isValid && nVersion == rhs.nVersion &&
+               nType == rhs.nType && platformHTTPPort == rhs.platformHTTPPort && platformNodeID == rhs.platformNodeID &&
                attKeys == rhs.attKeys;
     }
 

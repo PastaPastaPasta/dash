@@ -6,8 +6,8 @@
 
 #include <evo/assetlocktx.h>
 #include <evo/providertx.h>
-#include <pqattest/protx.h>
 #include <evo/specialtx.h>
+#include <pqattest/protx.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
 #include <span.h>

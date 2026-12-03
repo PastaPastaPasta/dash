@@ -78,7 +78,7 @@ bool Sign(Span<const uint8_t> seckey, Span<const uint8_t> msg, Span<const uint8_
     if (seckey.size() != SECKEY_SIZE || rnd.size() != RND_SIZE || context.size() > MAX_CONTEXT_SIZE) return false;
     std::array<uint8_t, MLD_DOMAIN_SEPARATION_MAX_BYTES> prefix;
     const size_t prefix_len{dash_mldsa65_prepare_domain_separation_prefix(prefix.data(), nullptr, 0, context.data(),
-                                                                         context.size(), MLD_PREHASH_NONE)};
+                                                                          context.size(), MLD_PREHASH_NONE)};
     if (prefix_len == 0) return false;
     sig.assign(SIG_SIZE, 0);
     if (dash_mldsa65_signature_internal(sig.data(), msg.data(), msg.size(), prefix.data(), prefix_len, rnd.data(),
@@ -105,9 +105,9 @@ bool GetParams(int height, xmss_params& params)
     const auto oid{OidForHeight(height)};
     if (!oid || xmss_parse_oid(&params, *oid) != 0) return false;
     // Everything below relies on the RFC 8391 SHA2/n=32/w=16 layout.
-    return params.n == HASH_SIZE && params.index_bytes == INDEX_SIZE && params.wots_len == WOTS_LEN &&
-           params.d == 1 && params.tree_height == static_cast<unsigned int>(height) &&
-           params.sig_bytes == SigSize(height) && params.pk_bytes == 2 * HASH_SIZE;
+    return params.n == HASH_SIZE && params.index_bytes == INDEX_SIZE && params.wots_len == WOTS_LEN && params.d == 1 &&
+           params.tree_height == static_cast<unsigned int>(height) && params.sig_bytes == SigSize(height) &&
+           params.pk_bytes == 2 * HASH_SIZE;
 }
 
 uint32_t ReadBE32(const uint8_t* p)
@@ -211,7 +211,8 @@ bool BuildTree(int height, Span<const uint8_t> seed, int threads, std::vector<ui
             const uint32_t end{w + 1 == worker_count ? leaves : begin + chunk};
             workers.emplace_back(leaf_worker, begin, end);
         }
-        for (auto& worker : workers) worker.join();
+        for (auto& worker : workers)
+            worker.join();
     }
     if (stop.load()) {
         nodes.clear();
@@ -300,8 +301,7 @@ bool SignReference(int height, Span<const uint8_t> seed, Span<const uint8_t> roo
                    Span<const uint8_t> msg, std::vector<uint8_t>& sig)
 {
     xmss_params params;
-    if (seed.size() != SEED_SIZE || root.size() != HASH_SIZE || !GetParams(height, params) ||
-        leaf >= LeafCount(height)) {
+    if (seed.size() != SEED_SIZE || root.size() != HASH_SIZE || !GetParams(height, params) || leaf >= LeafCount(height)) {
         return false;
     }
     // Reference secret key: index || SK_SEED || SK_PRF || root || SEED

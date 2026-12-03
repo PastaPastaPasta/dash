@@ -19,7 +19,8 @@ void Signer::Attest(const CBlockIndex& tip)
 {
     const auto status = [&](const std::string& what) {
         LOCK(m_mutex);
-        if (m_last_status != what) LogPrint(BCLog::PQCL, "pqattest::Signer::Attest -- height %d: %s\n", tip.nHeight, what);
+        if (m_last_status != what)
+            LogPrint(BCLog::PQCL, "pqattest::Signer::Attest -- height %d: %s\n", tip.nHeight, what);
         m_last_status = what;
     };
     {

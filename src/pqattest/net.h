@@ -24,7 +24,9 @@ class NetPQCL final : public NetHandler, public CValidationInterface
 
 public:
     NetPQCL(PeerManagerInternal* peer_manager, Manager& manager, CConnman& connman) :
-        NetHandler{peer_manager}, m_manager{manager}, m_connman{connman}
+        NetHandler{peer_manager},
+        m_manager{manager},
+        m_connman{connman}
     {
     }
 

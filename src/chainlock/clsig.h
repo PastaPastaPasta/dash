@@ -61,7 +61,9 @@ class CoinbaseChainLockReader
 public:
     CoinbaseChainLockReader(const CBlockIndex* tip, const node::BlockManager& blockman,
                             int end_height = std::numeric_limits<int>::max()) :
-        m_tip(tip), m_blockman(blockman), m_end_height(end_height)
+        m_tip(tip),
+        m_blockman(blockman),
+        m_end_height(end_height)
     {
     }
     std::optional<CoinbaseChainLock> Read(int carrier_height);

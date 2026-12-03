@@ -13,8 +13,8 @@
 #include <evo/evochainstate.h>
 #include <net_processing.h>
 #include <node/context.h>
-#include <pqattest/keystore.h>
 #include <pqattest/deployment.h>
+#include <pqattest/keystore.h>
 #include <pqattest/manager.h>
 #include <pqattest/protx.h>
 #include <pqattest/protx_check.h>
@@ -135,7 +135,9 @@ UniValue QuorumToJson(const pqattest::Quorum& quorum, const CBlockIndex* cycle_b
 
 UniValue StagesToJson(const pqattest::Stages& stages)
 {
-    const auto height = [](int value) { return value == pqattest::Stages::NEVER ? UniValue{UniValue::VNULL} : UniValue{value}; };
+    const auto height = [](int value) {
+        return value == pqattest::Stages::NEVER ? UniValue{UniValue::VNULL} : UniValue{value};
+    };
     UniValue obj{UniValue::VOBJ};
     obj.pushKV("activationHeight", height(stages.activation));
     obj.pushKV("enforcementHeight", height(stages.enforcement));
@@ -145,7 +147,8 @@ UniValue StagesToJson(const pqattest::Stages& stages)
 
 RPCHelpMan pqcl_help()
 {
-    return RPCHelpMan{"pqcl",
+    return RPCHelpMan{
+        "pqcl",
         "Set of commands for masternode attestation keys and ChainLock certificates (deployment \"pqcl\").\n"
         "To get help on individual commands, use \"help pqcl command\".\n"
         "\nAvailable commands:\n"
@@ -173,30 +176,39 @@ RPCHelpMan pqcl_help()
 
 RPCHelpMan pqcl_status()
 {
-    return RPCHelpMan{"pqcl status",
+    return RPCHelpMan{
+        "pqcl status",
         "Returns the state of the pqcl deployment on the active chain, the attestation quorum of the tip,\n"
         "the best ChainLock certificate and, on a masternode, what its signer last did.\n",
         {},
-        RPCResult{RPCResult::Type::OBJ, "", "",
-        {
-            {RPCResult::Type::NUM, "height", "Height of the active tip"},
-            {RPCResult::Type::BOOL, "active", "Whether attestation keys can be registered in the next block"},
-            {RPCResult::Type::BOOL, "enforced", "Whether the ChainLock of the next block is a certificate"},
-            {RPCResult::Type::BOOL, "frozen", "Whether registration by operator key has ended for the next block"},
-            {RPCResult::Type::OBJ, "stages", "Heights at which each stage begins on this chain; null if not reached or never", {}, /*skip_type_check=*/true},
-            {RPCResult::Type::STR, "scheme", "Signature scheme of ChainLock certificates"},
-            {RPCResult::Type::OBJ, "chainlocksQuorum", "Parameters of the ChainLock attestation quorum", {}, /*skip_type_check=*/true},
-            {RPCResult::Type::OBJ, "platformQuorum", "Parameters of the Platform attestation quorum", {}, /*skip_type_check=*/true},
-            {RPCResult::Type::NUM, "registeredKeys", "Masternodes holding a key of the certificate scheme"},
-            {RPCResult::Type::OBJ, "tipQuorum", /*optional=*/true, "The quorum that attests the tip", {}, /*skip_type_check=*/true},
-            {RPCResult::Type::OBJ, "bestCertificate", /*optional=*/true, "The best certificate known", {}, /*skip_type_check=*/true},
-            {RPCResult::Type::NUM, "attestationSets", "Blocks for which attestations are being collected"},
-            {RPCResult::Type::NUM, "attestations", "Attestations held"},
-            {RPCResult::Type::NUM, "pending", "Attestations and certificates waiting for their block"},
-            {RPCResult::Type::NUM, "equivocations", "Times a masternode was seen attesting two blocks at one height"},
-            {RPCResult::Type::NUM, "localKeys", "Attestation keys in this node's keystore"},
-            {RPCResult::Type::STR, "signer", /*optional=*/true, "Masternodes only: outcome of the last attestation attempt"},
-        }},
+        RPCResult{
+            RPCResult::Type::OBJ,
+            "",
+            "",
+            {
+                {RPCResult::Type::NUM, "height", "Height of the active tip"},
+                {RPCResult::Type::BOOL, "active", "Whether attestation keys can be registered in the next block"},
+                {RPCResult::Type::BOOL, "enforced", "Whether the ChainLock of the next block is a certificate"},
+                {RPCResult::Type::BOOL, "frozen", "Whether registration by operator key has ended for the next block"},
+                {RPCResult::Type::OBJ,
+                 "stages",
+                 "Heights at which each stage begins on this chain; null if not reached or never",
+                 {},
+                 /*skip_type_check=*/true},
+                {RPCResult::Type::STR, "scheme", "Signature scheme of ChainLock certificates"},
+                {RPCResult::Type::OBJ, "chainlocksQuorum", "Parameters of the ChainLock attestation quorum", {}, /*skip_type_check=*/true},
+                {RPCResult::Type::OBJ, "platformQuorum", "Parameters of the Platform attestation quorum", {}, /*skip_type_check=*/true},
+                {RPCResult::Type::NUM, "registeredKeys", "Masternodes holding a key of the certificate scheme"},
+                {RPCResult::Type::OBJ, "tipQuorum", /*optional=*/true, "The quorum that attests the tip", {}, /*skip_type_check=*/true},
+                {RPCResult::Type::OBJ, "bestCertificate", /*optional=*/true, "The best certificate known", {}, /*skip_type_check=*/true},
+                {RPCResult::Type::NUM, "attestationSets", "Blocks for which attestations are being collected"},
+                {RPCResult::Type::NUM, "attestations", "Attestations held"},
+                {RPCResult::Type::NUM, "pending", "Attestations and certificates waiting for their block"},
+                {RPCResult::Type::NUM, "equivocations", "Times a masternode was seen attesting two blocks at one height"},
+                {RPCResult::Type::NUM, "localKeys", "Attestation keys in this node's keystore"},
+                {RPCResult::Type::STR, "signer", /*optional=*/true,
+                 "Masternodes only: outcome of the last attestation attempt"},
+            }},
         RPCExamples{HelpExampleCli("pqcl", "status")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
@@ -269,7 +281,8 @@ const std::vector<RPCResult> KEY_RESULT{
     {RPCResult::Type::NUM, "attestedHeights", "Block heights this key has attested according to its journal"},
     {RPCResult::Type::NUM, "highestAttestedHeight", /*optional=*/true, "Highest of them"},
     {RPCResult::Type::NUM, "managementLeavesUsed", "XMSS management leaves used, of 16"},
-    {RPCResult::Type::BOOL, "journalLost", "The signing journal was missing when the key was loaded: management leaves are disabled"},
+    {RPCResult::Type::BOOL, "journalLost",
+     "The signing journal was missing when the key was loaded: management leaves are disabled"},
     {RPCResult::Type::NUM, "floor", /*optional=*/true, "Heights below this are not attested unless the journal has them"},
     {RPCResult::Type::STR_HEX, "proTxHash", /*optional=*/true, "The masternode the key is registered for at the tip"},
     {RPCResult::Type::NUM, "startHeight", /*optional=*/true, "First height the registered key attests"},
@@ -278,14 +291,16 @@ const std::vector<RPCResult> KEY_RESULT{
 
 RPCHelpMan pqcl_keygen()
 {
-    return RPCHelpMan{"pqcl keygen",
+    return RPCHelpMan{
+        "pqcl keygen",
         "Generates an attestation key and stores it in this node's keystore (<datadir>/pqcl/keys).\n"
         "An XMSS key is a tree of 2^height one-time keys, one per block height it will attest, and computing\n"
         "it takes about 2^height * 0.8 ms of CPU time: seconds for 10, a minute for 16, a quarter of an hour for 20.\n"
         "The key never leaves this node. Never copy a key directory to a second running node.\n",
         {
             {"scheme", RPCArg::Type::STR, RPCArg::Optional::NO, "\"mldsa65\" or \"xmss\""},
-            {"xmss_height", RPCArg::Type::NUM, RPCArg::Default{16}, "XMSS tree height: 10, 16 or 20. The key attests 2^height - 16 consecutive block heights."},
+            {"xmss_height", RPCArg::Type::NUM, RPCArg::Default{16},
+             "XMSS tree height: 10, 16 or 20. The key attests 2^height - 16 consecutive block heights."},
             {"threads", RPCArg::Type::NUM, RPCArg::DefaultHint{"up to 4"}, "Threads used to compute an XMSS tree"},
         },
         RPCResult{RPCResult::Type::OBJ, "", "", KEY_RESULT},
@@ -299,9 +314,11 @@ RPCHelpMan pqcl_keygen()
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "xmss_height must be 10, 16 or 20");
             }
             const int threads{request.params[2].isNull() ? pqattest::DefaultKeyThreads() : request.params[2].getInt<int>()};
-            if (threads < 1 || threads > 64) throw JSONRPCError(RPC_INVALID_PARAMETER, "threads must be between 1 and 64");
+            if (threads < 1 || threads > 64)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "threads must be between 1 and 64");
             std::string error;
-            const auto key{EnsureKeyStore(node).Generate(*scheme, xmss_height, threads, error, [] { return ShutdownRequested(); })};
+            const auto key{EnsureKeyStore(node).Generate(*scheme, xmss_height, threads, error,
+                                                         [] { return ShutdownRequested(); })};
             if (!key) throw JSONRPCError(RPC_MISC_ERROR, "Key generation failed: " + error);
             return KeyToJson(node, *key);
         },
@@ -310,7 +327,8 @@ RPCHelpMan pqcl_keygen()
 
 RPCHelpMan pqcl_listkeys()
 {
-    return RPCHelpMan{"pqcl listkeys",
+    return RPCHelpMan{
+        "pqcl listkeys",
         "Lists the attestation keys in this node's keystore with what their journals record.\n",
         {},
         RPCResult{RPCResult::Type::ARR, "", "", {{RPCResult::Type::OBJ, "", "", KEY_RESULT}}},
@@ -318,7 +336,8 @@ RPCHelpMan pqcl_listkeys()
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
             UniValue ret{UniValue::VARR};
-            for (const auto& key : EnsureKeyStore(node).All()) ret.push_back(KeyToJson(node, *key));
+            for (const auto& key : EnsureKeyStore(node).All())
+                ret.push_back(KeyToJson(node, *key));
             return ret;
         },
     };
@@ -334,7 +353,8 @@ std::shared_ptr<pqattest::SigningKey> EnsureKey(const NodeContext& node, const U
 
 RPCHelpMan pqcl_registration()
 {
-    return RPCHelpMan{"pqcl registration",
+    return RPCHelpMan{
+        "pqcl registration",
         "Creates the registration of one of this node's attestation keys for a masternode: the key, the\n"
         "first block height it attests, and its proof of possession. The result goes to a wallet's\n"
         "\"protx pqcl_register\", which pays for the transaction and has it authorised.\n"
@@ -343,15 +363,18 @@ RPCHelpMan pqcl_registration()
         {
             {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The masternode"},
             {"keyId", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The key, as listed by \"pqcl listkeys\""},
-            {"start_height", RPCArg::Type::NUM, RPCArg::DefaultHint{"next block for XMSS, 0 for ML-DSA"}, "XMSS only: the block height bound to the key's first attestation leaf"},
+            {"start_height", RPCArg::Type::NUM, RPCArg::DefaultHint{"next block for XMSS, 0 for ML-DSA"},
+             "XMSS only: the block height bound to the key's first attestation leaf"},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "",
-        {
-            {RPCResult::Type::STR_HEX, "registration", "The serialized registration"},
-            {RPCResult::Type::STR_HEX, "keyId", "Hash identifying the public key"},
-            {RPCResult::Type::NUM, "startHeight", "First height the key attests"},
-            {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last height an XMSS key can attest"},
-        }},
+        RPCResult{RPCResult::Type::OBJ,
+                  "",
+                  "",
+                  {
+                      {RPCResult::Type::STR_HEX, "registration", "The serialized registration"},
+                      {RPCResult::Type::STR_HEX, "keyId", "Hash identifying the public key"},
+                      {RPCResult::Type::NUM, "startHeight", "First height the key attests"},
+                      {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last height an XMSS key can attest"},
+                  }},
         RPCExamples{HelpExampleCli("pqcl", "registration \"proTxHash\" \"keyId\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
@@ -364,16 +387,20 @@ RPCHelpMan pqcl_registration()
             if (!request.params[2].isNull()) {
                 start_height = request.params[2].getInt<int>();
                 if (start_height < 0 || (!is_xmss && start_height != 0)) {
-                    throw JSONRPCError(RPC_INVALID_PARAMETER, "start_height must be 0 for a stateless scheme and not negative otherwise");
+                    throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                       "start_height must be 0 for a stateless scheme and not negative otherwise");
                 }
             } else if (is_xmss) {
                 const CBlockIndex* const tip{ActiveTip(node)};
                 start_height = tip ? tip->nHeight + 1 : 0;
             }
-            registration.key = pqattest::CAttestationKey{static_cast<uint8_t>(key->GetScheme()), start_height, key->PubKey()};
-            const uint256 pop_hash{pqattest::PopHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash, registration.key)};
+            registration.key = pqattest::CAttestationKey{static_cast<uint8_t>(key->GetScheme()), start_height,
+                                                         key->PubKey()};
+            const uint256 pop_hash{pqattest::PopHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash,
+                                                     registration.key)};
             if (const auto error{key->SignManagement(pop_hash, registration.vchPopSig)}; error != pqattest::SignError::OK) {
-                throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the proof of possession: " + pqattest::SignErrorString(error));
+                throw JSONRPCError(RPC_MISC_ERROR,
+                                   "Cannot sign the proof of possession: " + pqattest::SignErrorString(error));
             }
             UniValue ret{UniValue::VOBJ};
             ret.pushKV("registration", EncodeHex(registration));
@@ -387,13 +414,15 @@ RPCHelpMan pqcl_registration()
 
 RPCHelpMan pqcl_authorize()
 {
-    return RPCHelpMan{"pqcl authorize",
+    return RPCHelpMan{
+        "pqcl authorize",
         "Signs the replacement of a masternode's registered attestation key with the key it replaces, which\n"
         "must be in this node's keystore. This is how a key is rotated once registration by operator key\n"
         "is frozen. Pass the result to \"protx pqcl_register\" in place of the operator key.\n"
         "For XMSS this uses a management leaf of the replaced key.\n",
         {
-            {"registration", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The registration of the new key, from \"pqcl registration\""},
+            {"registration", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
+             "The registration of the new key, from \"pqcl registration\""},
         },
         RPCResult{RPCResult::Type::STR_HEX, "", "The authorisation signature"},
         RPCExamples{HelpExampleCli("pqcl", "authorize \"registration\"")},
@@ -405,10 +434,13 @@ RPCHelpMan pqcl_authorize()
             const auto dmn{TipList(node).GetMN(registration->proTxHash)};
             if (!dmn) throw JSONRPCError(RPC_INVALID_PARAMETER, "masternode not found");
             const auto* current{dmn->pdmnState->attKeys.Get(registration->key.SchemeByte())};
-            if (current == nullptr) throw JSONRPCError(RPC_INVALID_PARAMETER, "the masternode has no key of this scheme to replace");
+            if (current == nullptr)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "the masternode has no key of this scheme to replace");
             const auto key{EnsureKeyStore(node).Get(current->GetId())};
-            if (!key) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "the key to be replaced is not in this node's keystore");
-            const uint256 rotate_hash{pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()), registration->proTxHash, current->GetId(), registration->key)};
+            if (!key)
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "the key to be replaced is not in this node's keystore");
+            const uint256 rotate_hash{pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()),
+                                                           registration->proTxHash, current->GetId(), registration->key)};
             std::vector<uint8_t> sig;
             if (const auto error{key->SignManagement(rotate_hash, sig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
@@ -420,12 +452,15 @@ RPCHelpMan pqcl_authorize()
 
 RPCHelpMan pqcl_quorum()
 {
-    return RPCHelpMan{"pqcl quorum",
+    return RPCHelpMan{
+        "pqcl quorum",
         "Returns the attestation quorum of a block height on the active chain: the cycle it belongs to, the\n"
         "block its members were drawn from, and the members in signer-bitmap order with their keys.\n",
         {
-            {"height", RPCArg::Type::NUM, RPCArg::DefaultHint{"tip height"}, "A block height; up to eight blocks above the tip once a cycle's work block exists"},
-            {"llmqType", RPCArg::Type::NUM, RPCArg::DefaultHint{"the ChainLock attestation quorum"}, "Attestation quorum type"},
+            {"height", RPCArg::Type::NUM, RPCArg::DefaultHint{"tip height"},
+             "A block height; up to eight blocks above the tip once a cycle's work block exists"},
+            {"llmqType", RPCArg::Type::NUM, RPCArg::DefaultHint{"the ChainLock attestation quorum"},
+             "Attestation quorum type"},
         },
         RPCResult{RPCResult::Type::OBJ, "", "The quorum, as \"quorum info\" returns it", {}, /*skip_type_check=*/true},
         RPCExamples{HelpExampleCli("pqcl", "quorum")},
@@ -439,14 +474,16 @@ RPCHelpMan pqcl_quorum()
             const Consensus::PQQuorumParams* params{&pqcl.chainlocks};
             if (!request.params[1].isNull()) {
                 params = pqcl.GetQuorum(static_cast<Consensus::LLMQType>(request.params[1].getInt<uint8_t>()));
-                if (params == nullptr) throw JSONRPCError(RPC_INVALID_PARAMETER, "not an attestation quorum type of this chain");
+                if (params == nullptr)
+                    throw JSONRPCError(RPC_INVALID_PARAMETER, "not an attestation quorum type of this chain");
             }
             if (!pqattest::GetStages(tip, chainman).Active(height)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "pqcl is not active at this height");
             }
             const auto quorum{EnsureManager(node).GetQuorum(*params, tip, height)};
             if (!quorum) throw JSONRPCError(RPC_INVALID_PARAMETER, "no quorum can be computed for this height");
-            const CBlockIndex* const cycle_block{quorum->cycleHeight <= tip->nHeight ? tip->GetAncestor(quorum->cycleHeight) : nullptr};
+            const CBlockIndex* const cycle_block{
+                quorum->cycleHeight <= tip->nHeight ? tip->GetAncestor(quorum->cycleHeight) : nullptr};
             return QuorumToJson(*quorum, cycle_block);
         },
     };
@@ -461,30 +498,33 @@ UniValue CertToJson(const pqattest::CChainLockCert& cert, bool with_hex)
 
 RPCHelpMan pqcl_getcert()
 {
-    return RPCHelpMan{"pqcl getcert",
+    return RPCHelpMan{
+        "pqcl getcert",
         "Returns a ChainLock certificate: the best one, or the one stored for a height.\n",
         {
             {"height", RPCArg::Type::NUM, RPCArg::DefaultHint{"the best certificate"}, "Block height"},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "",
-        {
-            {RPCResult::Type::NUM, "version", "Certificate version"},
-            {RPCResult::Type::STR, "scheme", "Signature scheme"},
-            {RPCResult::Type::NUM, "schemeId", "Scheme byte"},
-            {RPCResult::Type::NUM, "height", "Height of the certified block"},
-            {RPCResult::Type::STR_HEX, "blockHash", "Hash of the certified block"},
-            {RPCResult::Type::STR, "signers", "One character per quorum member, 1 for each that signed"},
-            {RPCResult::Type::NUM, "signerCount", "Number of signatures"},
-            {RPCResult::Type::STR_HEX, "hash", "Hash of the certificate"},
-            {RPCResult::Type::NUM, "size", "Serialized size in bytes"},
-            {RPCResult::Type::STR_HEX, "hex", "The serialized certificate"},
-        }},
+        RPCResult{RPCResult::Type::OBJ,
+                  "",
+                  "",
+                  {
+                      {RPCResult::Type::NUM, "version", "Certificate version"},
+                      {RPCResult::Type::STR, "scheme", "Signature scheme"},
+                      {RPCResult::Type::NUM, "schemeId", "Scheme byte"},
+                      {RPCResult::Type::NUM, "height", "Height of the certified block"},
+                      {RPCResult::Type::STR_HEX, "blockHash", "Hash of the certified block"},
+                      {RPCResult::Type::STR, "signers", "One character per quorum member, 1 for each that signed"},
+                      {RPCResult::Type::NUM, "signerCount", "Number of signatures"},
+                      {RPCResult::Type::STR_HEX, "hash", "Hash of the certificate"},
+                      {RPCResult::Type::NUM, "size", "Serialized size in bytes"},
+                      {RPCResult::Type::STR_HEX, "hex", "The serialized certificate"},
+                  }},
         RPCExamples{HelpExampleCli("pqcl", "getcert")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
             pqattest::Manager& manager{EnsureManager(node)};
             const auto cert{request.params[0].isNull() ? manager.GetBestCertificate()
-                                                        : manager.GetCertificateForHeight(request.params[0].getInt<int>())};
+                                                       : manager.GetCertificateForHeight(request.params[0].getInt<int>())};
             if (!cert) throw JSONRPCError(RPC_MISC_ERROR, "No certificate found");
             return CertToJson(*cert, /*with_hex=*/true);
         },
@@ -500,16 +540,19 @@ pqattest::CChainLockCert ParseCert(const UniValue& param)
 
 RPCHelpMan pqcl_verifycert()
 {
-    return RPCHelpMan{"pqcl verifycert",
+    return RPCHelpMan{
+        "pqcl verifycert",
         "Verifies a ChainLock certificate against the quorum of its block without storing it.\n",
         {
             {"cert", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The serialized certificate"},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "",
-        {
-            {RPCResult::Type::BOOL, "valid", "Whether every signature verifies and the threshold is met"},
-            {RPCResult::Type::STR, "error", /*optional=*/true, "Why not"},
-        }},
+        RPCResult{RPCResult::Type::OBJ,
+                  "",
+                  "",
+                  {
+                      {RPCResult::Type::BOOL, "valid", "Whether every signature verifies and the threshold is met"},
+                      {RPCResult::Type::STR, "error", /*optional=*/true, "Why not"},
+                  }},
         RPCExamples{HelpExampleCli("pqcl", "verifycert \"hex\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
@@ -525,17 +568,20 @@ RPCHelpMan pqcl_verifycert()
 
 RPCHelpMan pqcl_submitcert()
 {
-    return RPCHelpMan{"pqcl submitcert",
+    return RPCHelpMan{
+        "pqcl submitcert",
         "Submits a ChainLock certificate as if a peer had sent it. If it is valid and above the best\n"
         "certificate it is stored, relayed and, where certificates are enforced, becomes the ChainLock.\n",
         {
             {"cert", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The serialized certificate"},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "",
-        {
-            {RPCResult::Type::BOOL, "accepted", "Whether the certificate became the best certificate"},
-            {RPCResult::Type::STR, "reason", /*optional=*/true, "Why not"},
-        }},
+        RPCResult{RPCResult::Type::OBJ,
+                  "",
+                  "",
+                  {
+                      {RPCResult::Type::BOOL, "accepted", "Whether the certificate became the best certificate"},
+                      {RPCResult::Type::STR, "reason", /*optional=*/true, "Why not"},
+                  }},
         RPCExamples{HelpExampleCli("pqcl", "submitcert \"hex\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
@@ -553,7 +599,8 @@ RPCHelpMan pqcl_submitcert()
 
 RPCHelpMan pqcl_sign()
 {
-    return RPCHelpMan{"pqcl sign",
+    return RPCHelpMan{
+        "pqcl sign",
         "Signs a request with one of this node's attestation keys: the hash of the network, a domain name\n"
         "chosen by the caller, a request id and a message hash. This is the attestation-key counterpart of\n"
         "\"quorum platformsign\": one signature by one masternode, with no quorum key share behind it.\n"
@@ -566,18 +613,21 @@ RPCHelpMan pqcl_sign()
             {"msgHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Message hash"},
             {"keyId", RPCArg::Type::STR_HEX, RPCArg::DefaultHint{"this node's only stateless key"}, "The key to sign with"},
         },
-        RPCResult{RPCResult::Type::OBJ, "", "",
-        {
-            {RPCResult::Type::STR_HEX, "keyId", "The key that signed"},
-            {RPCResult::Type::STR, "scheme", "Its scheme"},
-            {RPCResult::Type::STR_HEX, "signHash", "The hash that was signed"},
-            {RPCResult::Type::STR_HEX, "signature", "The signature"},
-        }},
+        RPCResult{RPCResult::Type::OBJ,
+                  "",
+                  "",
+                  {
+                      {RPCResult::Type::STR_HEX, "keyId", "The key that signed"},
+                      {RPCResult::Type::STR, "scheme", "Its scheme"},
+                      {RPCResult::Type::STR_HEX, "signHash", "The hash that was signed"},
+                      {RPCResult::Type::STR_HEX, "signature", "The signature"},
+                  }},
         RPCExamples{HelpExampleCli("pqcl", "sign \"platform/vote\" \"requestId\" \"msgHash\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
             const std::string domain{request.params[0].get_str()};
-            if (domain.empty() || domain.size() > 64) throw JSONRPCError(RPC_INVALID_PARAMETER, "domain must be 1 to 64 characters");
+            if (domain.empty() || domain.size() > 64)
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "domain must be 1 to 64 characters");
             const uint256 request_id{ParseHashV(request.params[1], "requestId")};
             const uint256 msg_hash{ParseHashV(request.params[2], "msgHash")};
             std::shared_ptr<pqattest::SigningKey> key;
@@ -586,12 +636,17 @@ RPCHelpMan pqcl_sign()
             } else {
                 for (const auto& candidate : EnsureKeyStore(node).All()) {
                     if (candidate->GetScheme() != pqattest::Scheme::MLDSA65) continue;
-                    if (key) throw JSONRPCError(RPC_INVALID_PARAMETER, "several stateless keys in the keystore: name one with keyId");
+                    if (key)
+                        throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                           "several stateless keys in the keystore: name one with keyId");
                     key = candidate;
                 }
-                if (!key) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "no stateless attestation key in this node's keystore");
+                if (!key)
+                    throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY,
+                                       "no stateless attestation key in this node's keystore");
             }
-            const uint256 sign_hash{pqattest::DomainSignHash(pqattest::ChainId(EnsureChainman(node).GetConsensus()), domain, request_id, msg_hash)};
+            const uint256 sign_hash{pqattest::DomainSignHash(pqattest::ChainId(EnsureChainman(node).GetConsensus()),
+                                                             domain, request_id, msg_hash)};
             std::vector<uint8_t> sig;
             if (const auto error{key->SignDomain(sign_hash, sig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign: " + pqattest::SignErrorString(error));
@@ -608,8 +663,10 @@ RPCHelpMan pqcl_sign()
 
 RPCHelpMan pqcl_verifysig()
 {
-    return RPCHelpMan{"pqcl verifysig",
-        "Verifies a \"pqcl sign\" signature against the stateless attestation key a masternode has registered at the tip.\n",
+    return RPCHelpMan{
+        "pqcl verifysig",
+        "Verifies a \"pqcl sign\" signature against the stateless attestation key a masternode has registered at the "
+        "tip.\n",
         {
             {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The masternode"},
             {"domain", RPCArg::Type::STR, RPCArg::Optional::NO, "The domain that was signed for"},
@@ -618,7 +675,8 @@ RPCHelpMan pqcl_verifysig()
             {"signature", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The signature"},
         },
         RPCResult{RPCResult::Type::BOOL, "", "Whether the signature is valid"},
-        RPCExamples{HelpExampleCli("pqcl", "verifysig \"proTxHash\" \"platform/vote\" \"requestId\" \"msgHash\" \"signature\"")},
+        RPCExamples{HelpExampleCli("pqcl", "verifysig \"proTxHash\" \"platform/vote\" \"requestId\" \"msgHash\" "
+                                           "\"signature\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
             const auto dmn{TipList(node).GetMN(ParseHashV(request.params[0], "proTxHash"))};
@@ -626,7 +684,8 @@ RPCHelpMan pqcl_verifysig()
             const auto* key{dmn->pdmnState->attKeys.Get(static_cast<uint8_t>(pqattest::Scheme::MLDSA65))};
             if (key == nullptr) return false;
             const uint256 sign_hash{pqattest::DomainSignHash(pqattest::ChainId(EnsureChainman(node).GetConsensus()),
-                                                             request.params[1].get_str(), ParseHashV(request.params[2], "requestId"),
+                                                             request.params[1].get_str(),
+                                                             ParseHashV(request.params[2], "requestId"),
                                                              ParseHashV(request.params[3], "msgHash"))};
             return pqattest::VerifyDomainSignature(*key, sign_hash, ParseHexV(request.params[4], "signature"));
         },
@@ -653,18 +712,9 @@ std::optional<pqattest::CChainLockCert> ResolveProof(const NodeContext& node, co
 }
 
 const CRPCCommand COMMANDS[]{
-    {"evo", &pqcl_help},
-    {"evo", &pqcl_status},
-    {"evo", &pqcl_keygen},
-    {"evo", &pqcl_listkeys},
-    {"evo", &pqcl_registration},
-    {"evo", &pqcl_authorize},
-    {"evo", &pqcl_quorum},
-    {"evo", &pqcl_getcert},
-    {"evo", &pqcl_verifycert},
-    {"evo", &pqcl_submitcert},
-    {"evo", &pqcl_sign},
-    {"evo", &pqcl_verifysig},
+    {"evo", &pqcl_help},         {"evo", &pqcl_status},     {"evo", &pqcl_keygen}, {"evo", &pqcl_listkeys},
+    {"evo", &pqcl_registration}, {"evo", &pqcl_authorize},  {"evo", &pqcl_quorum}, {"evo", &pqcl_getcert},
+    {"evo", &pqcl_verifycert},   {"evo", &pqcl_submitcert}, {"evo", &pqcl_sign},   {"evo", &pqcl_verifysig},
 };
 
 } // namespace
@@ -674,10 +724,14 @@ namespace pqattest {
 std::vector<RPCResult> ChainLockProofHelp()
 {
     return {
-        {RPCResult::Type::STR, "scheme", /*optional=*/true, "Only when the ChainLock is a certificate of masternode attestations: its signature scheme. \"signature\" is then all zero"},
+        {RPCResult::Type::STR, "scheme", /*optional=*/true,
+         "Only when the ChainLock is a certificate of masternode attestations: its signature scheme. \"signature\" is "
+         "then all zero"},
         {RPCResult::Type::NUM, "schemeId", /*optional=*/true, "Scheme byte of the certificate"},
         {RPCResult::Type::STR_HEX, "proof_hash", /*optional=*/true, "Hash of the certificate"},
-        {RPCResult::Type::STR_HEX, "proof", /*optional=*/true, "The serialized certificate; verifychainlock and submitchainlock accept it or its hash in place of a signature"},
+        {RPCResult::Type::STR_HEX, "proof", /*optional=*/true,
+         "The serialized certificate; verifychainlock and submitchainlock accept it or its hash in place of a "
+         "signature"},
     };
 }
 
@@ -737,7 +791,10 @@ bool PushFixedActivation(const CBlockIndex* blockindex, const Consensus::Params&
     return true;
 }
 
-bool IsAttestationQuorumType(Consensus::LLMQType type) { return Params().GetConsensus().pqcl.GetQuorum(type) != nullptr; }
+bool IsAttestationQuorumType(Consensus::LLMQType type)
+{
+    return Params().GetConsensus().pqcl.GetQuorum(type) != nullptr;
+}
 
 UniValue AttestationQuorumInfo(const NodeContext& node, Consensus::LLMQType type, const uint256& quorum_hash)
 {
@@ -766,7 +823,8 @@ void AppendAttestationQuorums(const NodeContext& node, const CBlockIndex* pindex
     for (const Consensus::PQQuorumParams* params : {&pqcl.chainlocks, &pqcl.platform}) {
         UniValue list{UniValue::VARR};
         int cycle_height{pqattest::CycleHeight(*params, pindex->nHeight)};
-        for (int i = 0; i < params->activeCount && cycle_height >= 0 && stages.Active(cycle_height); ++i, cycle_height -= params->cycleLength) {
+        for (int i = 0; i < params->activeCount && cycle_height >= 0 && stages.Active(cycle_height);
+             ++i, cycle_height -= params->cycleLength) {
             const auto quorum{node.pqcl_manager->GetQuorum(*params, pindex, cycle_height)};
             if (!quorum || !quorum->IsValid()) continue;
             const CBlockIndex* const cycle_block{pindex->GetAncestor(cycle_height)};

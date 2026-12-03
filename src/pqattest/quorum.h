@@ -8,10 +8,10 @@
 #include <evo/types.h>
 #include <pqattest/attkey.h>
 #include <pqattest/params.h>
+#include <saltedhasher.h>
 #include <sync.h>
 #include <uint256.h>
 #include <unordered_lru_cache.h>
-#include <saltedhasher.h>
 
 #include <memory>
 #include <vector>
@@ -76,7 +76,10 @@ class QuorumManager
     mutable Uint256LruHashMap<QuorumCPtr, 64, 80> m_cache GUARDED_BY(m_mutex);
 
 public:
-    explicit QuorumManager(CDeterministicMNManager& dmnman) : m_dmnman{dmnman} {}
+    explicit QuorumManager(CDeterministicMNManager& dmnman) :
+        m_dmnman{dmnman}
+    {
+    }
 
     /** The quorum that attests `height` on the chain `pindex` is on. `pindex`
      *  may be any block at or above the cycle's work block. Null if the work

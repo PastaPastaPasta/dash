@@ -8,8 +8,8 @@
 #include <pqattest/attkey.h>
 #include <pqattest/certificate.h>
 #include <pqattest/keystore.h>
-#include <pqattest/protx.h>
 #include <pqattest/pqsig.h>
+#include <pqattest/protx.h>
 #include <pqattest/quorum.h>
 #include <pqattest/registration.h>
 #include <streams.h>
@@ -253,7 +253,8 @@ FUZZ_TARGET(pqattest_certificate)
             if (provider.ConsumeBool()) {
                 sig.resize(provider.ConsumeIntegralInRange<size_t>(0, MAX_SIGNATURE_SIZE));
             } else if (!sig.empty()) {
-                sig[provider.ConsumeIntegralInRange<size_t>(0, sig.size() - 1)] ^= provider.ConsumeIntegralInRange<uint8_t>(1, 255);
+                sig[provider.ConsumeIntegralInRange<size_t>(0, sig.size() - 1)] ^=
+                    provider.ConsumeIntegralInRange<uint8_t>(1, 255);
             }
         }
         if (provider.ConsumeBool()) cert.signers.resize(provider.ConsumeIntegralInRange<size_t>(0, 8));
@@ -306,7 +307,8 @@ FUZZ_TARGET(pqattest_signer_files)
         const auto key{keyfile::ParseKeyFile(data, error)};
         if (key) {
             assert(error.empty());
-            assert(key->scheme == Scheme::XMSS ? key->seed.size() == xmss::SEED_SIZE : key->seed.size() == mldsa65::SEED_SIZE);
+            assert(key->scheme == Scheme::XMSS ? key->seed.size() == xmss::SEED_SIZE
+                                               : key->seed.size() == mldsa65::SEED_SIZE);
             assert(IsWellFormedPubKey(key->scheme, key->pubkey));
         } else {
             assert(!error.empty());

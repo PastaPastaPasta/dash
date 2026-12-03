@@ -344,8 +344,7 @@ bool SigningKey::OpenTreeFile(std::string& error)
     }
     if (!m_pubkey.empty()) {
         std::array<uint8_t, xmss::HASH_SIZE> root;
-        if (!ReadNode(m_xmss_height, 0, root) ||
-            !std::equal(root.begin(), root.end(), m_pubkey.begin() + xmss::OID_SIZE)) {
+        if (!ReadNode(m_xmss_height, 0, root) || !std::equal(root.begin(), root.end(), m_pubkey.begin() + xmss::OID_SIZE)) {
             std::fclose(m_tree);
             m_tree = nullptr;
             error = "XMSS tree cache does not belong to this key";
@@ -411,8 +410,8 @@ bool SigningKey::AppendRecord(RecordType type, uint32_t leaf, int32_t height, co
     if (m_journal == nullptr) return false;
     const auto record{keyfile::EncodeJournalRecord({type, leaf, height, msg})};
     // The record must be on disk before anything is signed under it.
-    if (std::fseek(m_journal, 0, SEEK_END) != 0 || std::fwrite(record.data(), 1, record.size(), m_journal) != record.size() ||
-        !FileCommit(m_journal)) {
+    if (std::fseek(m_journal, 0, SEEK_END) != 0 ||
+        std::fwrite(record.data(), 1, record.size(), m_journal) != record.size() || !FileCommit(m_journal)) {
         return false;
     }
     ApplyRecord(type, leaf, height, msg);
@@ -524,8 +523,8 @@ SignError SigningKey::SignRaw(std::optional<uint32_t> leaf, const uint256& msg, 
             AssertLockHeld(m_mutex);
             return ReadNode(level, index, out);
         }};
-        ok = xmss::Sign(m_xmss_height, m_seed, reader, *leaf, HashBytes(msg), sig) &&
-             xmss::LeafIndex(sig) == *leaf && xmss::Verify(m_pubkey, HashBytes(msg), sig);
+        ok = xmss::Sign(m_xmss_height, m_seed, reader, *leaf, HashBytes(msg), sig) && xmss::LeafIndex(sig) == *leaf &&
+             xmss::Verify(m_pubkey, HashBytes(msg), sig);
         break;
     }
     }
@@ -670,7 +669,8 @@ std::vector<std::shared_ptr<SigningKey>> KeyStore::All() const
     LOCK(m_mutex);
     std::vector<std::shared_ptr<SigningKey>> keys;
     keys.reserve(m_keys.size());
-    for (const auto& [_, key] : m_keys) keys.push_back(key);
+    for (const auto& [_, key] : m_keys)
+        keys.push_back(key);
     return keys;
 }
 

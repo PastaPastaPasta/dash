@@ -90,7 +90,8 @@ public:
             if (signers[i]) bits[i / 8] |= uint8_t(1 << (i % 8));
         }
         s.write(MakeByteSpan(bits));
-        for (const auto& sig : sigs) s << sig;
+        for (const auto& sig : sigs)
+            s << sig;
     }
     template <typename Stream>
     void Unserialize(Stream& s)

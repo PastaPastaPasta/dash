@@ -5,11 +5,11 @@
 #ifndef BITCOIN_INTERFACES_PROVIDERTX_H
 #define BITCOIN_INTERFACES_PROVIDERTX_H
 
-#include <pqattest/attkey.h>
 #include <addresstype.h>
 #include <bls/bls.h>
 #include <consensus/amount.h>
 #include <evo/dmn_types.h>
+#include <pqattest/attkey.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <uint256.h>

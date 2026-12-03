@@ -49,13 +49,15 @@ UniValue CChainLockCert::ToJson() const
 {
     UniValue obj{UniValue::VOBJ};
     obj.pushKV("version", nVersion);
-    obj.pushKV("scheme", IsValidScheme(scheme) ? std::string{SchemeName(static_cast<Scheme>(scheme))} : strprintf("unknown-%d", scheme));
+    obj.pushKV("scheme", IsValidScheme(scheme) ? std::string{SchemeName(static_cast<Scheme>(scheme))}
+                                               : strprintf("unknown-%d", scheme));
     obj.pushKV("schemeId", scheme);
     obj.pushKV("height", nHeight);
     obj.pushKV("blockHash", blockHash.ToString());
     std::string bits;
     bits.reserve(signers.size());
-    for (const bool signer : signers) bits.push_back(signer ? '1' : '0');
+    for (const bool signer : signers)
+        bits.push_back(signer ? '1' : '0');
     obj.pushKV("signers", bits);
     obj.pushKV("signerCount", static_cast<uint64_t>(CountSigners()));
     obj.pushKV("hash", GetHash().ToString());

@@ -47,9 +47,8 @@ bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
 /** Applies a validated ProUpAttTx to the list being built for the block after
  *  pindexPrev. An update that an earlier transaction of the same block overtook
  *  (operator key changed, attestation keys changed, key registered) is ignored. */
-bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev,
-                     CDeterministicMNManager& dmnman, CDeterministicMNList& new_list, bool debug_logs,
-                     BlockValidationState& state);
+bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev, CDeterministicMNManager& dmnman,
+                     CDeterministicMNList& new_list, bool debug_logs, BlockValidationState& state);
 
 } // namespace pqattest
 

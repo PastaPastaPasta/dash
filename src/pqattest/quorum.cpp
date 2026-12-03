@@ -66,7 +66,8 @@ std::vector<QuorumMember> SelectMembers(const Consensus::PQQuorumParams& params,
     });
     std::vector<QuorumMember> members;
     members.reserve(params.size);
-    for (int i = 0; i < params.size; ++i) members.push_back(std::move(candidates[i].member));
+    for (int i = 0; i < params.size; ++i)
+        members.push_back(std::move(candidates[i].member));
     return members;
 }
 

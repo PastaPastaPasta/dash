@@ -60,8 +60,8 @@ BOOST_AUTO_TEST_CASE(acvp_siggen)
         const UniValue& test{vectors[i]};
         if (test["deterministic"].get_bool()) ++deterministic;
         std::vector<uint8_t> sig;
-        BOOST_REQUIRE(mldsa65::Sign(Bytes(test["sk"]), Bytes(test["message"]), Bytes(test["context"]),
-                                    Bytes(test["rnd"]), sig));
+        BOOST_REQUIRE(
+            mldsa65::Sign(Bytes(test["sk"]), Bytes(test["message"]), Bytes(test["context"]), Bytes(test["rnd"]), sig));
         BOOST_CHECK_EQUAL(sig.size(), mldsa65::SIG_SIZE);
         BOOST_CHECK_MESSAGE(Sha256Hex(sig) == test["sig_sha256"].get_str(), "tcId " << test["tcId"].getInt<int>());
     }

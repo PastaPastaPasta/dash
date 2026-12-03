@@ -1245,25 +1245,25 @@ static RPCHelpMan protx_revoke()
 
 static RPCHelpMan protx_pqcl_register()
 {
-    return RPCHelpMan{"protx pqcl_register",
+    return RPCHelpMan{
+        "protx pqcl_register",
         "\nCreates and sends a ProUpAttTx to the network. It registers a post-quantum attestation key for a\n"
         "masternode, or replaces the key the masternode has for the same signature scheme. The key and its\n"
         "proof of possession come from \"pqcl registration\" on the node that holds the key.\n"
         "Until registration is frozen the update is authorised by the masternode's operator key. From then on\n"
-        "only an existing key can be replaced, authorised by that key (\"pqcl authorize\").\n"
-        + HELP_REQUIRING_PASSPHRASE,
+        "only an existing key can be replaced, authorised by that key (\"pqcl authorize\").\n" +
+            HELP_REQUIRING_PASSPHRASE,
         {
             GetRpcArg("proTxHash"),
             {"registration", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The registration, from \"pqcl registration\"."},
-            {"authorization", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The operator BLS private key, or the signature returned by \"pqcl authorize\"."},
+            {"authorization", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
+             "The operator BLS private key, or the signature returned by \"pqcl authorize\"."},
             GetRpcArg("feeSourceAddress"),
             GetRpcArg("submit"),
         },
         {
-            RPCResult{"if \"submit\" is not set or set to true",
-                      RPCResult::Type::STR_HEX, "txid", "The transaction id"},
-            RPCResult{"if \"submit\" is set to false",
-                      RPCResult::Type::STR_HEX, "hex",
+            RPCResult{"if \"submit\" is not set or set to true", RPCResult::Type::STR_HEX, "txid", "The transaction id"},
+            RPCResult{"if \"submit\" is set to false", RPCResult::Type::STR_HEX, "hex",
                       "The serialized signed ProTx in hex format"},
         },
         RPCExamples{HelpExampleCli("protx", "pqcl_register \"proTxHash\" \"registration\" \"operatorKey\"")},
@@ -1300,7 +1300,8 @@ static RPCHelpMan protx_pqcl_register()
             }
 
             auto wallet_interface{MakeWalletInterface(node, pwallet)};
-            return SubmissionToString(UnwrapOrThrow(evo::provider::UpdateAttestationKey(node, *wallet_interface, typed_request)));
+            return SubmissionToString(
+                UnwrapOrThrow(evo::provider::UpdateAttestationKey(node, *wallet_interface, typed_request)));
         },
     };
 }
@@ -2440,8 +2441,10 @@ static RPCHelpMan protx_help()
         "  register_evo             - Create and send ProTx to network for an EvoNode\n"
         "  register_fund_evo        - Fund, create and send ProTx to network for an EvoNode\n"
         "  register_prepare_evo     - Create an unsigned ProTx for an EvoNode\n"
-        "  register_legacy          - (DEPRECATED) Create a ProTx by parsing BLS using the legacy scheme and send it to network\n"
-        "  register_fund_legacy     - (DEPRECATED) Fund and create a ProTx by parsing BLS using the legacy scheme, then send it to network\n"
+        "  register_legacy          - (DEPRECATED) Create a ProTx by parsing BLS using the legacy scheme and send it "
+        "to network\n"
+        "  register_fund_legacy     - (DEPRECATED) Fund and create a ProTx by parsing BLS using the legacy scheme, "
+        "then send it to network\n"
         "  register_prepare_legacy  - (DEPRECATED) Create an unsigned ProTx by parsing BLS using the legacy scheme\n"
         "  register_submit          - Sign and submit a ProTx\n"
 #endif
@@ -2451,7 +2454,8 @@ static RPCHelpMan protx_help()
         "  update_service           - Create and send ProUpServTx to network\n"
         "  update_service_evo       - Create and send ProUpServTx to network for an EvoNode\n"
         "  update_registrar         - Create and send ProUpRegTx to network\n"
-        "  update_registrar_legacy  - (DEPRECATED) Create ProUpRegTx by parsing BLS using the legacy scheme, then send it to network\n"
+        "  update_registrar_legacy  - (DEPRECATED) Create ProUpRegTx by parsing BLS using the legacy scheme, then send "
+        "it to network\n"
         "  revoke                   - Create and send ProUpRevTx to network\n"
         "  pqcl_register            - Create and send ProUpAttTx (attestation key) to network\n"
         "  shared_register_prepare         - Create an unsigned shared masternode ProTx\n"
@@ -2470,10 +2474,9 @@ static RPCHelpMan protx_help()
         },
         RPCResult{RPCResult::Type::NONE, "", ""},
         RPCExamples{""},
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
-{
-    throw JSONRPCError(RPC_INVALID_PARAMETER, "Must be a valid command");
-},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "Must be a valid command");
+        },
     };
 }
 

@@ -243,31 +243,15 @@ private:
 
 #define DMN_STATE_MEMBER(name) Member<&CDeterministicMNState::name, Field_##name>{}
     static constexpr auto members = boost::hana::make_tuple(
-        DMN_STATE_MEMBER(nVersion),
-        DMN_STATE_MEMBER(nRegisteredHeight),
-        DMN_STATE_MEMBER(nLastPaidHeight),
-        DMN_STATE_MEMBER(nPoSePenalty),
-        DMN_STATE_MEMBER(nPoSeRevivedHeight),
-        DMN_STATE_MEMBER(nPoSeBanHeight),
-        DMN_STATE_MEMBER(nRevocationReason),
-        DMN_STATE_MEMBER(confirmedHash),
-        DMN_STATE_MEMBER(confirmedHashWithProRegTxHash),
-        DMN_STATE_MEMBER(keyIDOwner),
-        DMN_STATE_MEMBER(pubKeyOperator),
-        DMN_STATE_MEMBER(keyIDVoting),
-        DMN_STATE_MEMBER(netInfo),
-        DMN_STATE_MEMBER(scriptPayout),
-        DMN_STATE_MEMBER(payouts),
-        DMN_STATE_MEMBER(shares),
-        DMN_STATE_MEMBER(nEarlyPeriodBlocks),
-        DMN_STATE_MEMBER(nEarlyPenalty),
-        DMN_STATE_MEMBER(scriptOperatorPayout),
-        DMN_STATE_MEMBER(nConsecutivePayments),
-        DMN_STATE_MEMBER(platformNodeID),
-        DMN_STATE_MEMBER(platformP2PPort),
-        DMN_STATE_MEMBER(platformHTTPPort),
-        DMN_STATE_MEMBER(attKeys)
-    );
+        DMN_STATE_MEMBER(nVersion), DMN_STATE_MEMBER(nRegisteredHeight), DMN_STATE_MEMBER(nLastPaidHeight),
+        DMN_STATE_MEMBER(nPoSePenalty), DMN_STATE_MEMBER(nPoSeRevivedHeight), DMN_STATE_MEMBER(nPoSeBanHeight),
+        DMN_STATE_MEMBER(nRevocationReason), DMN_STATE_MEMBER(confirmedHash),
+        DMN_STATE_MEMBER(confirmedHashWithProRegTxHash), DMN_STATE_MEMBER(keyIDOwner), DMN_STATE_MEMBER(pubKeyOperator),
+        DMN_STATE_MEMBER(keyIDVoting), DMN_STATE_MEMBER(netInfo), DMN_STATE_MEMBER(scriptPayout),
+        DMN_STATE_MEMBER(payouts), DMN_STATE_MEMBER(shares), DMN_STATE_MEMBER(nEarlyPeriodBlocks),
+        DMN_STATE_MEMBER(nEarlyPenalty), DMN_STATE_MEMBER(scriptOperatorPayout), DMN_STATE_MEMBER(nConsecutivePayments),
+        DMN_STATE_MEMBER(platformNodeID), DMN_STATE_MEMBER(platformP2PPort), DMN_STATE_MEMBER(platformHTTPPort),
+        DMN_STATE_MEMBER(attKeys));
 #undef DMN_STATE_MEMBER
 
 public:

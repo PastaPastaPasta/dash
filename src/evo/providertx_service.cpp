@@ -13,7 +13,6 @@
 #include <evo/evochainstate.h>
 #include <evo/netinfo.h>
 #include <evo/providertx.h>
-#include <pqattest/protx.h>
 #include <evo/sharedcollateral.h>
 #include <evo/specialtx.h>
 #include <evo/specialtxman.h>
@@ -22,6 +21,7 @@
 #include <node/context.h>
 #include <node/transaction.h>
 #include <policy/policy.h>
+#include <pqattest/protx.h>
 #include <sync.h>
 #include <util/check.h>
 #include <util/message.h>
@@ -49,11 +49,11 @@ using interfaces::FundProviderCollateral;
 using interfaces::PreparedProviderRegistration;
 using interfaces::PreparedSharedConsent;
 using interfaces::PreparedSharedRegistration;
+using interfaces::ProviderAttestationRequest;
 using interfaces::ProviderNetInfo;
 using interfaces::ProviderPayout;
 using interfaces::ProviderPlatformEndpoints;
 using interfaces::ProviderRegistrationRequest;
-using interfaces::ProviderAttestationRequest;
 using interfaces::ProviderRevokeRequest;
 using interfaces::ProviderTxError;
 using interfaces::ProviderTxErrorCode;

@@ -212,8 +212,8 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
     {
         LOCK(m_mutex);
         if (m_attestations.count(hash) != 0) return ret;
-        const auto [vote, first_vote]{m_member_votes.emplace(std::make_pair(attestation.nHeight, attestation.proTxHash),
-                                                           attestation.blockHash)};
+        const auto [vote, first_vote]{
+            m_member_votes.emplace(std::make_pair(attestation.nHeight, attestation.proTxHash), attestation.blockHash)};
         if (!first_vote && vote->second != attestation.blockHash) {
             ++m_equivocations;
             LogPrintf("pqattest::Manager::%s -- EQUIVOCATION: masternode %s attested %s and %s at height %d\n",

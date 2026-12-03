@@ -125,17 +125,16 @@ public:
     static constexpr uint32_t NO_LEAF{0xffffffff};
 
 private:
-
-    static std::unique_ptr<SigningKey> Create(const fs::path& dir, Scheme scheme, int xmss_height,
-                                              Span<const uint8_t> seed, int threads, std::string& error,
-                                              const std::function<bool()>& interrupt);
+    static std::unique_ptr<SigningKey> Create(const fs::path& dir, Scheme scheme, int xmss_height, Span<const uint8_t> seed,
+                                              int threads, std::string& error, const std::function<bool()>& interrupt);
     bool DeriveKeys(std::string& error);
     bool WriteKeyFile(std::string& error) const;
     bool BuildTreeFile(int threads, std::string& error, const std::function<bool()>& interrupt) const;
     bool OpenTreeFile(std::string& error);
     bool CreateJournal(bool lost, std::string& error) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool ReplayJournal(bool& usable, std::string& error) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    bool AppendRecord(RecordType type, uint32_t leaf, int32_t height, const uint256& msg) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    bool AppendRecord(RecordType type, uint32_t leaf, int32_t height, const uint256& msg)
+        EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void ApplyRecord(RecordType type, uint32_t leaf, int32_t height, const uint256& msg) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool ReadNode(int level, uint32_t index, Span<uint8_t> out) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     SignError SignRaw(std::optional<uint32_t> leaf, const uint256& msg, std::vector<uint8_t>& sig) const
@@ -216,7 +215,10 @@ class KeyStore
     std::map<uint256, std::shared_ptr<SigningKey>> m_keys GUARDED_BY(m_mutex);
 
 public:
-    explicit KeyStore(fs::path dir) : m_dir{std::move(dir)} {}
+    explicit KeyStore(fs::path dir) :
+        m_dir{std::move(dir)}
+    {
+    }
 
     /** Loads every key directory. Returns descriptions of the ones that failed. */
     std::vector<std::string> LoadAll(int threads) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);

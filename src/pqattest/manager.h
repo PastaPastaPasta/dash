@@ -77,8 +77,7 @@ public:
     /** The ChainLock quorum that attests the block `pindex`, null if it cannot be computed here. */
     [[nodiscard]] QuorumCPtr GetQuorumForBlock(const CBlockIndex* pindex) const;
     /** A quorum of any attestation quorum type for `height` on the chain of `pindex`. */
-    [[nodiscard]] QuorumCPtr GetQuorum(const Consensus::PQQuorumParams& params, const CBlockIndex* pindex,
-                                       int height) const;
+    [[nodiscard]] QuorumCPtr GetQuorum(const Consensus::PQQuorumParams& params, const CBlockIndex* pindex, int height) const;
 
     /** An attestation from a peer, or from this node's signer with from == -1. */
     [[nodiscard]] MessageProcessingResult ProcessAttestation(NodeId from, const CAttestation& attestation)
@@ -93,8 +92,7 @@ public:
     [[nodiscard]] bool VerifyCertificate(const CChainLockCert& cert, std::string& error) const;
 
     [[nodiscard]] bool AlreadyHave(const CInv& inv) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    [[nodiscard]] std::optional<CAttestation> GetAttestation(const uint256& hash) const
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    [[nodiscard]] std::optional<CAttestation> GetAttestation(const uint256& hash) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** A recent certificate by the id it is announced under (CertificateInvId). */
     [[nodiscard]] CertCPtr GetCertificateById(const uint256& id) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** A recent certificate by the hash of its serialization. */
@@ -141,9 +139,13 @@ private:
         uint256 block_hash;
     };
 
-    enum class Outcome { ACCEPTED, IGNORED, PENDING, INVALID };
-    Outcome AcceptCertificate(const CertCPtr& cert, bool verified, std::string* error)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    enum class Outcome {
+        ACCEPTED,
+        IGNORED,
+        PENDING,
+        INVALID
+    };
+    Outcome AcceptCertificate(const CertCPtr& cert, bool verified, std::string* error) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     void EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex) const;
     void AddPending(Pending&& pending) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void WriteCertificate(const CChainLockCert& cert) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);

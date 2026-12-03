@@ -173,7 +173,8 @@ CarrierEntry LoadCarrier(const node::BlockManager& blockman, const CBlockIndex* 
 std::optional<CoinbaseChainLock> CoinbaseChainLockReader::Read(int carrier_height)
 {
     const auto* carrier = m_tip ? m_tip->GetAncestor(carrier_height) : nullptr;
-    if (!carrier || carrier_height < Params().GetConsensus().V20Height || carrier_height >= m_end_height) return std::nullopt;
+    if (!carrier || carrier_height < Params().GetConsensus().V20Height || carrier_height >= m_end_height)
+        return std::nullopt;
     if (const auto it = m_cache.find(carrier_height); it != m_cache.end()) return it->second;
     if (ShutdownRequested()) throw std::runtime_error("ChainLock lookup interrupted");
     if (m_cache.size() >= MAX_HISTORICAL_CARRIER_LOOKUPS) throw std::runtime_error("ChainLock lookup budget exhausted");

@@ -49,7 +49,8 @@ std::unique_ptr<SigningKey> LoadKey(const fs::path& dir)
 
 CAttestationKey Registered(const SigningKey& key, int32_t start = START)
 {
-    return CAttestationKey{static_cast<uint8_t>(key.GetScheme()), key.GetScheme() == Scheme::XMSS ? start : 0, key.PubKey()};
+    return CAttestationKey{static_cast<uint8_t>(key.GetScheme()), key.GetScheme() == Scheme::XMSS ? start : 0,
+                           key.PubKey()};
 }
 
 std::string Sign(SigningKey& key, const CAttestationKey& registered, int32_t height, uint32_t block,
@@ -272,8 +273,10 @@ BOOST_AUTO_TEST_CASE(damaged_files)
     // A key is never generated over an existing one.
     const SecureVector seed(xmss::SEED_SIZE, 9);
     BOOST_CHECK(SigningKey::GenerateFromSeed(other_dir, Scheme::XMSS, HEIGHT, seed, 2, error) == nullptr);
-    BOOST_CHECK(SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / "bad-height", Scheme::XMSS, 11, seed, 2, error) == nullptr);
-    BOOST_CHECK(SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / "bad-seed", Scheme::MLDSA65, 0, seed, 2, error) == nullptr);
+    BOOST_CHECK(SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / "bad-height", Scheme::XMSS, 11, seed, 2, error) ==
+                nullptr);
+    BOOST_CHECK(SigningKey::GenerateFromSeed(m_args.GetDataDirBase() / "bad-seed", Scheme::MLDSA65, 0, seed, 2, error) ==
+                nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(key_store_directory)

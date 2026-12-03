@@ -49,8 +49,8 @@ TestKey MakeKey(const fs::path& root, Scheme scheme, int index, int32_t start_he
 {
     const SecureVector seed(scheme == Scheme::XMSS ? xmss::SEED_SIZE : mldsa65::SEED_SIZE, static_cast<uint8_t>(index + 1));
     std::string error;
-    auto signer{SigningKey::GenerateFromSeed(root / fs::u8path(strprintf("key-%d-%d", static_cast<int>(scheme), index)), scheme,
-                                             XMSS_TEST_HEIGHT, seed, /*threads=*/2, error)};
+    auto signer{SigningKey::GenerateFromSeed(root / fs::u8path(strprintf("key-%d-%d", static_cast<int>(scheme), index)),
+                                             scheme, XMSS_TEST_HEIGHT, seed, /*threads=*/2, error)};
     BOOST_REQUIRE_MESSAGE(signer, error);
     CAttestationKey registered{static_cast<uint8_t>(scheme), scheme == Scheme::XMSS ? start_height : 0, signer->PubKey()};
     BOOST_REQUIRE(registered.IsWellFormed());
@@ -65,8 +65,7 @@ std::vector<uint8_t> Attest(TestKey& key, int32_t height, const uint256& block_h
     return sig;
 }
 
-Quorum MakeQuorum(const Consensus::PQQuorumParams& params, Scheme scheme, int cycle_height,
-                  const std::vector<TestKey>& keys)
+Quorum MakeQuorum(const Consensus::PQQuorumParams& params, Scheme scheme, int cycle_height, const std::vector<TestKey>& keys)
 {
     Quorum quorum;
     quorum.params = params;
@@ -429,15 +428,21 @@ BOOST_AUTO_TEST_CASE(certificate_serialization)
 BOOST_AUTO_TEST_CASE(certificate_verification)
 {
     const fs::path root{m_args.GetDataDirBase() / "pqattest_certificate"};
-    const Consensus::PQQuorumParams params{Consensus::LLMQType::LLMQ_PQ_TEST, "test", /*size=*/5, /*threshold=*/4,
-                                           /*cycleLength=*/8, 4, false};
+    const Consensus::PQQuorumParams params{Consensus::LLMQType::LLMQ_PQ_TEST,
+                                           "test",
+                                           /*size=*/5,
+                                           /*threshold=*/4,
+                                           /*cycleLength=*/8,
+                                           4,
+                                           false};
     const uint256 block{TestHash(30)};
     constexpr int CYCLE{704};
     constexpr int HEIGHT{706};
 
     for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
         std::vector<TestKey> keys;
-        for (int i = 0; i < params.size; ++i) keys.push_back(MakeKey(root, scheme, i, /*start_height=*/700));
+        for (int i = 0; i < params.size; ++i)
+            keys.push_back(MakeKey(root, scheme, i, /*start_height=*/700));
         const Quorum quorum{MakeQuorum(params, scheme, CYCLE, keys)};
         const auto verify = [&](const CChainLockCert& cert) {
             return CertErrorString(VerifyCertificate(cert, quorum, CHAIN_ID));
@@ -578,14 +583,16 @@ BOOST_AUTO_TEST_CASE(quorum_member_selection)
         return protx;
     };
     int index{0};
-    for (int i = 0; i < 6; ++i) eligible_xmss.insert(add(index++, MnType::Regular, true, false, CYCLE - 500, false));
+    for (int i = 0; i < 6; ++i)
+        eligible_xmss.insert(add(index++, MnType::Regular, true, false, CYCLE - 500, false));
     for (int i = 0; i < 4; ++i) {
         const uint256 protx{add(index++, MnType::Evo, true, false, CYCLE, true)};
         eligible_xmss.insert(protx);
         eligible_evo_xmss.insert(protx);
         eligible_mldsa.insert(protx);
     }
-    for (int i = 0; i < 3; ++i) eligible_mldsa.insert(add(index++, MnType::Regular, true, false, std::nullopt, true));
+    for (int i = 0; i < 3; ++i)
+        eligible_mldsa.insert(add(index++, MnType::Regular, true, false, std::nullopt, true));
     add(index++, MnType::Regular, true, false, std::nullopt, false);      // no key
     add(index++, MnType::Regular, false, false, CYCLE, true);             // registration not confirmed
     add(index++, MnType::Regular, true, true, CYCLE, true);               // banned
@@ -833,7 +840,8 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
 
     const auto regtest_with = [](const std::vector<std::string>& values) {
         ArgsManager args;
-        for (const auto& value : values) args.ForceSetArg(value.substr(0, value.find('=')), value.substr(value.find('=') + 1));
+        for (const auto& value : values)
+            args.ForceSetArg(value.substr(0, value.find('=')), value.substr(value.find('=') + 1));
         return CreateChainParams(args, ChainType::REGTEST);
     };
     {
@@ -861,8 +869,8 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
     for (const std::string bad : {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9",
                                   "-pqclparams=xmss:0:0:9", "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0",
                                   "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2", "-pqclparams=xmss:4:3:9:1:2:3",
-                                  "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3", "-pqclactivationheight=0",
-                                  "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
+                                  "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3",
+                                  "-pqclactivationheight=0", "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);
     }
 }

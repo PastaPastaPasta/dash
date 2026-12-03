@@ -116,9 +116,8 @@ bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
     return true;
 }
 
-bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev,
-                     CDeterministicMNManager& dmnman, CDeterministicMNList& new_list, bool debug_logs,
-                     BlockValidationState& state)
+bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev, CDeterministicMNManager& dmnman,
+                     CDeterministicMNList& new_list, bool debug_logs, BlockValidationState& state)
 {
     const auto opt_ptx{GetTxPayload<CProUpAttTx>(tx)};
     if (!opt_ptx) {
@@ -139,8 +138,8 @@ bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
         prev_dmn->pdmnState->attKeys != dmn->pdmnState->attKeys ||
         FindAttestationKeyHolder(new_list, opt_ptx->key.GetId())) {
         if (debug_logs) {
-            LogPrintf("%s -- MN %s attestation key update at height %d overtaken within its block, ignored\n",
-                      __func__, opt_ptx->proTxHash.ToString(), pindexPrev->nHeight + 1);
+            LogPrintf("%s -- MN %s attestation key update at height %d overtaken within its block, ignored\n", __func__,
+                      opt_ptx->proTxHash.ToString(), pindexPrev->nHeight + 1);
         }
         return true;
     }
