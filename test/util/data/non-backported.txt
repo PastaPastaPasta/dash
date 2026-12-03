@@ -38,6 +38,12 @@ src/masternode/*.h
 src/messagesigner.*
 src/netfulfilledman.*
 src/protocol_ser_params.h
+src/pqattest/mldsa65_config.h
+src/pqattest/pqsig.cpp
+src/pqattest/pqsig.h
+src/pqattest/xmss_shim/openssl/sha.h
+src/pqattest/xmss_shim/shim.cpp
+src/pqattest/xmss_shim/xmss_namespace.h
 src/qt/clientfeeds.*
 src/qt/descriptiondialog.*
 src/qt/donutchart.*
@@ -95,6 +101,7 @@ src/test/llmq*.cpp
 src/test/quorum_proofs_tests.cpp
 src/test/masternode_params_tests.cpp
 src/test/masternode_payments_tests.cpp
+src/test/pqattest_*.cpp
 src/test/spork_tests.cpp
 src/test/unordered_lru_cache_tests.cpp
 src/test/util/evo_snapshot.h
