@@ -1771,8 +1771,15 @@ std::optional<CSigShare> CSigSharesManager::CreateP384SigShare(const CQuorum& qu
     }
 
     const uint256 sign_hash{SignHash(quorum.params.type, quorum.qc->quorumHash, id, msgHash).Get()};
-    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(member_idx),
-                       tvrf::Evaluate(*sk_share, *pk_share, tvrf::MessageContext{sign_hash}));
+    const tvrf::MessageContext ctx{sign_hash};
+    const tvrf::PartialEval eval{tvrf::Evaluate(*sk_share, *pk_share, ctx)};
+    // Our own share goes into certificates that are passed on as verified, like the shares of
+    // others that were verified when they arrived
+    if (!tvrf::VerifyPartial(*pk_share, ctx, eval)) {
+        LogPrintf("CSigSharesManager::%s -- our share for quorum %s does not verify\n", __func__, quorum.qc->quorumHash.ToString());
+        return std::nullopt;
+    }
+    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(member_idx), eval);
     sigShare.UpdateKey();
 
     LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- created sigShare. signHash=%s, id=%s, msgHash=%s, llmqType=%d, quorum=%s, time=%s\n",

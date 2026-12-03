@@ -101,11 +101,11 @@ CQuorumPtr CQuorumManager::BuildQuorumFromCommitment(const Consensus::LLMQType l
     if (quorum->IsP384()) {
         // Every node has the public shares. A member additionally needs its secret share: stored
         // from an earlier run, or the sum of its verified shares of the valid members' contributions.
-        if (!WITH_LOCK(cs_db, return quorum->ReadContributions(*db)) && m_handler && m_qdkgsman) {
+        if (const uint256 pro_tx_hash{m_handler ? m_handler->GetProTxHash() : uint256{}};
+            m_handler && quorum->IsValidMember(pro_tx_hash) &&
+            !WITH_LOCK(cs_db, return quorum->ReadP384SecretKeyShare(*db, pro_tx_hash)) && m_qdkgsman) {
             std::vector<p384::Scalar> shares;
-            if (const uint256 pro_tx_hash{m_handler->GetProTxHash()};
-                quorum->IsValidMember(pro_tx_hash) &&
-                m_qdkgsman->GetP384VerifiedShares(llmqType, pQuorumBaseBlockIndex, quorum->qc->validMembers, shares)) {
+            if (m_qdkgsman->GetP384VerifiedShares(llmqType, pQuorumBaseBlockIndex, quorum->qc->validMembers, shares)) {
                 p384::Scalar sk_share;
                 for (const auto& share : shares) sk_share = sk_share + share;
                 if (quorum->SetP384SecretKeyShare(sk_share, pro_tx_hash)) {

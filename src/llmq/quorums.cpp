@@ -111,7 +111,7 @@ CQuorum::CQuorum(const Consensus::LLMQParams& _params, CBLSWorker& _blsWorker,
     members{_members.begin(), _members.end()},
     blsCache{_blsWorker},
     m_p384_key{qc && qc->IsP384() && !qc->p384Vvec.empty() && static_cast<size_t>(params.size) <= tvrf::MAX_MEMBERS
-                   ? std::make_shared<const tvrf::QuorumKey>(qc->p384Vvec, static_cast<size_t>(params.size))
+                   ? SharedP384QuorumKey(qc->p384Vvec, static_cast<size_t>(params.size))
                    : nullptr}
 {
     assert(qc != nullptr);
@@ -187,6 +187,17 @@ bool CQuorum::SetP384SecretKeyShare(const p384::Scalar& share, const uint256& pr
     LOCK(cs_vvec_shShare);
     m_p384_sk_share = share;
     return true;
+}
+
+bool CQuorum::ReadP384SecretKeyShare(const CDBWrapper& db, const uint256& protx_hash)
+{
+    p384::Scalar share;
+    if (m_p384_key == nullptr || !db.Read(std::make_pair(DB_QUORUM_SK_SHARE, MakeQuorumKey(*this)), share)) {
+        return false;
+    }
+    // A share stored for another commitment of this quorum hash (a reorganisation mined one with
+    // other valid members) does not match this one's public share and must not be signed with.
+    return SetP384SecretKeyShare(share, protx_hash);
 }
 
 std::optional<p384::Scalar> CQuorum::GetP384SkShare() const
@@ -270,15 +281,9 @@ bool CQuorum::ReadContributions(const CDBWrapper& db)
     DataStream s{};
 
     if (IsP384()) {
-        // True only with a secret share that matches our public share, so that a member without
-        // one goes on to rebuild it from its DKG records
-        p384::Scalar share;
-        if (m_p384_key == nullptr || !db.Read(std::make_pair(DB_QUORUM_SK_SHARE, dbKey), share)) {
-            return false;
-        }
-        LOCK(cs_vvec_shShare);
-        m_p384_sk_share = share;
-        return true;
+        // Nothing to read: the public data of a P-384 quorum is its commitment, and a member's
+        // secret share is read with ReadP384SecretKeyShare(), which checks it.
+        return false;
     }
 
     if (!db.ReadDataStream(std::make_pair(DB_QUORUM_QUORUM_VVEC, dbKey), s)) {

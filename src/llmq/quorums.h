@@ -247,6 +247,9 @@ private:
     bool HasVerificationVectorInternal() const EXCLUSIVE_LOCKS_REQUIRED(cs_vvec_shShare);
     void WriteContributions(CDBWrapper& db) const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
     bool ReadContributions(const CDBWrapper& db) EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
+    //! Reads the stored secret share of the member `protx_hash` of a P-384 quorum. False if there is
+    //! none or it does not match the member's public share.
+    bool ReadP384SecretKeyShare(const CDBWrapper& db, const uint256& protx_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
 };
 } // namespace llmq
 
