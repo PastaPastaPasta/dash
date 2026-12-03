@@ -413,6 +413,10 @@ class LLMQP384Test(DashTestFramework):
             self.connect_nodes(i, 0)
         self.sync_blocks()
         assert_equal(node.getbestblockhash(), tip)
+        # Node 0 was cut off while the ChainLock of this block was made. A node in that position
+        # hears of it with the next block at the latest, as with BLS.
+        self.bump_mocktime(1)
+        tip = self.generate(miner, 1)[0]
         self.wait_for_p384_chainlock(tip)
 
     def test_exclusive_chainlocks(self, quorum_hash):
@@ -513,6 +517,9 @@ class LLMQP384Test(DashTestFramework):
         for i in range(2, self.num_nodes):
             self.connect_nodes(i, 0)
         self.sync_blocks()
+        # as in test_coinbase_rules: the ChainLock of the next block reaches every node
+        self.bump_mocktime(1)
+        tip = self.generate(miner, 1)[0]
         self.wait_for_p384_chainlock(tip, deciding='p384tvrf')
 
     def test_exclusive_ehf(self, quorum_hash):
