@@ -123,7 +123,14 @@ void Chainlocks::ResetChainlock()
     bestChainLockBlockIndex = nullptr;
 }
 
-bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex)
+bool Chainlocks::AwaitsCertifiedBlock() const
+{
+    LOCK(cs);
+    return m_awaits_certified_block;
+}
+
+bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex,
+                                     bool certificate)
 {
     LOCK(cs);
 
@@ -134,6 +141,7 @@ bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::Chain
 
     bestChainLockHash = hash;
     bestChainLock = clsig;
+    m_awaits_certified_block = certificate && pindex == nullptr;
 
     if (pindex) {
         if (pindex->nHeight != clsig.getHeight()) {
@@ -189,6 +197,7 @@ void Chainlocks::AcceptedBlockHeader(gsl::not_null<const CBlockIndex*> pindexNew
         // block processing logic will handle this when the block arrives
         bestChainLockWithKnownBlock = bestChainLock;
         bestChainLockBlockIndex = pindexNew;
+        m_awaits_certified_block = false;
     }
 }
 } // namespace chainlock

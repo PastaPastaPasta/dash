@@ -171,25 +171,6 @@ void Manager::CheckReplacedLock(const CBlockIndex* best_index)
     m_replaced_lock = nullptr;
 }
 
-void Manager::ForgetLockConflicts()
-{
-    // Headers that conflicted with the lock that was just replaced are on record as conflicting,
-    // and nothing would ever look at them again: this node could not follow the certificate it
-    // has just accepted. They are judged anew, by the lock that now holds.
-    LOCK(::cs_main);
-    std::vector<CBlockIndex*> conflicting;
-    for (auto& [_, index] : m_chainman.m_blockman.m_block_index) {
-        if (index.nStatus & BLOCK_CONFLICT_CHAINLOCK) conflicting.push_back(&index);
-    }
-    for (CBlockIndex* const index : conflicting) {
-        m_chainman.ActiveChainstate().ResetBlockFailureFlags(index, /*ignore_chainlocks=*/true);
-    }
-    if (!conflicting.empty()) {
-        LogPrintf("pqattest::Manager::%s -- %d blocks that conflicted with the replaced lock are reconsidered\n", __func__,
-                  conflicting.size());
-    }
-}
-
 void Manager::AddPending(Pending&& pending)
 {
     // A peer can make this node wait for blocks that do not exist. The room it can take is a
@@ -401,7 +382,6 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified,
             return result(Outcome::INVALID, CertErrorString(cert_error));
         }
     }
-    CertCPtr previous;
     {
         LOCK(m_mutex);
         if (m_best_cert && cert->nHeight <= m_best_cert->nHeight) {
@@ -410,16 +390,12 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified,
         // The higher certificate wins on every node, so that all end on one chain. If it is not
         // on the chain of the one it replaces, a locked block is given up: that takes members
         // who attested both chains, and is recorded once the new block's ancestors are known.
-        previous = m_best_cert;
+        // The ChainLock handler lets the headers of such a branch in and reconsiders them.
         if (m_best_cert && !m_replaced_lock) m_replaced_lock = m_best_cert;
         m_best_cert = cert;
         CheckReplacedLock(pindex);
         m_certs.emplace(cert_id, cert);
         WriteCertificate(*cert);
-    }
-    if (previous) {
-        const CBlockIndex* const below{pindex ? pindex->GetAncestor(previous->nHeight) : nullptr};
-        if (below == nullptr || below->GetBlockHash() != previous->blockHash) ForgetLockConflicts();
     }
     LogPrint(BCLog::PQCL, "pqattest::Manager::%s -- new best certificate %s, hash=%s\n", __func__, cert->ToString(),
              cert->GetHash().ToString());
@@ -608,11 +584,12 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::RetryPending()
     }
     if (!waiting.empty()) {
         LOCK(m_mutex);
-        // What arrived in between is newer than what was taken out, and both were admitted
-        // under the limits
-        for (auto it{waiting.rbegin()}; it != waiting.rend(); ++it) {
-            m_pending.push_front(std::move(*it));
-        }
+        // What arrived in between is newer than what was taken out, and was admitted next to
+        // nothing: it is admitted again, next to what still waits
+        std::deque<Pending> arrived;
+        arrived.swap(m_pending);
+        m_pending = std::move(waiting);
+        for (auto& pending : arrived) AddPending(std::move(pending));
     }
     for (const auto& pending : ready) {
         results.emplace_back(pending.from, pending.attestation ? ProcessAttestation(pending.from, *pending.attestation)

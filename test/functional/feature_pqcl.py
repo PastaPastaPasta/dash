@@ -303,6 +303,13 @@ class PQCLTest(PQCLTestFramework):
         assert_equal(node0.getbestchainlock()["blockhash"], first_block)
         assert_equal(plain.getbestchainlock()["blockhash"], branch[1])
         assert_equal(node0.getbestchainlock()["height"] + 1, plain.getbestchainlock()["height"])
+        self.log.info("A third has the first, and is handed the second before it has seen a header of that branch")
+        late = self.mninfo[THRESHOLD].get_node(self)
+        late.submitblock(node0.getblock(first_block, 0))
+        assert late.pqcl("submitcert", first_cert)["accepted"]
+        assert_equal(late.getbestchainlock()["blockhash"], first_block)
+        assert late.pqcl("submitcert", second_cert)["accepted"]
+        assert_equal(late.getbestblockhash(), first_block)
         self.log.info("When they meet, the higher certificate wins on both and the lower lock is given up")
         for node in (node0, plain):
             node.setnetworkactive(True)
@@ -311,6 +318,14 @@ class PQCLTest(PQCLTestFramework):
         self.wait_until(lambda: node0.getbestchainlock()["blockhash"] == branch[1], timeout=30)
         assert_equal(plain.getbestchainlock()["blockhash"], branch[1])
         assert not plain.pqcl("submitcert", first_cert)["accepted"]
+        # Headers that conflict with the lock that was replaced are let in until the certified
+        # block is among them
+        late.setnetworkactive(True)
+        self.connect_running(late.index, plain.index)
+        self.wait_until(lambda: late.getbestblockhash() == branch[1], timeout=30)
+        assert_equal(late.getbestchainlock()["blockhash"], branch[1])
+        assert_equal(late.getblock(first_block)["confirmations"], -1)
+        self.wait_until(lambda: late.pqcl("status")["displacedLocks"] == 1, timeout=30)
         # The headers of the other branch were refused while the first lock held: the next block
         # brings them again
         self.bump_mocktime(1, nodes=[node0, plain])
@@ -323,9 +338,9 @@ class PQCLTest(PQCLTestFramework):
         for node in self.nodes:
             node.setnetworkactive(True)
         for i in range(1, len(self.nodes)):
-            self.connect_running(i, 0)
+            self.ensure_connected(i, 0)
             if i > 1:
-                self.connect_running(i, 1)
+                self.ensure_connected(i, 1)
         for node in self.nodes:
             force_finish_mnsync(node)
         self.sync_blocks()

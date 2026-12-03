@@ -4743,6 +4743,8 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
 
     ASSERT_IF_DEBUG(hash == block.GetHash());
 
+    const bool awaits_certified_block{ActiveChainstate().m_chainlocks.AwaitsCertifiedBlock()};
+
     // TODO : ENABLE BLOCK CACHE IN SPECIFIC CASES
     BlockMap::iterator miSelf{m_blockman.m_block_index.find(hash)};
     if (hash != GetConsensus().hashGenesisBlock) {
@@ -4755,7 +4757,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
                 LogPrint(BCLog::VALIDATION, "%s: block %s is marked invalid\n", __func__, hash.ToString());
                 return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate");
             }
-            if (pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) {
+            if ((pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) && !awaits_certified_block) {
                 LogPrintf("ERROR: %s: block %s is marked conflicting\n", __func__, hash.ToString());
                 return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "duplicate");
             }
@@ -4782,7 +4784,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             return state.Invalid(BlockValidationResult::BLOCK_INVALID_PREV, "bad-prevblk");
         }
 
-        if (pindexPrev->nStatus & BLOCK_CONFLICT_CHAINLOCK) {
+        if ((pindexPrev->nStatus & BLOCK_CONFLICT_CHAINLOCK) && !awaits_certified_block) {
             // it's ok-ish, the other node is probably missing the latest chainlock
             LogPrint(BCLog::VALIDATION, "%s: prev block %s conflicts with chainlock\n", __func__, block.hashPrevBlock.ToString());
             return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "bad-prevblk-chainlock");
@@ -4832,7 +4834,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
             }
         }
 
-        if (ActiveChainstate().m_chainlocks.HasConflictingChainLock(pindexPrev->nHeight + 1, hash)) {
+        if (!awaits_certified_block && ActiveChainstate().m_chainlocks.HasConflictingChainLock(pindexPrev->nHeight + 1, hash)) {
             if (miSelf == m_blockman.m_block_index.end()) {
                 m_blockman.AddToBlockIndex(block, hash, m_best_header, BLOCK_CONFLICT_CHAINLOCK);
             }

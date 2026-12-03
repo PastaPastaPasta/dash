@@ -147,7 +147,7 @@ void ChainlockHandler::ProcessCertificateLock(const chainlock::ChainLockSig& loc
                                               const CBlockIndex* pindex)
 {
     CheckActiveState();
-    if (!m_chainlocks.UpdateBestChainlock(lock_id, lock, pindex)) return;
+    if (!m_chainlocks.UpdateBestChainlock(lock_id, lock, pindex, /*certificate=*/true)) return;
     if (pindex == nullptr) return;
     scheduler->scheduleFromNow(
         [&]() {
@@ -324,6 +324,23 @@ void ChainlockHandler::EnforceBestChainLock()
     // and mark all of them as conflicting.
     LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- enforcing block %s via CLSIG (%s)\n", __func__,
              currentBestChainLockBlockIndex->GetBlockHash().ToString(), clsig.ToString());
+    if (IsCertificateHeight(clsig.getHeight())) {
+        // The higher certificate wins on every node, also where its block is on a branch that the
+        // lock before it ruled out. What was marked as conflicting on the way to it is not.
+        LOCK(::cs_main);
+        const CChain& chain{m_chainman.ActiveChain()};
+        bool conflicting{false};
+        for (const CBlockIndex* walk{currentBestChainLockBlockIndex}; walk != nullptr && !chain.Contains(walk); walk = walk->pprev) {
+            conflicting = conflicting || (walk->nStatus & BLOCK_CONFLICT_CHAINLOCK) != 0;
+        }
+        if (conflicting) {
+            LogPrintf("ChainlockHandler::%s -- %s is on a branch that an earlier lock ruled out, reconsidering it\n",
+                      __func__, clsig.ToString());
+            m_chainman.ActiveChainstate().ResetBlockFailureFlags(
+                m_chainman.m_blockman.LookupBlockIndex(currentBestChainLockBlockIndex->GetBlockHash()),
+                /*ignore_chainlocks=*/true);
+        }
+    }
     m_chainman.ActiveChainstate().EnforceBlock(dummy_state, currentBestChainLockBlockIndex);
 
 

@@ -155,9 +155,6 @@ private:
     /** Counts the lock that the best certificate replaced as displaced if it is not on the best
      *  certificate's chain. Waits while the best certificate's block is not known. */
     void CheckReplacedLock(const CBlockIndex* best_index) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    /** Lets the blocks that were rejected for the sake of a lock be judged again, after a
-     *  certificate that is not on that lock's chain has replaced it. */
-    void ForgetLockConflicts();
     void AddPending(Pending&& pending) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void DropAgedPending(std::chrono::seconds now) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void WriteCertificate(const CChainLockCert& cert) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);

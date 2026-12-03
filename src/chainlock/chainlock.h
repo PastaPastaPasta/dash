@@ -58,6 +58,8 @@ private:
     chainlock::ChainLockSig bestChainLock GUARDED_BY(cs);
 
     chainlock::ChainLockSig bestChainLockWithKnownBlock GUARDED_BY(cs);
+    //! The best lock is a certificate (DEPLOYMENT_PQCL) for a block this node does not have
+    bool m_awaits_certified_block GUARDED_BY(cs){false};
 
     //! ChainLocks at the tip are certificates of masternode attestations (DEPLOYMENT_PQCL).
     //! A spork is a message signed with a key certificates exist to do without, so it
@@ -84,8 +86,15 @@ public:
     //! Whether a new block on top of `tip` would be consistent with the best ChainLock.
     [[nodiscard]] bool CanBuildOn(const CBlockIndex& tip) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
-    bool UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex)
+    bool UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex,
+                             bool certificate = false)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
+
+    /** A certificate can lock a block on a branch that the lock before it ruled out. Until the
+     *  block's header is here, the headers on the way to it cannot be told from others, so none
+     *  is refused for conflicting with the lock that was replaced. Blocks are still not
+     *  connected against it. */
+    [[nodiscard]] bool AwaitsCertifiedBlock() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     std::pair<chainlock::ChainLockSig, const CBlockIndex*> GetBestChainlockWithPindex() const
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
