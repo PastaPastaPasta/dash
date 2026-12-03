@@ -78,6 +78,33 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
         self.mine_cycle_quorum()
         return self.nodes[0].getblockcount()
 
+    def test_chainlock_across_an_unconnected_check(self, check_height):
+        """Two blocks compete at a check height. A node that connected one of them takes the ChainLock
+        of the block after the other one, whose check it has not made, and switches to that branch."""
+        node, miner = self.nodes[0], self.nodes[1]
+        self.log.info("A ChainLock of a block past a check block that this node never connected is taken")
+        self.mine_to(check_height - 1)
+        self.isolate_node(0)
+        own = self.generate(node, 3, sync_fun=self.no_op)
+        self.bump_mocktime(1, nodes=self.nodes[1:])
+        locked = self.generate(miner, 2, sync_fun=lambda: self.sync_blocks(self.nodes[1:]))[-1]
+        self.wait_for_chainlocked_block(miner, locked)
+        best = miner.getbestchainlock()
+        assert_equal((best['blockhash'], best['height']), (locked, check_height + 1))
+        self.reconnect_isolated_node(0, 1)
+        # The other branch has less work: node 0 learns its headers and stays where it is
+        self.wait_until(lambda: any(tip['hash'] == locked for tip in node.getchaintips()))
+        node.submitchainlock(locked, best['signature'], best['height'])
+        self.wait_until(lambda: node.getbestblockhash() == locked)
+        assert own[0] != node.getblockhash(check_height)
+        for i in range(2, self.num_nodes):
+            self.connect_nodes(i, 0)
+        self.sync_blocks()
+        # nothing was named before the check, and the check on this branch names nothing either
+        stages = self.stages()
+        assert_equal(stages['stage'], 'shadow')
+        assert 'exclusive_height' not in stages
+
     def run_test(self):
         node = self.nodes[0]
         self.dkgs(False)
@@ -109,6 +136,8 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
         self.check(second + PERIOD, ("2/2" + STALE, "0/2" + STALE, "2/2" + STALE), None)
         self.mine_to(named + 1)
         assert_equal(self.stages()['stage'], 'shadow')
+
+        self.test_chainlock_across_an_unconnected_check(second + 2 * PERIOD)
 
         self.log.info("Without DKGs the quorums of before grow too old to count, one cycle after the other")
         self.mine_to(second + 3 * PERIOD)

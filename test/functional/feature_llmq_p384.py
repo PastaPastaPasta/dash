@@ -95,6 +95,7 @@ class LLMQP384Test(DashTestFramework):
         self.test_shadow_chainlocks(quorum_hash)
         self.test_coinbase_rules()
         self.test_exclusive_chainlocks(quorum_hash)
+        self.test_chainlock_of_an_unconnected_branch()
         self.test_no_bls_commitment_in_the_exclusive_stage()
         self.test_exclusive_ehf(quorum_hash)
         self.test_last_bls_chainlock_after_restart()
@@ -466,6 +467,30 @@ class LLMQP384Test(DashTestFramework):
             self.bump_mocktime(5, nodes=[other])
             return other.getbestblockhash() == locked
         self.wait_until(back_on_locked_block, timeout=30)
+
+    def test_chainlock_of_an_unconnected_branch(self):
+        """With a check after every block, every block of a branch that this node has not connected is a
+        check it has not made. The stage had started before the fork, so the ChainLock's role is known."""
+        node, miner = self.nodes[0], self.nodes[1]
+        self.log.info("A P-384 ChainLock of a block on a branch that this node never connected makes it switch")
+        fork_height = node.getblockcount()
+        self.isolate_node(0)
+        own = self.generate(node, 3, sync_fun=self.no_op)
+        self.bump_mocktime(1, nodes=self.nodes[1:])
+        locked = self.generate(miner, 2, sync_fun=lambda: self.sync_blocks(self.nodes[1:]))[-1]
+        self.wait_for_p384_chainlock(locked, nodes=self.nodes[1:], deciding='p384tvrf')
+        best = miner.getbestchainlock()['p384']
+        assert_equal((best['blockhash'], best['height']), (locked, fork_height + 2))
+        self.reconnect_isolated_node(0, 1)
+        # The other branch has less work: node 0 learns its headers and stays where it is
+        self.wait_until(lambda: any(tip['hash'] == locked for tip in node.getchaintips()))
+        node.submitchainlock(locked, best['proof'], best['height'])
+        self.wait_until(lambda: node.getbestblockhash() == locked)
+        assert own[0] != node.getblockhash(fork_height + 1)
+        for i in range(2, self.num_nodes):
+            self.connect_nodes(i, 0)
+        self.sync_blocks()
+        self.wait_for_p384_chainlock(locked, deciding='p384tvrf')
 
     def test_last_bls_chainlock_after_restart(self):
         self.log.info("A node that restarts in the exclusive stage learns the last BLS ChainLock from the coinbase")

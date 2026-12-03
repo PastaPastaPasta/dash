@@ -238,11 +238,6 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
         }
         return {};
     }
-    if (clsig.IsP384()) {
-        LOCK(cs);
-        seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
-    }
-
     if (pindex == nullptr) {
         // The block may have arrived meanwhile, and then no header notification follows
         LOCK(::cs_main);
@@ -251,6 +246,12 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
             llmq::TryGetP384Stage(pindex->pprev, m_chainman) != known_stage) {
             return {};
         }
+    }
+    if (clsig.IsP384()) {
+        // Remembered only once it has both verified and kept its role: what is dropped above
+        // is looked at again when it is offered again
+        LOCK(cs);
+        seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
     }
 
     if (!decides) {

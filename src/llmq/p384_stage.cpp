@@ -213,6 +213,32 @@ std::optional<std::optional<int>> LookupExclusiveHeight(const CBlockIndex* pinde
     return *decided == 0 ? Known{} : Known{*decided};
 }
 
+//! For a tip whose newest check has no record here (its block was never connected by this
+//! node): what the check before it, which does have one, settles about the block after the tip.
+//! Outer nullopt: nothing, the answer depends on the check that is not known.
+std::optional<std::optional<int>> LookupExclusiveHeightBeforeNewestCheck(const CBlockIndex* pindexTip, int activation_height,
+                                                                         const ChainstateManager& chainman)
+{
+    using Known = std::optional<int>;
+    const auto& params{chainman.GetConsensus()};
+    CEvoDB* const evodb{chainman.ActiveEvoDbIfLoaded()};
+    const CBlockIndex* const newest{SwitchCheckBlock(pindexTip, activation_height, params)};
+    if (evodb == nullptr || newest == nullptr) return std::nullopt;
+    const int period{std::max(1, params.nP384SwitchPeriod)};
+    // The block after the tip is at most one period above `newest`, and a check that names a
+    // height names the one a period and a block above itself. So if nothing was named before
+    // `newest`, this block is not of the exclusive stage whatever `newest` found.
+    if (newest->nHeight - period < FirstP384SwitchCheckHeight(activation_height, params)) return Known{};
+    const CBlockIndex* const before{newest->GetAncestor(newest->nHeight - period)};
+    const auto decided{ReadP384SwitchDecision(before, *evodb, P384SwitchRuleId(chainman.GetParams(), activation_height))};
+    if (!decided) return std::nullopt;
+    if (*decided == 0) return Known{};
+    // Final by then: the stage had started, and no later check changes that
+    if (*decided <= before->nHeight + 1) return Known{*decided};
+    // Named by `before`, to be confirmed or withdrawn by `newest`
+    return std::nullopt;
+}
+
 [[noreturn]] void ThrowNoRecord(const CBlockIndex* pindexTip)
 {
     throw P384SwitchRecordError(strprintf("p384tvrf: no record under the current parameters of the switch check that the "
@@ -289,7 +315,8 @@ std::optional<P384Stage> TryGetP384Stage(const CBlockIndex* pindexPrev, const Ch
     const int height{pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1};
     const auto stage{P384StageForHeight(height, *activation_height, chainman.GetConsensus(), std::nullopt)};
     if (stage != P384Stage::SHADOW) return stage;
-    const auto known{LookupExclusiveHeight(pindexPrev, chainman, nullptr)};
+    auto known{LookupExclusiveHeight(pindexPrev, chainman, nullptr)};
+    if (!known) known = LookupExclusiveHeightBeforeNewestCheck(pindexPrev, *activation_height, chainman);
     if (!known) return std::nullopt;
     return P384StageForHeight(height, *activation_height, chainman.GetConsensus(), *known);
 }
