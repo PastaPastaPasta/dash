@@ -61,6 +61,7 @@
 #include <evo/specialtx.h>
 #include <evo/specialtx_filter.h>
 #include <instantsend/instantsend.h>
+#include <llmq/p384_stage.h>
 
 #include <stdint.h>
 
@@ -1686,6 +1687,14 @@ const std::vector<RPCResult> RPCHelpForDeployment{
         }},
         {RPCResult::Type::STR, "signalling", /*optional=*/true, "indicates blocks that signalled with a # and blocks that did not with a -"},
     }},
+    {RPCResult::Type::OBJ, "stages", /*optional=*/true, "the stages of the p384tvrf deployment (only for that deployment, once it is active)",
+    {
+        {RPCResult::Type::STR, "stage", "the stage whose rules apply to the next block: \"keys\", \"dkg\", \"shadow\" or \"exclusive\""},
+        {RPCResult::Type::NUM, "keys_height", "first block at which masternodes can register P-384 operator keys"},
+        {RPCResult::Type::NUM, "dkg_height", "first block at which the P-384 quorum types run their DKG"},
+        {RPCResult::Type::NUM, "signing_height", "first block at which P-384 quorums sign next to the BLS quorums"},
+        {RPCResult::Type::NUM, "exclusive_height", /*optional=*/true, "first block at which only P-384 signatures are accepted (absent: never)"},
+    }},
 };
 
 UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signals& ehf_signals, const ChainstateManager& chainman)
@@ -1716,6 +1725,21 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
                              Consensus::DEPLOYMENT_P384TVRF,
                              Consensus::DEPLOYMENT_TESTDUMMY }) {
         SoftForkDescPushBack(blockindex, ehf_signals, softforks, chainman, ehf_deploy);
+    }
+    const std::string p384_name{DeploymentName(Consensus::DEPLOYMENT_P384TVRF)};
+    if (const auto activation{llmq::GetP384ActivationHeight(blockindex, chainman)}; activation && softforks.exists(p384_name)) {
+        const auto& consensus{chainman.GetConsensus()};
+        UniValue stages(UniValue::VOBJ);
+        stages.pushKV("stage", std::string{llmq::ToString(llmq::GetP384Stage(blockindex, chainman))});
+        stages.pushKV("keys_height", *activation);
+        stages.pushKV("dkg_height", *activation + consensus.nP384DkgDelay);
+        stages.pushKV("signing_height", *activation + consensus.nP384SigningDelay);
+        if (consensus.nP384ExclusiveDelay >= 0) {
+            stages.pushKV("exclusive_height", *activation + consensus.nP384ExclusiveDelay);
+        }
+        UniValue entry{softforks[p384_name]};
+        entry.pushKV("stages", stages);
+        softforks.pushKV(p384_name, entry);
     }
     return softforks;
 }

@@ -86,6 +86,7 @@ class LLMQP384Test(DashTestFramework):
         node = self.nodes[0]
         self.log.info("Before activation: BLS quorums and ChainLocks as always, nothing of P-384 accepted")
         assert not softfork_active(node, 'p384tvrf')
+        assert 'stages' not in node.getdeploymentinfo()['deployments']['p384tvrf']
         assert 'llmq_p384_chainlocks' not in node.quorum('list')
         mn = self.mninfo[0]
         fee_address = node.getnewaddress()
@@ -100,6 +101,9 @@ class LLMQP384Test(DashTestFramework):
     def test_key_registration(self):
         node = self.nodes[0]
         self.log.info("Masternodes register their P-384 operator keys")
+        assert_equal(node.getdeploymentinfo()['deployments']['p384tvrf']['stages'], {
+            'stage': 'keys', 'keys_height': ACTIVATION_HEIGHT, 'dkg_height': ACTIVATION_HEIGHT + DKG_DELAY,
+            'signing_height': SHADOW_HEIGHT, 'exclusive_height': EXCLUSIVE_HEIGHT})
         mn = self.mninfo[0]
         fee_address = node.getnewaddress()
         node.sendtoaddress(fee_address, 0.01)
@@ -261,6 +265,7 @@ class LLMQP384Test(DashTestFramework):
         assert 'p384BestCLOutput' not in node.getblock(tip, 2)['tx'][0]['cbTx']
 
         self.log.info("In the shadow stage both quorums lock each block, and the BLS ChainLock decides")
+        assert_equal(node.getdeploymentinfo()['deployments']['p384tvrf']['stages']['stage'], 'shadow')
         vvec = self.p384_verification_vector(quorum_hash)
         seen_new, seen_repeat = False, False
         previous_cbtx = None
@@ -317,6 +322,7 @@ class LLMQP384Test(DashTestFramework):
         self.wait_for_chainlocked_block_all_nodes(node.getbestblockhash())
         self.wait_until(lambda: node.getbestchainlock()['height'] == EXCLUSIVE_HEIGHT - 1)
         last_bls = node.getbestchainlock()
+        assert_equal(node.getdeploymentinfo()['deployments']['p384tvrf']['stages']['stage'], 'exclusive')
         assert_equal(last_bls['height'], EXCLUSIVE_HEIGHT - 1)
         assert_equal(last_bls['deciding'], 'bls')
         for _ in range(4):
