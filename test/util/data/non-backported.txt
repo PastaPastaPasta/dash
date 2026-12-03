@@ -100,6 +100,7 @@ src/test/masternode_params_tests.cpp
 src/test/masternode_payments_tests.cpp
 src/test/p384_tests.cpp
 src/test/spork_tests.cpp
+src/test/tvrf_tests.cpp
 src/test/unordered_lru_cache_tests.cpp
 src/test/util/evo_snapshot.h
 src/test/util/llmq_tests.h
@@ -108,6 +109,8 @@ src/test/util/bls.h
 src/test/util/bls.cpp
 src/test/governance*.cpp
 src/test/index_migration_tests.cpp
+src/tvrf/*.cpp
+src/tvrf/*.h
 src/unordered_lru_cache.h
 src/util/edge.*
 src/util/helpers.h

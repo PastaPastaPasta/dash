@@ -154,6 +154,7 @@ add_executable(test_bitcoin
   txreconciliation_tests.cpp
   txrequest_tests.cpp
   txvalidation_tests.cpp
+  tvrf_tests.cpp
   txvalidationcache_tests.cpp
   uint256_tests.cpp
   unordered_lru_cache_tests.cpp
@@ -200,7 +201,7 @@ target_link_libraries(test_bitcoin
   bitcoin_cli
   bitcoin_node
   blst
-  dash_p384
+  dash_tvrf
   leveldb
   minisketch
   secp256k1
