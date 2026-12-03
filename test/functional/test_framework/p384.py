@@ -158,7 +158,7 @@ class TestFrameworkP384(unittest.TestCase):
         self.assertIsNone(point_from_bytes(b'\x02' + P.to_bytes(48, 'big')))
 
     def test_hash_to_curve_rfc9380(self):
-        # RFC 9380 appendix J.3.1
+        # RFC 9380 appendix J.2.1
         dst = b'QUUX-V01-CS02-with-P384_XMD:SHA-384_SSWU_RO_'
         vectors = [
             (b'',

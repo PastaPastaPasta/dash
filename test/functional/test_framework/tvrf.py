@@ -63,6 +63,9 @@ def verify_partial(pk_share, msg, data):
     if parsed is None:
         return False
     sigma, c, z = parsed
+    if pk_share is p384.INFINITY:
+        # no member has the identity as its public share: it has no encoding
+        return False
     h = hash_to_group(msg)
     c_int = int.from_bytes(c, 'big')
     r1 = p384.point_add(p384.point_mul(z, p384.G), p384.point_neg(p384.point_mul(c_int, pk_share)))
@@ -197,11 +200,13 @@ def encrypt_share(context, ephemeral_key, recipient, index, share):
 
 
 def decrypt_share(context, ephemeral, seckey, index, blob):
-    """The share, or None if the ciphertext does not authenticate."""
+    """The share, or None if the ciphertext does not authenticate or does not hold a scalar below the group order."""
     recipient = p384.point_mul(seckey, p384.G)
     key = share_key(context, ephemeral, recipient, index, p384.point_mul(seckey, ephemeral))
     plain = aead_chacha20_poly1305_decrypt(key, bytes(12), b'', blob)
-    return None if plain is None else int.from_bytes(plain, 'big')
+    if plain is None or len(plain) != p384.SCALAR_SIZE or int.from_bytes(plain, 'big') >= p384.N:
+        return None
+    return int.from_bytes(plain, 'big')
 
 
 class TestFrameworkTvrf(unittest.TestCase):

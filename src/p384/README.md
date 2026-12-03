@@ -9,6 +9,6 @@ Secret scalars only ever reach `Point::Mul`, `Point::MulGen` and the `Scalar` op
 constant-time in HACL\*. Everything named `Vartime`, `BatchInvert`, point decoding and hash-to-curve
 is for public inputs.
 
-Tests: `test_dash --run_test=p384_tests` (RFC 9380 appendix J.3.1, RFC 6979 appendix A.2.6,
+Tests: `test_dash --run_test=p384_tests` (RFC 9380 appendix J.2.1, RFC 6979 appendix A.2.6,
 Project Wycheproof ECDSA P-384/SHA-384, and values from the independent Python implementation in
 `test/functional/test_framework/p384.py`).

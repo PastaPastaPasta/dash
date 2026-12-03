@@ -220,7 +220,7 @@ BOOST_AUTO_TEST_CASE(point_encoding)
     BOOST_CHECK_EQUAL(Hex(scalar), ORDER_MINUS_ONE_HEX);
 }
 
-// RFC 9380 appendix J.3.1, suite P384_XMD:SHA-384_SSWU_RO_.
+// RFC 9380 appendix J.2.1, suite P384_XMD:SHA-384_SSWU_RO_.
 BOOST_AUTO_TEST_CASE(hash_to_curve_rfc9380)
 {
     const std::string dst{"QUUX-V01-CS02-with-P384_XMD:SHA-384_SSWU_RO_"};
