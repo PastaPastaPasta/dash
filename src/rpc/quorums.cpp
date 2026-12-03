@@ -232,9 +232,16 @@ static UniValue BuildQuorumInfo(const llmq::CQuorumBlockProcessor& quorum_block_
             }
             mo.pushKV("addresses", GetNetInfoWithLegacyFields(*dmn->pdmnState, dmn->nType));
             mo.pushKV("pubKeyOperator", dmn->pdmnState->OperatorKey().ToString());
+            if (quorum.IsP384() && !dmn->pdmnState->pubKeyOperatorP384.IsNull()) {
+                mo.pushKV("pubKeyOperatorP384", dmn->pdmnState->pubKeyOperatorP384.ToString());
+            }
             mo.pushKV("valid", static_cast<bool>(quorum.qc->validMembers[i]));
             if (quorum.qc->validMembers[i]) {
-                if (quorum.params.is_single_member()) {
+                if (quorum.IsP384()) {
+                    if (const auto pub_share{quorum.GetP384PubKeyShare(i)}) {
+                        mo.pushKV("pubKeyShare", pub_share->ToString());
+                    }
+                } else if (quorum.params.is_single_member()) {
                     mo.pushKV("pubKeyShare", dmn->pdmnState->OperatorKey().ToString());
                 } else {
                     CBLSPublicKey pubKey = quorum.GetPubKeyShare(i);
@@ -247,6 +254,14 @@ static UniValue BuildQuorumInfo(const llmq::CQuorumBlockProcessor& quorum_block_
         }
 
         ret.pushKV("members", membersArr);
+    }
+    if (quorum.IsP384()) {
+        ret.pushKV("quorumPublicKey", quorum.qc->QuorumPublicKeyString());
+        ret.pushKV("scheme", "p384tvrf");
+        if (const auto sk_share{quorum.GetP384SkShare()}; includeSkShare && sk_share) {
+            ret.pushKV("secretKeyShare", HexStr(sk_share->ToBytes()));
+        }
+        return ret;
     }
     ret.pushKV("quorumPublicKey", quorum.qc->quorumPublicKey.ToString());
     const CBLSSecretKey& skShare = quorum.GetSkShare();
@@ -283,13 +298,15 @@ static RPCHelpMan quorum_info()
                             GetRpcResult("service", /*optional=*/true),
                             GetRpcResult("addresses"),
                             GetRpcResult("pubKeyOperator"),
+                            GetRpcResult("pubKeyOperatorP384", /*optional=*/true),
                             {RPCResult::Type::BOOL, "valid", "True if member is valid for this DKG"},
-                            {RPCResult::Type::STR_HEX, "pubKeyShare", /*optional=*/true, "Share of BLS public key of the member. Only present if member is valid."}
+                            {RPCResult::Type::STR_HEX, "pubKeyShare", /*optional=*/true, "Share of BLS public key of the member, or its P-384 public share in a P-384 quorum. Only present if member is valid."}
                         }},
                     },
                 },
-                {RPCResult::Type::STR_HEX, "quorumPublicKey", "BLS public key of the quorum"},
-                {RPCResult::Type::STR_HEX, "secretKeyShare", /*optional=*/true, "Share of the BLS secret key of the quorum. Only present if includeSkShare is set and the share is valid."},
+                {RPCResult::Type::STR_HEX, "quorumPublicKey", "Public key of the quorum: BLS, or P-384 for a P-384 quorum"},
+                {RPCResult::Type::STR, "scheme", /*optional=*/true, "\"p384tvrf\" for a quorum that signs with the P-384 threshold VRF. Absent for a BLS quorum."},
+                {RPCResult::Type::STR_HEX, "secretKeyShare", /*optional=*/true, "Share of the secret key of the quorum. Only present if includeSkShare is set and the share is valid."},
             },
         },
         RPCExamples{""},

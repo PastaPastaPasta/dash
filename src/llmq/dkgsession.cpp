@@ -55,8 +55,10 @@ double GetSimulatedErrorRate(DKGError::type type)
 bool CDKGSession::ShouldSimulateError(DKGError::type type) const
 {
     // Simulated errors act on LLMQ_TEST only, except the one that makes a member omit its commitments in every DKG.
-    const bool allowed{type == DKGError::type::COMMIT_OMIT_ALL_TYPES ? m_chainman.GetParams().IsMockableChain()
-                                                                     : params.type == Consensus::LLMQType::LLMQ_TEST};
+    // ... and on its P-384 counterpart on test chains.
+    const bool is_test_type{params.type == Consensus::LLMQType::LLMQ_TEST ||
+                            (params.type == Consensus::LLMQType::LLMQ_P384_CHAINLOCKS && m_chainman.GetParams().IsMockableChain())};
+    const bool allowed{type == DKGError::type::COMMIT_OMIT_ALL_TYPES ? m_chainman.GetParams().IsMockableChain() : is_test_type};
     if (!allowed) {
         return false;
     }
@@ -98,6 +100,8 @@ bool CDKGSession::Init(const uint256& _myProTxHash, int _quorumIndex)
     receivedVvecs.resize(members.size());
     receivedSkContributions.resize(members.size());
     vecEncryptedContributions.resize(members.size());
+    m_p384_vvecs.resize(members.size());
+    m_p384_shares.resize(members.size());
 
     for (const auto i : util::irange(mns.size())) {
         members[i] = std::make_unique<CDKGMember>(mns[i], i);
@@ -175,6 +179,25 @@ bool CDKGSession::PreVerifyMessage(const CDKGContribution& qc, bool& retBan) con
         return false;
     }
 
+    if (IsP384()) {
+        // Points and scalars were validated when the message was read. A member without a
+        // registered key cannot have signed this.
+        if (!qc.IsP384() || qc.p384Sig.IsNull() || !GetP384OperatorKey(qc.proTxHash)) {
+            logger.Batch("invalid contribution signature");
+            retBan = true;
+            return false;
+        }
+        if (!qc.p384Shares || qc.p384Shares->blobs.size() != members.size()) {
+            logger.Batch("invalid contributions count");
+            retBan = true;
+            return false;
+        }
+        if (!qc.p384Vvec || qc.p384Vvec->size() != static_cast<size_t>(params.threshold)) {
+            logger.Batch("invalid verification vector length");
+            retBan = true;
+            return false;
+        }
+    } else {
     // Reject a structurally-invalid (e.g. all-zero) signature here. This is a cheap
     // validity check, not the batched signature verification; it ensures the message
     // never reaches CBLSSignature::AggregateInsecure(), which asserts validity.
@@ -200,6 +223,7 @@ bool CDKGSession::PreVerifyMessage(const CDKGContribution& qc, bool& retBan) con
         retBan = true;
         return false;
     }
+    }
 
     if (member->contributions.size() >= 2) {
         // don't do any further processing if we got more than 1 valid contributions already
@@ -221,6 +245,8 @@ std::optional<CInv> CDKGSession::ReceiveMessage(const CDKGContribution& qc)
     if (!state) return std::nullopt;
     auto& [member, hash, inv, should_process] = *state;
     if (!should_process) return inv;
+
+    if (IsP384()) return ReceiveP384Contribution(qc, *member, inv, logger);
 
     receivedVvecs[member->idx] = qc.vvec;
 
@@ -294,7 +320,7 @@ bool CDKGSession::PreVerifyMessage(const CDKGComplaint& qc, bool& retBan) const
 
     // Cheap validity check (not the batched signature verification): reject a
     // structurally-invalid signature before it can reach AggregateInsecure().
-    if (!qc.sig.IsValid()) {
+    if (IsP384() ? (!qc.IsP384() || qc.p384Sig.IsNull() || !GetP384OperatorKey(qc.proTxHash)) : !qc.sig.IsValid()) {
         logger.Batch("invalid complaint signature");
         retBan = true;
         return false;
@@ -383,34 +409,44 @@ bool CDKGSession::PreVerifyMessage(const CDKGJustification& qj, bool& retBan) co
 
     // Cheap validity check (not the batched signature verification): reject a
     // structurally-invalid signature before it can reach AggregateInsecure().
-    if (!qj.sig.IsValid()) {
+    if (IsP384() ? (!qj.IsP384() || qj.p384Sig.IsNull() || !GetP384OperatorKey(qj.proTxHash)) : !qj.sig.IsValid()) {
         logger.Batch("invalid justification signature");
         retBan = true;
         return false;
     }
 
-    if (qj.contributions.empty()) {
+    if (IsP384() ? qj.p384Contributions.empty() : qj.contributions.empty()) {
         logger.Batch("justification with no contributions");
         retBan = true;
         return false;
     }
 
     std::unordered_set<size_t> contributionsSet;
-    for (const auto& [index, skContribution] : qj.contributions) {
+    const auto check_contribution = [&](uint32_t index, bool is_valid) {
         if (GetMemberAtIndex(index) == nullptr) {
             logger.Batch("invalid contribution index");
-            retBan = true;
             return false;
         }
 
         if (!contributionsSet.emplace(index).second) {
             logger.Batch("duplicate contribution index");
-            retBan = true;
             return false;
         }
 
-        if (!skContribution.IsValid()) {
+        if (!is_valid) {
             logger.Batch("invalid contribution");
+            return false;
+        }
+        return true;
+    };
+    for (const auto& [index, skContribution] : qj.contributions) {
+        if (!check_contribution(index, skContribution.IsValid())) {
+            retBan = true;
+            return false;
+        }
+    }
+    for (const auto& [index, share] : qj.p384Contributions) {
+        if (!check_contribution(index, !share.IsZero())) {
             retBan = true;
             return false;
         }
@@ -443,7 +479,7 @@ std::optional<CInv> CDKGSession::ReceiveMessage(const CDKGJustification& qj)
         return inv;
     }
 
-    for (const auto& [index, skContribution] : qj.contributions) {
+    const auto check_complained = [&](uint32_t index) {
         const auto* member2 = GetMemberAtIndex(index);
         assert(member2);
 
@@ -452,12 +488,16 @@ std::optional<CInv> CDKGSession::ReceiveMessage(const CDKGJustification& qj)
                             member->dmn->proTxHash.ToString(), member2->dmn->proTxHash.ToString());
             MarkBadMember(member->idx);
         }
-    }
+    };
+    for (const auto& contribution : qj.contributions) check_complained(contribution.index);
+    for (const auto& contribution : qj.p384Contributions) check_complained(contribution.index);
     if (member->bad) {
         return inv;
     }
 
     cxxtimer::Timer t1(true);
+
+    if (IsP384()) ReceiveP384Justification(qj, *member, logger);
 
     std::list<std::future<bool>> futures;
     for (const auto& [index, skContribution] : qj.contributions) {
@@ -529,12 +569,12 @@ bool CDKGSession::PreVerifyMessage(const CDKGPrematureCommitment& qc, bool& retB
         retBan = true;
         return false;
     }
-    if (!qc.sig.IsValid()) {
+    if (IsP384() ? (!qc.IsP384() || qc.p384Sig.IsNull() || !GetP384OperatorKey(qc.proTxHash)) : !qc.sig.IsValid()) {
         logger.Batch("invalid membersSig");
         retBan = true;
         return false;
     }
-    if (!qc.quorumSig.IsValid()) {
+    if (!IsP384() && !qc.quorumSig.IsValid()) {
         logger.Batch("invalid quorumSig");
         retBan = true;
         return false;
@@ -581,15 +621,39 @@ std::optional<CInv> CDKGSession::ReceiveMessage(const CDKGPrematureCommitment& q
         member->prematureCommitments.emplace(hash);
     }
 
+    if (IsP384()) {
+        // The same checks as below against the quorum key that the valid members' contributions give
+        const auto quorum_key{GetP384QuorumKey(qc.validMembers)};
+        if (quorum_key == nullptr) {
+            logger.Batch("failed to build quorum verification vector. skipping full verification");
+        } else {
+            if (!(quorum_key->PublicKey() == qc.p384QuorumPublicKey)) {
+                logger.Batch("calculated quorum public key does not match");
+                return std::nullopt;
+            }
+            if (qc.quorumVvecHash != tvrf::HashVerificationVector(quorum_key->VerificationVector())) {
+                logger.Batch("calculated quorum vvec hash does not match");
+                return std::nullopt;
+            }
+            const tvrf::MessageContext ctx{qc.GetSignHash()};
+            if (!tvrf::VerifyPartial(quorum_key->PublicShare(member->idx), ctx, qc.p384QuorumSig)) {
+                logger.Batch("failed to verify quorumSig");
+                return std::nullopt;
+            }
+        }
+    }
+
     std::vector<uint16_t> memberIndexes;
     std::vector<BLSVerificationVectorPtr> vvecs;
     std::vector<CBLSSecretKey> skContributions;
     BLSVerificationVectorPtr quorumVvec;
-    if (dkgManager.GetVerifiedContributions(params.type, m_quorum_base_block_index, qc.validMembers, memberIndexes, vvecs, skContributions)) {
+    if (!IsP384() && dkgManager.GetVerifiedContributions(params.type, m_quorum_base_block_index, qc.validMembers, memberIndexes, vvecs, skContributions)) {
         quorumVvec = cache.BuildQuorumVerificationVector(::SerializeHash(memberIndexes), vvecs);
     }
 
-    if (quorumVvec == nullptr) {
+    if (IsP384()) {
+        // verified above
+    } else if (quorumVvec == nullptr) {
         logger.Batch("failed to build quorum verification vector. skipping full verification");
         // we might be the unlucky one who didn't receive all contributions, but we still have to relay
         // the premature commitment as others might be luckier
@@ -636,6 +700,107 @@ std::optional<CInv> CDKGSession::ReceiveMessage(const CDKGPrematureCommitment& q
 
     logger.Batch("verified premature commitment. received=%d/%d, time=%d", receivedCount, members.size(), t1.count());
     return inv;
+}
+
+std::optional<p384::Point> CDKGSession::GetP384OperatorKey(const uint256& proTxHash) const
+{
+    const auto* member{GetMember(proTxHash)};
+    return member ? member->dmn->pdmnState->pubKeyOperatorP384.Get() : std::nullopt;
+}
+
+std::shared_ptr<const tvrf::QuorumKey> CDKGSession::GetP384QuorumKey(const std::vector<bool>& valid_members)
+{
+    if (const auto it{m_p384_quorum_keys.find(valid_members)}; it != m_p384_quorum_keys.end()) {
+        return it->second;
+    }
+    std::vector<std::vector<p384::Point>> vvecs;
+    for (const auto i : util::irange(std::min(members.size(), valid_members.size()))) {
+        if (!valid_members[i]) continue;
+        if (m_p384_vvecs[i] == nullptr) return nullptr;
+        vvecs.push_back(*m_p384_vvecs[i]);
+    }
+    auto vvec{tvrf::AggregateVerificationVectors(vvecs)};
+    // A sum that hits the identity has no encoding and cannot be committed to.
+    if (vvec.empty() || std::ranges::any_of(vvec, [](const auto& point) { return point.IsIdentity(); })) return nullptr;
+    auto key{std::make_shared<const tvrf::QuorumKey>(std::move(vvec), static_cast<size_t>(params.size))};
+    m_p384_quorum_keys.emplace(valid_members, key);
+    return key;
+}
+
+std::optional<CInv> CDKGSession::ReceiveP384Contribution(const CDKGContribution& qc, CDKGMember& member, const CInv& inv,
+                                                         CDKGLogger& logger)
+{
+    // The constant term signs for the dealer: a contribution cannot be copied from another
+    // member, and nobody contributes a secret it does not know.
+    const uint256 pop_hash{CDKGContribution::GetP384PopHash(params.type, qc.quorumHash, qc.proTxHash,
+                                                             tvrf::HashVerificationVector(*qc.p384Vvec))};
+    if (!tvrf::VerifyEcdsa(qc.p384Vvec->front(), pop_hash, qc.p384Pop)) {
+        logger.Batch("contribution from %s lacks a valid proof of possession", member.dmn->proTxHash.ToString());
+        MarkBadMember(member.idx);
+        return inv;
+    }
+
+    m_p384_vvecs[member.idx] = qc.p384Vvec;
+
+    int receivedCount = std::ranges::count_if(members, [](const auto& m) { return !m->contributions.empty(); });
+    logger.Batch("received and relayed contribution. received=%d/%d", receivedCount, members.size());
+
+    if (!AreWeMember()) {
+        return inv;
+    }
+
+    // Kept whether or not our share is good, so that other members can recover theirs from us
+    dkgManager.WriteP384EncryptedShares(params.type, m_quorum_base_block_index, qc.proTxHash, *qc.p384Shares);
+
+    const auto share{MaybeDecryptP384(*qc.p384Shares, *myIdx,
+                                      CDKGContribution::GetP384ShareContext(params.type, qc.quorumHash, qc.proTxHash))};
+    bool complain = false;
+    if (!share) {
+        logger.Batch("contribution from %s could not be decrypted", member.dmn->proTxHash.ToString());
+        complain = true;
+    } else if (!tvrf::VerifyShare(*qc.p384Vvec, *myIdx, *share)) {
+        logger.Batch("invalid contribution from %s. will complain later", member.dmn->proTxHash.ToString());
+        complain = true;
+    } else if (member.idx != myIdx && ShouldSimulateError(DKGError::type::COMPLAIN_LIE)) {
+        logger.Batch("lying/complaining for %s", member.dmn->proTxHash.ToString());
+        complain = true;
+    }
+
+    if (complain) {
+        member.weComplain = true;
+        dkgDebugManager.UpdateLocalMemberStatus(params.type, quorumIndex, member.idx, [&](CDKGDebugMemberStatus& status) {
+            status.statusBits.weComplain = true;
+            return true;
+        });
+        return inv;
+    }
+
+    m_p384_shares[member.idx] = *share;
+    dkgManager.WriteP384VerifiedShare(params.type, m_quorum_base_block_index, member.dmn->proTxHash, *share);
+    return inv;
+}
+
+void CDKGSession::ReceiveP384Justification(const CDKGJustification& qj, CDKGMember& member, CDKGLogger& logger)
+{
+    const auto& vvec{m_p384_vvecs[member.idx]};
+    for (const auto& [index, share] : qj.p384Contributions) {
+        const auto* member2 = GetMemberAtIndex(index);
+        assert(member2);
+
+        if (vvec == nullptr || !tvrf::VerifyShare(*vvec, index, share)) {
+            logger.Batch("  %s did send an invalid justification for %s", member.dmn->proTxHash.ToString(), member2->dmn->proTxHash.ToString());
+            MarkBadMember(member.idx);
+        } else {
+            logger.Batch("  %s justified for %s", member.dmn->proTxHash.ToString(), member2->dmn->proTxHash.ToString());
+            if (AreWeMember() && member2->idx == *myIdx) {
+                m_p384_shares[member.idx] = share;
+                member.weComplain = false;
+
+                dkgManager.WriteP384VerifiedShare(params.type, m_quorum_base_block_index, member.dmn->proTxHash, share);
+            }
+            member.complaintsFromOthers.erase(member2->dmn->proTxHash);
+        }
+    }
 }
 
 CDKGMember* CDKGSession::GetMember(const uint256& proTxHash) const

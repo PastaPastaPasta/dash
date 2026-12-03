@@ -108,7 +108,10 @@ CQuorum::CQuorum(const Consensus::LLMQParams& _params, CBLSWorker& _blsWorker,
     m_quorum_base_block_index{_pQuorumBaseBlockIndex},
     minedBlockHash{_minedBlockHash},
     members{_members.begin(), _members.end()},
-    blsCache{_blsWorker}
+    blsCache{_blsWorker},
+    m_p384_key{qc && qc->IsP384() && !qc->p384Vvec.empty() && static_cast<size_t>(params.size) <= tvrf::MAX_MEMBERS
+                   ? std::make_shared<const tvrf::QuorumKey>(qc->p384Vvec, static_cast<size_t>(params.size))
+                   : nullptr}
 {
     assert(qc != nullptr);
     assert(m_quorum_base_block_index != nullptr);
@@ -164,6 +167,39 @@ CBLSPublicKey CQuorum::GetPubKeyShare(size_t memberIdx) const
     return blsCache.BuildPubKeyShare(m->proTxHash, quorumVvec, CBLSId(m->proTxHash));
 }
 
+std::optional<p384::Point> CQuorum::GetP384PubKeyShare(size_t memberIdx) const
+{
+    if (m_p384_key == nullptr || memberIdx >= members.size() || !qc->validMembers[memberIdx]) {
+        return std::nullopt;
+    }
+    return m_p384_key->PublicShare(memberIdx);
+}
+
+bool CQuorum::SetP384SecretKeyShare(const p384::Scalar& share, const uint256& protx_hash)
+{
+    const int member_index{protx_hash.IsNull() ? -1 : GetMemberIndex(protx_hash)};
+    if (member_index < 0 || share.IsZero()) return false;
+    const auto pub_share{GetP384PubKeyShare(static_cast<size_t>(member_index))};
+    if (!pub_share || !(p384::Point::MulGen(share) == *pub_share)) {
+        return false;
+    }
+    LOCK(cs_vvec_shShare);
+    m_p384_sk_share = share;
+    return true;
+}
+
+std::optional<p384::Scalar> CQuorum::GetP384SkShare() const
+{
+    LOCK(cs_vvec_shShare);
+    return m_p384_sk_share;
+}
+
+bool CQuorum::HasSkShare() const
+{
+    LOCK(cs_vvec_shShare);
+    return IsP384() ? m_p384_sk_share.has_value() : skShare.IsValid();
+}
+
 bool CQuorum::HasVerificationVector() const {
     LOCK(cs_vvec_shShare);
     return HasVerificationVectorInternal();
@@ -171,7 +207,8 @@ bool CQuorum::HasVerificationVector() const {
 
 bool CQuorum::HasVerificationVectorInternal() const {
     AssertLockHeld(cs_vvec_shShare);
-    return quorumVvec != nullptr;
+    // A P-384 quorum always has it: it is part of the commitment
+    return IsP384() ? m_p384_key != nullptr : quorumVvec != nullptr;
 }
 
 CBLSSecretKey CQuorum::GetSkShare() const
@@ -196,6 +233,13 @@ void CQuorum::WriteContributions(CDBWrapper& db) const
     uint256 dbKey = MakeQuorumKey(*this);
 
     LOCK(cs_vvec_shShare);
+    if (IsP384()) {
+        // The verification vector is in the commitment; only the secret share needs storing
+        if (m_p384_sk_share) {
+            db.Write(std::make_pair(DB_QUORUM_SK_SHARE, dbKey), *m_p384_sk_share);
+        }
+        return;
+    }
     if (HasVerificationVectorInternal()) {
         DataStream s{};
         WriteCompactSize(s, quorumVvec->size());
@@ -213,6 +257,18 @@ bool CQuorum::ReadContributions(const CDBWrapper& db)
 {
     uint256 dbKey = MakeQuorumKey(*this);
     DataStream s{};
+
+    if (IsP384()) {
+        // True only with a secret share that matches our public share, so that a member without
+        // one goes on to rebuild it from its DKG records
+        p384::Scalar share;
+        if (m_p384_key == nullptr || !db.Read(std::make_pair(DB_QUORUM_SK_SHARE, dbKey), share)) {
+            return false;
+        }
+        LOCK(cs_vvec_shShare);
+        m_p384_sk_share = share;
+        return true;
+    }
 
     if (!db.ReadDataStream(std::make_pair(DB_QUORUM_QUORUM_VVEC, dbKey), s)) {
         return false;

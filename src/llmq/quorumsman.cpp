@@ -67,6 +67,13 @@ bool CQuorumManager::GetEncryptedContributions(Consensus::LLMQType llmq_type, co
     return false;
 }
 
+bool CQuorumManager::GetP384EncryptedShares(Consensus::LLMQType llmq_type, const CBlockIndex* block_index,
+                                            const std::vector<bool>& valid_members, const uint256& protx_hash,
+                                            std::vector<tvrf::EncryptedShare>& vec_enc) const
+{
+    return m_qdkgsman && m_qdkgsman->GetP384EncryptedShares(llmq_type, block_index, valid_members, protx_hash, vec_enc);
+}
+
 CQuorumPtr CQuorumManager::BuildQuorumFromCommitment(const Consensus::LLMQType llmqType, gsl::not_null<const CBlockIndex*> pQuorumBaseBlockIndex, bool populate_cache) const
 {
     const uint256& quorumHash{pQuorumBaseBlockIndex->GetBlockHash()};
@@ -88,6 +95,29 @@ CQuorumPtr CQuorumManager::BuildQuorumFromCommitment(const Consensus::LLMQType l
     if (populate_cache && llmq_params_opt->size == 1) {
         WITH_LOCK(m_cs_maps, mapQuorumsCache.insert(llmqType, quorumHash, quorum));
 
+        return quorum;
+    }
+
+    if (quorum->IsP384()) {
+        // Every node has the public shares. A member additionally needs its secret share: stored
+        // from an earlier run, or the sum of its verified shares of the valid members' contributions.
+        if (!WITH_LOCK(cs_db, return quorum->ReadContributions(*db)) && m_handler && m_qdkgsman) {
+            std::vector<p384::Scalar> shares;
+            if (const uint256 pro_tx_hash{m_handler->GetProTxHash()};
+                quorum->IsValidMember(pro_tx_hash) &&
+                m_qdkgsman->GetP384VerifiedShares(llmqType, pQuorumBaseBlockIndex, quorum->qc->validMembers, shares)) {
+                p384::Scalar sk_share;
+                for (const auto& share : shares) sk_share = sk_share + share;
+                if (quorum->SetP384SecretKeyShare(sk_share, pro_tx_hash)) {
+                    WITH_LOCK(cs_db, quorum->WriteContributions(*db));
+                } else {
+                    LogPrint(BCLog::LLMQ, "CQuorumManager::%s -- llmqType[%d] quorumHash[%s] our P-384 key share does not match the quorum\n",
+                             __func__, std23::to_underlying(llmqType), quorumHash.ToString());
+                }
+            }
+        }
+        if (populate_cache) QueueQuorumForWarming(quorum);
+        WITH_LOCK(m_cs_maps, mapQuorumsCache.insert(llmqType, quorumHash, quorum));
         return quorum;
     }
 
@@ -737,7 +767,11 @@ void CQuorumManager::CacheWarmingThreadMain() const
                 break;
             }
             if (pQuorum->qc->validMembers[i]) {
-                pQuorum->GetPubKeyShare(i);
+                if (pQuorum->IsP384()) {
+                    (void)pQuorum->GetP384PubKeyShare(i);
+                } else {
+                    pQuorum->GetPubKeyShare(i);
+                }
             }
         }
 

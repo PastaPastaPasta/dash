@@ -78,7 +78,7 @@ const std::map<std::string, RPCResult> RPCRESULT_MAP{{
     RESULT_MAP_ENTRY("pubKeyOperatorP384", RPCResult::Type::STR_HEX, "P-384 public key the operator uses in P-384 quorums"),
     RESULT_MAP_ENTRY("quorumIndex", RPCResult::Type::NUM, "Quorum index. Relevant for rotation quorums only, 0 for non-rotating quorums"),
     RESULT_MAP_ENTRY("quorumHash", RPCResult::Type::STR_HEX, "Hash of the quorum"),
-    RESULT_MAP_ENTRY("quorumSig", RPCResult::Type::STR_HEX, "BLS recovered threshold signature of quorum"),
+    RESULT_MAP_ENTRY("quorumSig", RPCResult::Type::STR_HEX, "BLS recovered threshold signature of quorum. For a P-384 quorum, the certificate of threshold signature shares"),
     RESULT_MAP_ENTRY("registeredHeight", RPCResult::Type::NUM, "Height masternode was registered"),
     RESULT_MAP_ENTRY("revocationReason", RPCResult::Type::NUM, "Reason for ProUpRegTx revocation"),
     RESULT_MAP_ENTRY("service", RPCResult::Type::STR, "IP address and port of the masternode (DEPRECATED, returned only if config option -deprecatedrpc=service is passed)"),
@@ -490,10 +490,12 @@ RPCResult CFinalCommitment::GetJsonHelp(const std::string& key, bool optional)
         {RPCResult::Type::STR_HEX, "signers", "Bitset representing the aggregated signers"},
         {RPCResult::Type::NUM, "validMembersCount", "Number of valid members in the quorum"},
         {RPCResult::Type::STR_HEX, "validMembers", "Bitset of valid members"},
-        {RPCResult::Type::STR_HEX, "quorumPublicKey", "BLS public key of the quorum"},
+        {RPCResult::Type::STR_HEX, "quorumPublicKey", "Public key of the quorum: BLS, or P-384 for a P-384 quorum"},
         {RPCResult::Type::STR_HEX, "quorumVvecHash", "Hash of the quorum verification vector"},
         GetRpcResult("quorumSig"),
-        {RPCResult::Type::STR_HEX, "membersSig", "BLS signature from all included commitments"},
+        {RPCResult::Type::STR_HEX, "membersSig", "BLS signature from all included commitments. For a P-384 quorum, the signers' ECDSA signatures, 96 bytes each in member order"},
+        {RPCResult::Type::ARR, "verificationVector", /*optional=*/true, "P-384 quorums only: the quorum's verification vector, from which every member's public share is derived",
+            {{RPCResult::Type::STR_HEX, "", "A P-384 point"}}},
     }};
 }
 

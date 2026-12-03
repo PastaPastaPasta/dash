@@ -153,6 +153,17 @@ protected:
     /// Contains the received unverified/encrypted DKG contributions
     std::vector<std::shared_ptr<CBLSIESMultiRecipientObjects<CBLSSecretKey>>> vecEncryptedContributions;
 
+    // A session of a P-384 quorum type keeps the following in place of the BLS state above.
+    // Members are numbered by their position in `members`, and member i holds the share f(i + 1).
+    //! Our own contribution
+    tvrf::Dealing m_p384_dealing;
+    //! The verification vector each member contributed
+    std::vector<std::shared_ptr<const std::vector<p384::Point>>> m_p384_vvecs;
+    //! Our verified share from each member's contribution
+    std::vector<std::optional<p384::Scalar>> m_p384_shares;
+    //! The quorum key that results from a given set of valid members
+    std::map<std::vector<bool>, std::shared_ptr<const tvrf::QuorumKey>> m_p384_quorum_keys;
+
     uint256 myProTxHash;
     CBLSId myId;
     std::optional<size_t> myIdx;
@@ -251,8 +262,22 @@ public:
     [[nodiscard]] const CBlockIndex* BlockIndex() const { return m_quorum_base_block_index; }
     [[nodiscard]] const uint256& ProTx() const { return myProTxHash; }
     [[nodiscard]] Consensus::LLMQType GetType() const { return params.type; }
+    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(params.type); }
+    //! The P-384 operator key a member had registered when the quorum was selected
+    [[nodiscard]] std::optional<p384::Point> GetP384OperatorKey(const uint256& proTxHash) const;
 
 protected:
+    virtual std::optional<p384::Scalar> MaybeDecryptP384(const tvrf::EncryptedShares& shares, size_t idx,
+                                                          const uint256& context)
+    {
+        return std::nullopt;
+    }
+    //! The quorum key from the contributions of `valid_members`, or null if we lack one of them
+    std::shared_ptr<const tvrf::QuorumKey> GetP384QuorumKey(const std::vector<bool>& valid_members);
+    std::optional<CInv> ReceiveP384Contribution(const CDKGContribution& qc, CDKGMember& member, const CInv& inv,
+                                                CDKGLogger& logger);
+    void ReceiveP384Justification(const CDKGJustification& qj, CDKGMember& member, CDKGLogger& logger);
+
     virtual bool MaybeDecrypt(const CBLSIESMultiRecipientObjects<CBLSSecretKey>& obj, size_t idx,
                               CBLSSecretKey& ret_obj)
     {

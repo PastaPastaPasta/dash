@@ -8,6 +8,7 @@
 #include <chainparams.h>
 #include <evo/deterministicmns.h>
 #include <llmq/commitment.h>
+#include <llmq/dkgmessages.h>
 #include <llmq/options_args.h>
 #include <llmq/quorumsman.h>
 #include <llmq/utils.h>
@@ -16,6 +17,7 @@
 #include <net.h>
 #include <netmessagemaker.h>
 #include <scheduler.h>
+#include <tvrf/opkey.h>
 #include <util/helpers.h>
 #include <util/std23.h>
 #include <util/thread.h>
@@ -179,7 +181,11 @@ void NetQuorum::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataSt
                 }
                 return;
             }
-            ssResponseData << *pQuorum->GetVerificationVector();
+            if (pQuorum->IsP384()) {
+                ssResponseData << pQuorum->qc->p384Vvec;
+            } else {
+                ssResponseData << *pQuorum->GetVerificationVector();
+            }
         }
 
         // Check if request wants ENCRYPTED_CONTRIBUTIONS data
@@ -246,6 +252,25 @@ void NetQuorum::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataSt
             // count cannot spend arbitrary CPU on doomed decodes. A mismatch — over
             // or under — is a protocol violation worth a full ban.
             const size_t expected_vvec_size{static_cast<size_t>(pQuorum->params.threshold)};
+            if (pQuorum->IsP384()) {
+                // Nothing to learn: the vector is in the commitment. Only `quorum getdata` asks for it.
+                std::vector<p384::Point> p384_vvec;
+                try {
+                    if (!UnserializeVectorWithMaxSize(vRecv, p384_vvec, expected_vvec_size) ||
+                        p384_vvec != pQuorum->qc->p384Vvec) {
+                        m_peer_manager->PeerMisbehaving(pfrom.GetId(), 100, "invalid quorum verification vector");
+                        return;
+                    }
+                } catch (const std::ios_base::failure&) {
+                    m_peer_manager->PeerMisbehaving(pfrom.GetId(), 100, "invalid quorum verification vector");
+                    return;
+                }
+                if (!ProcessContribQDATA(pfrom, vRecv, *pQuorum, request)) {
+                    return;
+                }
+                m_qman.WriteContributions(pQuorum);
+                return;
+            }
             std::vector<CBLSPublicKey> verificationVector;
             if (!UnserializeVectorWithMaxSize(vRecv, verificationVector, expected_vvec_size) ||
                 verificationVector.size() != expected_vvec_size) {
@@ -289,6 +314,17 @@ bool NetQuorum::ProcessContribQGETDATA(DataStream& ssResponseData, const CQuorum
         return true;
     }
 
+    if (quorum.IsP384()) {
+        std::vector<tvrf::EncryptedShare> encrypted;
+        if (!m_qman.GetP384EncryptedShares(request.GetLLMQType(), block_index, quorum.qc->validMembers,
+                                           request.GetProTxHash(), encrypted)) {
+            request.SetError(CQuorumDataRequest::Errors::ENCRYPTED_CONTRIBUTIONS_MISSING);
+            return true;
+        }
+        ssResponseData << encrypted;
+        return false;
+    }
+
     std::vector<CBLSIESEncryptedObject<CBLSSecretKey>> vecEncrypted;
     if (!m_qman.GetEncryptedContributions(request.GetLLMQType(), block_index,
                                          quorum.qc->validMembers, request.GetProTxHash(), vecEncrypted)) {
@@ -309,6 +345,10 @@ bool NetQuorum::ProcessContribQDATA(const CNode& pfrom, DataStream& vRecv,
 
     if (!m_nodeman) {
         return true;
+    }
+
+    if (quorum.IsP384()) {
+        return ProcessP384ContribQDATA(pfrom, vRecv, quorum, request);
     }
 
     auto vvec = quorum.GetVerificationVector();
@@ -351,6 +391,50 @@ bool NetQuorum::ProcessContribQDATA(const CNode& pfrom, DataStream& vRecv,
         return false;
     }
 
+    return true;
+}
+
+bool NetQuorum::ProcessP384ContribQDATA(const CNode& pfrom, DataStream& vRecv, CQuorum& quorum,
+                                        const CQuorumDataRequest& request)
+{
+    const int member_idx{quorum.GetMemberIndex(request.GetProTxHash())};
+    if (member_idx == -1) {
+        LogPrint(BCLog::LLMQ, "NetQuorum::%s -- %s: Not a member of the quorum, from peer=%d\n",
+                 __func__, NetMsgType::QDATA, pfrom.GetId());
+        return false;
+    }
+
+    std::vector<tvrf::EncryptedShare> encrypted;
+    const size_t expected{static_cast<size_t>(std::ranges::count(quorum.qc->validMembers, true))};
+    try {
+        if (!UnserializeVectorWithMaxSize(vRecv, encrypted, expected) || encrypted.size() != expected) {
+            m_peer_manager->PeerMisbehaving(pfrom.GetId(), 100, "invalid encrypted contribution vector size");
+            return false;
+        }
+    } catch (const std::ios_base::failure&) {
+        m_peer_manager->PeerMisbehaving(pfrom.GetId(), 100, "invalid encrypted contribution vector");
+        return false;
+    }
+
+    // The n-th ciphertext comes from the n-th valid member, whose identity is part of the key derivation
+    p384::Scalar sk_share;
+    size_t next{0};
+    for (const auto i : util::irange(quorum.members.size())) {
+        if (!quorum.qc->validMembers[i]) continue;
+        const uint256 context{CDKGContribution::GetP384ShareContext(quorum.params.type, quorum.qc->quorumHash,
+                                                                    quorum.members[i]->proTxHash)};
+        const auto share{m_nodeman->DecryptP384Share(encrypted[next++], member_idx, context)};
+        if (!share) {
+            m_peer_manager->PeerMisbehaving(pfrom.GetId(), 10, "invalid contribution share");
+            return false;
+        }
+        sk_share = sk_share + *share;
+    }
+
+    if (!quorum.SetP384SecretKeyShare(sk_share, m_nodeman->GetProTxHash())) {
+        m_peer_manager->PeerMisbehaving(pfrom.GetId(), 10, "invalid secret key share received");
+        return false;
+    }
     return true;
 }
 
@@ -516,7 +600,7 @@ void NetQuorum::TriggerQuorumDataRecoveryThreads(gsl::not_null<const CBlockIndex
                 if (!pQuorum->HasVerificationVector()) {
                     nDataMask |= CQuorumDataRequest::QUORUM_VERIFICATION_VECTOR;
                 }
-                if (!pQuorum->GetSkShare().IsValid()) {
+                if (!pQuorum->HasSkShare()) {
                     nDataMask |= CQuorumDataRequest::ENCRYPTED_CONTRIBUTIONS;
                 }
                 if (nDataMask != 0) {
@@ -577,7 +661,7 @@ void NetQuorum::DataRecoveryThread(CQuorumCPtr pQuorum, uint16_t data_mask, cons
             printLog("Received quorumVvec");
         }
 
-        if (nDataMask & CQuorumDataRequest::ENCRYPTED_CONTRIBUTIONS && pQuorum->GetSkShare().IsValid()) {
+        if (nDataMask & CQuorumDataRequest::ENCRYPTED_CONTRIBUTIONS && pQuorum->HasSkShare()) {
             nDataMask &= ~CQuorumDataRequest::ENCRYPTED_CONTRIBUTIONS;
             printLog("Received skShare");
         }

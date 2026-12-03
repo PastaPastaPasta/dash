@@ -259,6 +259,13 @@ bool CQuorumBlockProcessor::ProcessBlock(Chainstate& chainstate, const CBlock& b
                          pindex->nHeight, qc.quorumHash.ToString());
                 return false;
             }
+            if (qc.IsP384()) {
+                // Not a BLS check: verified here, not through the queue
+                if (!qc.VerifyP384Signatures({m_dmnman, m_qsnapman, m_chainman, pQuorumBaseBlockIndex})) {
+                    return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-qc-invalid");
+                }
+                continue;
+            }
             qc.VerifySignatureAsync({m_dmnman, m_qsnapman, m_chainman, pQuorumBaseBlockIndex}, &queue_control,
                                     bls_scheme);
         }
@@ -339,7 +346,7 @@ bool CQuorumBlockProcessor::ProcessCommitment(Chainstate& chainstate, int nHeigh
              "validMembers=%d, quorumPublicKey=%s "
              "fJustCheck[%d] processing commitment from block.\n",
              __func__, nHeight, std23::to_underlying(qc.llmqType), qc.quorumIndex, quorumHash.ToString(), qc.CountSigners(),
-             qc.CountValidMembers(), qc.quorumPublicKey.ToString(), fJustCheck);
+             qc.CountValidMembers(), qc.QuorumPublicKeyString(), fJustCheck);
 
     // skip `bad-qc-block` checks below when replaying blocks after the crash
     if (chainstate.m_chain.Tip() == nullptr) {
@@ -351,7 +358,7 @@ bool CQuorumBlockProcessor::ProcessCommitment(Chainstate& chainstate, int nHeigh
                  "%s -- height=%d, type=%d, quorumIndex=%d, quorumHash=%s, signers=%s, validMembers=%d, "
                  "quorumPublicKey=%s quorumHash is null.\n",
                  __func__, nHeight, std23::to_underlying(qc.llmqType), qc.quorumIndex, quorumHash.ToString(), qc.CountSigners(),
-                 qc.CountValidMembers(), qc.quorumPublicKey.ToString());
+                 qc.CountValidMembers(), qc.QuorumPublicKeyString());
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-qc-block");
     }
     if (quorumHash != qc.quorumHash) {
@@ -359,7 +366,7 @@ bool CQuorumBlockProcessor::ProcessCommitment(Chainstate& chainstate, int nHeigh
                  "%s -- height=%d, type=%d, quorumIndex=%d, quorumHash=%s, qc.quorumHash=%s signers=%s, "
                  "validMembers=%d, quorumPublicKey=%s non equal quorumHash.\n",
                  __func__, nHeight, std23::to_underlying(qc.llmqType), qc.quorumIndex, quorumHash.ToString(),
-                 qc.quorumHash.ToString(), qc.CountSigners(), qc.CountValidMembers(), qc.quorumPublicKey.ToString());
+                 qc.quorumHash.ToString(), qc.CountSigners(), qc.CountValidMembers(), qc.QuorumPublicKeyString());
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-qc-block");
     }
 
@@ -401,7 +408,7 @@ bool CQuorumBlockProcessor::ProcessCommitment(Chainstate& chainstate, int nHeigh
                  "%s -- height=%d, type=%d, quorumIndex=%d, quorumHash=%s, signers=%s, validMembers=%d, "
                  "quorumPublicKey=%s qc verify failed.\n",
                  __func__, nHeight, std23::to_underlying(qc.llmqType), qc.quorumIndex, quorumHash.ToString(), qc.CountSigners(),
-                 qc.CountValidMembers(), qc.quorumPublicKey.ToString());
+                 qc.CountValidMembers(), qc.QuorumPublicKeyString());
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-qc-invalid");
     }
 
@@ -1362,7 +1369,7 @@ std::optional<std::vector<CFinalCommitment>> CQuorumBlockProcessor::GetMineableC
             // null commitment required
             cf = CFinalCommitment(llmqParams, quorumHash);
             cf.quorumIndex = static_cast<int16_t>(quorumIndex);
-            cf.nVersion = CFinalCommitment::GetVersion(rotation_enabled, basic_bls_enabled);
+            cf.nVersion = CFinalCommitment::GetVersion(llmqParams.type, rotation_enabled, basic_bls_enabled);
             ss << "{ created nversion[" << cf.nVersion << "] quorumIndex[" << cf.quorumIndex << "] }";
         } else {
             cf = minableCommitments.at(it->second);

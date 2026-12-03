@@ -85,6 +85,8 @@ public:
     /** Decrypt a DKG share addressed to the P-384 operator key. */
     [[nodiscard]] std::optional<p384::Scalar> DecryptP384Share(const tvrf::EncryptedShares& shares, size_t idx,
                                                                const uint256& context) const;
+    [[nodiscard]] std::optional<p384::Scalar> DecryptP384Share(const tvrf::EncryptedShare& share, size_t idx,
+                                                               const uint256& context) const;
 
 private:
     void InitInternal(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs);

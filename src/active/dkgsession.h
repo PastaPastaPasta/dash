@@ -76,6 +76,15 @@ public:
 private:
     //! CDKGSession
     bool MaybeDecrypt(const CBLSIESMultiRecipientObjects<CBLSSecretKey>& obj, size_t idx, CBLSSecretKey& ret_obj) override;
+    std::optional<p384::Scalar> MaybeDecryptP384(const tvrf::EncryptedShares& shares, size_t idx, const uint256& context) override;
+
+    // The same steps for a P-384 quorum type
+    //! Whether this node holds the P-384 operator key that is registered for it in this quorum
+    [[nodiscard]] bool HaveRegisteredP384Key() const;
+    std::optional<CDKGContribution> SendP384Contributions();
+    std::optional<CDKGJustification> SendP384Justification(const Uint256HashSet& forMembers);
+    std::optional<CDKGPrematureCommitment> SendP384Commitment();
+    std::vector<CFinalCommitment> FinalizeP384Commitments() EXCLUSIVE_LOCKS_REQUIRED(!invCs);
 };
 } // namespace llmq
 

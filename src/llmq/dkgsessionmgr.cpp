@@ -233,6 +233,61 @@ bool CDKGSessionManager::GetEncryptedContributions(Consensus::LLMQType llmqType,
     return true;
 }
 
+void CDKGSessionManager::WriteP384VerifiedShare(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                                                const uint256& proTxHash, const p384::Scalar& share)
+{
+    db->Write(std::make_tuple(DB_SKCONTRIB, llmqType, pQuorumBaseBlockIndex->GetBlockHash(), proTxHash), share);
+}
+
+void CDKGSessionManager::WriteP384EncryptedShares(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                                                  const uint256& proTxHash, const tvrf::EncryptedShares& shares)
+{
+    db->Write(std::make_tuple(DB_ENC_CONTRIB, llmqType, pQuorumBaseBlockIndex->GetBlockHash(), proTxHash), shares);
+}
+
+bool CDKGSessionManager::GetP384VerifiedShares(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                                               const std::vector<bool>& validMembers, std::vector<p384::Scalar>& sharesRet) const
+{
+    const auto members = utils::GetAllQuorumMembers(llmqType, {m_dmnman, m_qsnapman, m_chainman, pQuorumBaseBlockIndex});
+    sharesRet.clear();
+    for (const auto i : util::irange(std::min(members.size(), validMembers.size()))) {
+        if (!validMembers[i]) continue;
+        p384::Scalar share;
+        if (!db->Read(std::make_tuple(DB_SKCONTRIB, llmqType, pQuorumBaseBlockIndex->GetBlockHash(), members[i]->proTxHash), share)) {
+            return false;
+        }
+        sharesRet.push_back(share);
+    }
+    return true;
+}
+
+bool CDKGSessionManager::GetP384EncryptedShares(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                                                const std::vector<bool>& validMembers, const uint256& proTxHash,
+                                                std::vector<tvrf::EncryptedShare>& vecRet) const
+{
+    const auto members = utils::GetAllQuorumMembers(llmqType, {m_dmnman, m_qsnapman, m_chainman, pQuorumBaseBlockIndex});
+    vecRet.clear();
+
+    const auto requested = std::ranges::find_if(members, [&](const auto& member) { return member->proTxHash == proTxHash; });
+    if (requested == members.end()) {
+        LogPrint(BCLog::LLMQ, "CDKGSessionManager::%s -- not a member, proTxHash=%s\n", __func__, proTxHash.ToString());
+        return false;
+    }
+    const size_t requested_idx = std::distance(members.begin(), requested);
+
+    for (const auto i : util::irange(std::min(members.size(), validMembers.size()))) {
+        if (!validMembers[i]) continue;
+        tvrf::EncryptedShares shares;
+        if (!db->Read(std::make_tuple(DB_ENC_CONTRIB, llmqType, pQuorumBaseBlockIndex->GetBlockHash(), members[i]->proTxHash), shares) ||
+            requested_idx >= shares.blobs.size()) {
+            LogPrint(BCLog::LLMQ, "CDKGSessionManager::%s -- can't read from db, proTxHash=%s\n", __func__, proTxHash.ToString());
+            return false;
+        }
+        vecRet.push_back(tvrf::EncryptedShare{shares.ephemeral, shares.blobs[requested_idx]});
+    }
+    return true;
+}
+
 void CDKGSessionManager::CleanupCache() const
 {
     LOCK(contributionsCacheCs);

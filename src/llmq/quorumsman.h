@@ -14,6 +14,7 @@
 #include <llmq/types.h>
 #include <saltedhasher.h>
 #include <sync.h>
+#include <tvrf/opkey.h>
 #include <util/threadinterrupt.h>
 
 #include <gsl/pointers.h>
@@ -131,6 +132,9 @@ public:
     bool GetEncryptedContributions(Consensus::LLMQType llmq_type, const CBlockIndex* block_index,
                                    const std::vector<bool>& valid_members, const uint256& protx_hash,
                                    std::vector<CBLSIESEncryptedObject<CBLSSecretKey>>& vec_enc) const;
+    bool GetP384EncryptedShares(Consensus::LLMQType llmq_type, const CBlockIndex* block_index,
+                                const std::vector<bool>& valid_members, const uint256& protx_hash,
+                                std::vector<tvrf::EncryptedShare>& vec_enc) const;
 
     static bool HasQuorum(Consensus::LLMQType llmqType, const CQuorumBlockProcessor& quorum_block_processor, const uint256& quorumHash);
     static bool HasQuorum(Consensus::LLMQType llmqType, const CQuorumBlockProcessor& quorum_block_processor,

@@ -49,6 +49,10 @@ bool CFinalCommitment::VerifySignatureAsync(const llmq::UtilParameters& util_par
         return false;
     }
 
+    if (IsP384()) {
+        return VerifyP384Signatures(util_params);
+    }
+
     auto members = utils::GetAllQuorumMembers(llmqType, util_params);
     if (llmq_params.is_single_member() && members.empty()) {
         LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] no quorum members\n", quorumHash.ToString());
@@ -109,6 +113,39 @@ bool CFinalCommitment::VerifySignatureAsync(const llmq::UtilParameters& util_par
 }
 
 
+bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_params) const
+{
+    const auto llmq_params{Params().GetLLMQ(llmqType)};
+    // Verify() has checked the sizes; this is also reached without it, so check what is used below.
+    if (!llmq_params || !IsP384() || util_params.m_base_index->pprev == nullptr || !VerifySizes(*llmq_params) ||
+        p384Vvec.size() != static_cast<size_t>(llmq_params->threshold) ||
+        p384MembersSigs.size() != static_cast<size_t>(CountSigners())) {
+        LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] malformed P-384 commitment\n", quorumHash.ToString());
+        return false;
+    }
+
+    const auto members{utils::GetAllQuorumMembers(llmqType, util_params)};
+    const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec[0], quorumVvecHash)};
+
+    size_t sig_index{0};
+    for (const auto i : util::irange(signers.size())) {
+        if (!signers[i]) continue;
+        const auto key{i < members.size() ? members[i]->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
+        if (!key || !tvrf::VerifyEcdsa(*key, commitment_hash, p384MembersSigs[sig_index])) {
+            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 signature of member %d\n", quorumHash.ToString(), i);
+            return false;
+        }
+        ++sig_index;
+    }
+
+    const tvrf::QuorumKey quorum_key{p384Vvec, static_cast<size_t>(llmq_params->size)};
+    if (!tvrf::VerifyCertificate(quorum_key, commitment_hash, p384QuorumCert)) {
+        LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate\n", quorumHash.ToString());
+        return false;
+    }
+    return true;
+}
+
 bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std::optional<BLSScheme> sig_scheme) const
 {
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
@@ -127,7 +164,7 @@ bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std
     }
 
     const uint16_t expected_nversion{
-        CFinalCommitment::GetVersion(IsQuorumRotationEnabled(llmq_params, util_params.m_base_index),
+        CFinalCommitment::GetVersion(llmqType, IsQuorumRotationEnabled(llmq_params, util_params.m_base_index),
                                      DeploymentActiveAfter(util_params.m_base_index, util_params.m_chainman.GetConsensus(),
                                                            Consensus::DEPLOYMENT_V19))};
     if (nVersion == 0 || nVersion != expected_nversion) {
@@ -157,6 +194,29 @@ bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std
         LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid signers count. signersCount=%d\n", quorumHash.ToString(), CountSigners());
         return false;
     }
+    if (IsP384()) {
+        if (p384Vvec.size() != static_cast<size_t>(llmq_params.threshold)) {
+            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 verification vector length %d\n", quorumHash.ToString(), p384Vvec.size());
+            return false;
+        }
+        if (p384MembersSigs.size() != static_cast<size_t>(CountSigners())) {
+            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] %d P-384 member signatures for %d signers\n", quorumHash.ToString(), p384MembersSigs.size(), CountSigners());
+            return false;
+        }
+        if (p384QuorumCert.signers.size() != static_cast<size_t>(llmq_params.size) ||
+            p384QuorumCert.evals.size() != static_cast<size_t>(llmq_params.threshold) ||
+            p384QuorumCert.CountSigners() != p384QuorumCert.evals.size()) {
+            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate shape\n", quorumHash.ToString());
+            return false;
+        }
+        for (const auto i : util::irange(p384QuorumCert.signers.size())) {
+            // The certificate is made from the shares of members that signed the commitment
+            if (p384QuorumCert.signers[i] && !(signers[i] && validMembers[i])) {
+                LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] P-384 quorum certificate from non-signer %d\n", quorumHash.ToString(), i);
+                return false;
+            }
+        }
+    } else {
     if (!quorumPublicKey.IsValid()) {
         LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid quorumPublicKey\n", quorumHash.ToString());
         return false;
@@ -172,6 +232,7 @@ bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std
     if (!quorumSig.IsValid()) {
         LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid vvecSig\n", quorumHash.ToString());
         return false;
+    }
     }
     auto members = utils::GetAllQuorumMembers(llmqType, util_params);
     if (LogAcceptDebug(BCLog::LLMQ)) {
@@ -295,6 +356,18 @@ bool CheckLLMQCommitment(const llmq::UtilParameters& util_params, const CFinalCo
     LogPrint(BCLog::LLMQ, "CFinalCommitment -- h[%d] CheckLLMQCommitment VALID\n", util_params.m_base_index->nHeight);
 
     return true;
+}
+
+uint256 BuildP384CommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash,
+                                const std::vector<bool>& validMembers, const p384::Point& pubKey, const uint256& vvecHash)
+{
+    HashWriter hw{};
+    hw << llmqType;
+    hw << blockHash;
+    hw << DYNBITSET(validMembers);
+    hw << pubKey;
+    hw << vvecHash;
+    return hw.GetHash();
 }
 
 uint256 BuildCommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash,

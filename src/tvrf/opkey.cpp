@@ -141,19 +141,26 @@ EncryptedShares EncryptShares(Span<const std::optional<Point>> recipients, Span<
     return out;
 }
 
-std::optional<Scalar> DecryptShare(const EncryptedShares& encrypted, size_t index, const Scalar& seckey, const Point& pubkey,
+std::optional<Scalar> DecryptShare(const EncryptedShare& encrypted, size_t index, const Scalar& seckey, const Point& pubkey,
                                    const uint256& context)
 {
-    if (index >= encrypted.blobs.size() || encrypted.ephemeral.IsIdentity() || seckey.IsZero()) return std::nullopt;
+    if (encrypted.ephemeral.IsIdentity() || seckey.IsZero()) return std::nullopt;
     auto key{ShareKey(context, encrypted.ephemeral, pubkey, index, encrypted.ephemeral.Mul(seckey))};
     std::array<uint8_t, p384::SCALAR_SIZE> plain;
     AEADChaCha20Poly1305 aead{MakeByteSpan(key)};
-    const bool ok{aead.Decrypt(MakeByteSpan(encrypted.blobs[index]), {}, {0, 0}, MakeWritableByteSpan(plain))};
+    const bool ok{aead.Decrypt(MakeByteSpan(encrypted.blob), {}, {0, 0}, MakeWritableByteSpan(plain))};
     memory_cleanse(key.data(), key.size());
     std::optional<Scalar> share;
     if (ok) share = Scalar::FromBytes(plain);
     memory_cleanse(plain.data(), plain.size());
     return share;
+}
+
+std::optional<Scalar> DecryptShare(const EncryptedShares& encrypted, size_t index, const Scalar& seckey, const Point& pubkey,
+                                   const uint256& context)
+{
+    if (index >= encrypted.blobs.size()) return std::nullopt;
+    return DecryptShare(EncryptedShare{encrypted.ephemeral, encrypted.blobs[index]}, index, seckey, pubkey, context);
 }
 
 } // namespace tvrf

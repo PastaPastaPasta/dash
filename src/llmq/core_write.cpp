@@ -5,9 +5,11 @@
 #include <llmq/commitment.h>
 #include <llmq/signing.h>
 #include <llmq/snapshot.h>
+#include <streams.h>
 
 #include <util/check.h>
 #include <util/std23.h>
+#include <util/strencodings.h>
 
 #include <univalue.h>
 
@@ -23,6 +25,20 @@ UniValue CFinalCommitment::ToJson() const
     obj.pushKV("signers", BitsVectorToHexStr(signers));
     obj.pushKV("validMembersCount", CountValidMembers());
     obj.pushKV("validMembers", BitsVectorToHexStr(validMembers));
+    if (IsP384()) {
+        DataStream cert{};
+        cert << p384QuorumCert;
+        std::string members_sigs;
+        for (const auto& sig : p384MembersSigs) members_sigs += HexStr(sig.bytes);
+        UniValue vvec(UniValue::VARR);
+        for (const auto& point : p384Vvec) vvec.push_back(point.ToString());
+        obj.pushKV("quorumPublicKey", QuorumPublicKeyString());
+        obj.pushKV("quorumVvecHash", quorumVvecHash.ToString());
+        obj.pushKV("quorumSig", HexStr(cert));
+        obj.pushKV("membersSig", members_sigs);
+        obj.pushKV("verificationVector", vvec);
+        return obj;
+    }
     obj.pushKV("quorumPublicKey", quorumPublicKey.ToString(GetBLSScheme()));
     obj.pushKV("quorumVvecHash", quorumVvecHash.ToString());
     obj.pushKV("quorumSig", quorumSig.ToString(GetBLSScheme()));

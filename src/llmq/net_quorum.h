@@ -95,6 +95,8 @@ private:
     bool ProcessContribQGETDATA(DataStream& ssResponseData, const CQuorum& quorum,
                                 CQuorumDataRequest& request,
                                 gsl::not_null<const CBlockIndex*> block_index) const;
+    bool ProcessP384ContribQDATA(const CNode& pfrom, DataStream& vRecv, CQuorum& quorum,
+                                 const CQuorumDataRequest& request);
     bool ProcessContribQDATA(const CNode& pfrom, DataStream& vRecv,
                              CQuorum& quorum, const CQuorumDataRequest& request);
 

@@ -55,7 +55,24 @@ size_t MaxDKGMessageSize(std::string_view msg_type, const Consensus::LLMQParams&
     const size_t threshold = params.threshold > 0 ? static_cast<size_t>(params.threshold) : 0;
 
     size_t cap = 0;
-    if (msg_type == NetMsgType::QCONTRIB) {
+    if (Consensus::IsLLMQTypeP384(params.type)) {
+        constexpr size_t POINT = p384::POINT_SIZE;      // 49
+        constexpr size_t SCALAR = p384::SCALAR_SIZE;    // 48
+        constexpr size_t ECDSA = tvrf::ECDSA_SIG_SIZE;  // 96
+        if (msg_type == NetMsgType::QCONTRIB) {
+            // ... + vvec + proof of possession + shares (ephemeral key, blobs) + sig
+            cap = PREFIX + (COMPACT + threshold * POINT) + ECDSA + (POINT + COMPACT + size * tvrf::ENCRYPTED_SHARE_SIZE) + ECDSA;
+        } else if (msg_type == NetMsgType::QJUSTIFICATION) {
+            cap = PREFIX + (COMPACT + size * (4 + SCALAR)) + ECDSA;
+        } else if (msg_type == NetMsgType::QCOMPLAINT) {
+            cap = PREFIX + 2 * (COMPACT + (size + 7) / 8) + ECDSA;
+        } else if (msg_type == NetMsgType::QPCOMMITMENT) {
+            // ... + validMembers bitset + quorumPublicKey + quorumVvecHash + partial evaluation + sig
+            cap = PREFIX + (COMPACT + (size + 7) / 8) + POINT + 32 + tvrf::PartialEval::SIZE + ECDSA;
+        } else {
+            return HARD_CEILING;
+        }
+    } else if (msg_type == NetMsgType::QCONTRIB) {
         // llmqType/quorumHash/proTxHash + vvec + contributions(IES) + sig
         cap = PREFIX + (COMPACT + threshold * PUBKEY) + (PUBKEY + 32 + COMPACT + size * BLOB) + SIG;
     } else if (msg_type == NetMsgType::QJUSTIFICATION) {
@@ -106,6 +123,17 @@ bool CheckContributionWireStructure(DataStream& ds, const Consensus::LLMQParams&
     if (ReadCompactSize(ds) != threshold) { // vvec
         return false;
     }
+    if (Consensus::IsLLMQTypeP384(params.type)) {
+        ds.ignore(threshold * p384::POINT_SIZE);
+        ds.ignore(tvrf::ECDSA_SIG_SIZE + p384::POINT_SIZE); // proof of possession + ephemeral key
+        const uint64_t share_count = ReadCompactSize(ds);
+        if (share_count < min_size || share_count > size) {
+            return false;
+        }
+        ds.ignore(share_count * tvrf::ENCRYPTED_SHARE_SIZE);
+        ds.ignore(tvrf::ECDSA_SIG_SIZE);
+        return ds.empty();
+    }
     ds.ignore(threshold * CBLSPublicKey::SerSize);
     ds.ignore(CBLSPublicKey::SerSize + 32); // IES ephemeralPubKey + ivSeed
     const uint64_t blob_count = ReadCompactSize(ds);
@@ -129,6 +157,8 @@ bool CheckComplaintWireStructure(DataStream& ds, const Consensus::LLMQParams& pa
     if (bad_members != complain_for_members) {
         return false;
     }
+    // The signature is 96 bytes under either scheme: BLS, or ECDSA P-384 for a P-384 quorum type.
+    static_assert(tvrf::ECDSA_SIG_SIZE == CBLSSignature::SerSize);
     ds.ignore(CBLSSignature::SerSize);
     return ds.empty();
 }
@@ -142,6 +172,11 @@ bool CheckJustificationWireStructure(DataStream& ds, const Consensus::LLMQParams
     if (contribution_count > size) {
         return false;
     }
+    if (Consensus::IsLLMQTypeP384(params.type)) {
+        ds.ignore(contribution_count * (4 + p384::SCALAR_SIZE)); // {u32 index, key share}
+        ds.ignore(tvrf::ECDSA_SIG_SIZE);
+        return ds.empty();
+    }
     ds.ignore(contribution_count * (4 + CBLSSecretKey::SerSize)); // {u32 index, encrypted key share}
     ds.ignore(CBLSSignature::SerSize);
     return ds.empty();
@@ -153,6 +188,11 @@ bool CheckPrematureCommitmentWireStructure(DataStream& ds, const Consensus::LLMQ
 
     ds.ignore(DKG_MSG_PREFIX_SIZE);
     ReadBoundedDynBitset(ds, size); // validMembers
+    if (Consensus::IsLLMQTypeP384(params.type)) {
+        // quorumPublicKey + quorumVvecHash + partial evaluation + sig
+        ds.ignore(p384::POINT_SIZE + 32 + tvrf::PartialEval::SIZE + tvrf::ECDSA_SIG_SIZE);
+        return ds.empty();
+    }
     // quorumPublicKey + quorumVvecHash + quorumSig + sig
     ds.ignore(CBLSPublicKey::SerSize + 32 + 2 * CBLSSignature::SerSize);
     return ds.empty();
@@ -188,6 +228,10 @@ bool CheckDKGMessageStructure(const CDKGContribution& qc, const Consensus::LLMQP
     const size_t size = params.size > 0 ? static_cast<size_t>(params.size) : 0;
     const size_t min_size = params.minSize > 0 ? static_cast<size_t>(params.minSize) : 0;
     const size_t threshold = params.threshold > 0 ? static_cast<size_t>(params.threshold) : 0;
+    if (Consensus::IsLLMQTypeP384(params.type)) {
+        return qc.p384Vvec != nullptr && qc.p384Vvec->size() == threshold && qc.p384Shares != nullptr &&
+               qc.p384Shares->blobs.size() >= min_size && qc.p384Shares->blobs.size() <= size;
+    }
     return qc.vvec != nullptr && qc.vvec->size() == threshold && qc.contributions != nullptr &&
            qc.contributions->blobs.size() >= min_size && qc.contributions->blobs.size() <= size;
 }
@@ -201,7 +245,7 @@ bool CheckDKGMessageStructure(const CDKGComplaint& qc, const Consensus::LLMQPara
 bool CheckDKGMessageStructure(const CDKGJustification& qj, const Consensus::LLMQParams& params)
 {
     const size_t size = params.size > 0 ? static_cast<size_t>(params.size) : 0;
-    return qj.contributions.size() <= size;
+    return qj.contributions.size() <= size && qj.p384Contributions.size() <= size;
 }
 
 bool CheckDKGMessageStructure(const CDKGPrematureCommitment& qc, const Consensus::LLMQParams& params)
@@ -222,6 +266,16 @@ std::unordered_set<NodeId> BatchVerifyMessageSigs(CDKGSession& session,
     }
 
     std::unordered_set<NodeId> ret;
+    if (session.IsP384()) {
+        // ECDSA signatures under the members' P-384 operator keys do not batch: one at a time
+        for (const auto& [nodeId, msg] : messages) {
+            const auto key{session.GetP384OperatorKey(msg->proTxHash)};
+            if (!key || !tvrf::VerifyEcdsa(*key, msg->GetSignHash(), msg->p384Sig)) {
+                ret.emplace(nodeId);
+            }
+        }
+        return ret;
+    }
     bool revertToSingleVerification = false;
     FastRandomContext rng;
 

@@ -333,3 +333,10 @@ std::optional<p384::Scalar> CActiveMasternodeManager::DecryptP384Share(const tvr
     if (!m_p384_sk) return std::nullopt;
     return tvrf::DecryptShare(shares, idx, *m_p384_sk, m_p384_pk, context);
 }
+
+std::optional<p384::Scalar> CActiveMasternodeManager::DecryptP384Share(const tvrf::EncryptedShare& share, size_t idx,
+                                                                       const uint256& context) const
+{
+    if (!m_p384_sk) return std::nullopt;
+    return tvrf::DecryptShare(share, idx, *m_p384_sk, m_p384_pk, context);
+}

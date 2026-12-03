@@ -15,9 +15,11 @@
 #include <span.h>
 #include <sync.h>
 #include <threadsafety.h>
+#include <tvrf/tvrf.h>
 #include <uint256.h>
 #include <util/time.h>
 
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -188,6 +190,11 @@ private:
     BLSVerificationVectorPtr quorumVvec GUARDED_BY(cs_vvec_shShare);
     CBLSSecretKey skShare GUARDED_BY(cs_vvec_shShare);
 
+    // A P-384 quorum uses the following instead. Its verification vector is in the commitment, so
+    // every node can derive the members' public shares; only a member has a secret share.
+    const std::shared_ptr<const tvrf::QuorumKey> m_p384_key;
+    std::optional<p384::Scalar> m_p384_sk_share GUARDED_BY(cs_vvec_shShare);
+
 public:
     CQuorum(const Consensus::LLMQParams& _params, CBLSWorker& _blsWorker,
             CFinalCommitmentPtr _qc, const CBlockIndex* _pQuorumBaseBlockIndex, const uint256& _minedBlockHash, Span<CDeterministicMNCPtr> _members);
@@ -215,6 +222,17 @@ public:
 
     CBLSPublicKey GetPubKeyShare(size_t memberIdx) const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
     CBLSSecretKey GetSkShare() const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
+
+    //! Whether this quorum signs with the P-384 threshold VRF
+    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(params.type); }
+    //! The verification data of a P-384 quorum. Null for a BLS quorum.
+    [[nodiscard]] const std::shared_ptr<const tvrf::QuorumKey>& GetP384Key() const { return m_p384_key; }
+    //! The public share of a valid member of a P-384 quorum
+    [[nodiscard]] std::optional<p384::Point> GetP384PubKeyShare(size_t memberIdx) const;
+    bool SetP384SecretKeyShare(const p384::Scalar& share, const uint256& protx_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
+    [[nodiscard]] std::optional<p384::Scalar> GetP384SkShare() const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
+    //! Whether this node holds a secret key share of the quorum, under either scheme
+    [[nodiscard]] bool HasSkShare() const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
 
     //! Try to claim exclusive data recovery for this quorum. Returns true if claimed.
     bool TryClaimRecovery() const { bool expected = false; return fQuorumDataRecoveryThreadRunning.compare_exchange_strong(expected, true); }

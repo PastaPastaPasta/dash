@@ -8,6 +8,8 @@
 #include <bls/bls.h>
 #include <llmq/params.h>
 #include <llmq/types.h>
+#include <tvrf/opkey.h>
+#include <tvrf/tvrf.h>
 #include <util/helpers.h>
 #include <util/std23.h>
 
@@ -50,6 +52,9 @@ public:
     static constexpr uint16_t LEGACY_BLS_INDEXED_QUORUM_VERSION = 2;
     static constexpr uint16_t BASIC_BLS_NON_INDEXED_QUORUM_VERSION = 3;
     static constexpr uint16_t BASIC_BLS_INDEXED_QUORUM_VERSION = 4;
+    //! Commitments of quorums that sign with the P-384 threshold VRF
+    static constexpr uint16_t P384_NON_INDEXED_QUORUM_VERSION = 5;
+    static constexpr uint16_t P384_INDEXED_QUORUM_VERSION = 6;
 
     uint16_t nVersion{LEGACY_BLS_NON_INDEXED_QUORUM_VERSION};
     Consensus::LLMQType llmqType{Consensus::LLMQType::LLMQ_NONE};
@@ -64,6 +69,16 @@ public:
     CBLSSignature quorumSig; // recovered threshold sig of blockHash+validMembers+pubKeyHash+vvecHash
     CBLSSignature membersSig; // aggregated member sig of blockHash+validMembers+pubKeyHash+vvecHash
 
+    // A P-384 commitment carries the following three in place of quorumPublicKey, quorumSig and
+    // membersSig. Every verifier of the quorum's signatures needs the members' public shares, so
+    // the verification vector they derive from is on chain. Its first element is the quorum public
+    // key, and quorumVvecHash is its hash, computed when the commitment is read.
+    std::vector<p384::Point> p384Vvec;
+    //! Certificate of the quorum over the commitment hash: threshold members hold working shares
+    tvrf::Certificate p384QuorumCert;
+    //! One ECDSA signature over the commitment hash per signer, in member order
+    std::vector<tvrf::EcdsaSig> p384MembersSigs;
+
 public:
     CFinalCommitment() = default;
     CFinalCommitment(const Consensus::LLMQParams& params, const uint256& _quorumHash);
@@ -77,8 +92,11 @@ public:
         return int(std::count(validMembers.begin(), validMembers.end(), true));
     }
 
+    //! A P-384 commitment is verified here and now; the queue and the scheme are for BLS commitments.
     bool VerifySignatureAsync(const llmq::UtilParameters& util_params,
                               CCheckQueueControl<utils::BlsCheck>* queue_control, BLSScheme scheme) const;
+    //! The members' signatures and the quorum certificate of a P-384 commitment.
+    bool VerifyP384Signatures(const llmq::UtilParameters& util_params) const;
     //! std::nullopt skips signature verification; a value verifies signatures under that scheme.
     bool Verify(const llmq::UtilParameters& util_params, std::optional<BLSScheme> sig_scheme) const;
     bool VerifyNull() const;
@@ -100,6 +118,32 @@ public:
             return is_basic_scheme_active ? BASIC_BLS_NON_INDEXED_QUORUM_VERSION : LEGACY_BLS_NON_INDEXED_QUORUM_VERSION;
     }
 
+    //! The commitment version of a quorum type: the P-384 versions for P-384 types, else as above.
+    [[nodiscard]] static constexpr uint16_t GetVersion(const Consensus::LLMQType type, const bool is_rotation_enabled,
+                                                       const bool is_basic_scheme_active)
+    {
+        if (Consensus::IsLLMQTypeP384(type)) {
+            return is_rotation_enabled ? P384_INDEXED_QUORUM_VERSION : P384_NON_INDEXED_QUORUM_VERSION;
+        }
+        return GetVersion(is_rotation_enabled, is_basic_scheme_active);
+    }
+
+    [[nodiscard]] constexpr bool IsP384() const
+    {
+        return nVersion == P384_NON_INDEXED_QUORUM_VERSION || nVersion == P384_INDEXED_QUORUM_VERSION;
+    }
+    [[nodiscard]] constexpr bool IsIndexed() const
+    {
+        return nVersion == LEGACY_BLS_INDEXED_QUORUM_VERSION || nVersion == BASIC_BLS_INDEXED_QUORUM_VERSION ||
+               nVersion == P384_INDEXED_QUORUM_VERSION;
+    }
+    //! The quorum public key in hex, whichever scheme the quorum uses. Empty for a null commitment.
+    [[nodiscard]] std::string QuorumPublicKeyString() const
+    {
+        if (IsP384()) return p384Vvec.empty() ? std::string{} : p384Vvec[0].ToString();
+        return quorumPublicKey.ToString(GetBLSScheme());
+    }
+
 public:
 
     SERIALIZE_METHODS(CFinalCommitment, obj)
@@ -109,10 +153,17 @@ public:
                 obj.llmqType,
                 obj.quorumHash
         );
-        if (obj.nVersion == LEGACY_BLS_INDEXED_QUORUM_VERSION || obj.nVersion == BASIC_BLS_INDEXED_QUORUM_VERSION) {
+        if (obj.IsIndexed()) {
             READWRITE(
                     obj.quorumIndex
             );
+        }
+        if (obj.IsP384()) {
+            READWRITE(DYNBITSET(obj.signers), DYNBITSET(obj.validMembers),
+                      LIMITED_VECTOR(obj.p384Vvec, Consensus::MAX_LLMQ_SIZE), obj.p384QuorumCert,
+                      LIMITED_VECTOR(obj.p384MembersSigs, Consensus::MAX_LLMQ_SIZE));
+            SER_READ(obj, obj.quorumVvecHash = obj.p384Vvec.empty() ? uint256{} : tvrf::HashVerificationVector(obj.p384Vvec));
+            return;
         }
         READWRITE(DYNBITSET(obj.signers), DYNBITSET(obj.validMembers),
                   BLSEncoded(const_cast<CBLSPublicKey&>(obj.quorumPublicKey), obj.GetBLSScheme()), obj.quorumVvecHash,
@@ -131,6 +182,10 @@ public:
             !quorumVvecHash.IsNull() ||
             membersSig.IsValid() ||
             quorumSig.IsValid()) {
+            return false;
+        }
+        if (!p384Vvec.empty() || !p384QuorumCert.evals.empty() || p384QuorumCert.CountSigners() != 0 ||
+            !p384MembersSigs.empty()) {
             return false;
         }
         return true;
@@ -174,6 +229,10 @@ bool CheckLLMQCommitment(const llmq::UtilParameters& util_params, const CFinalCo
 
 uint256 BuildCommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash, const std::vector<bool>& validMembers,
                             const CBLSPublicKey& pubKey, const uint256& vvecHash, BLSScheme pubkey_scheme);
+
+/** The commitment hash of a P-384 quorum: as above with the 49-byte P-384 quorum public key. */
+uint256 BuildP384CommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash, const std::vector<bool>& validMembers,
+                                const p384::Point& pubKey, const uint256& vvecHash);
 
 } // namespace llmq
 

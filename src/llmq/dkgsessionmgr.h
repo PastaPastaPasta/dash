@@ -9,6 +9,7 @@
 #include <chainparams.h>
 #include <consensus/params.h>
 #include <sync.h>
+#include <tvrf/opkey.h>
 #include <util/check.h>
 #include <util/helpers.h>
 
@@ -153,6 +154,20 @@ public:
     void WriteEncryptedContributions(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex, const uint256& proTxHash, const CBLSIESMultiRecipientObjects<CBLSSecretKey>& contributions);
     /// Read encrypted (unverified) DKG contributions for the member with the given proTxHash from the llmqDb
     bool GetEncryptedContributions(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex, const std::vector<bool>& validMembers, const uint256& proTxHash, std::vector<CBLSIESEncryptedObject<CBLSSecretKey>>& vecRet) const;
+
+    // The same records for P-384 quorum types. The verification vectors of a P-384 DKG live in its
+    // session and the quorum's vector is on chain, so only the shares are stored.
+    void WriteP384VerifiedShare(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                                const uint256& proTxHash, const p384::Scalar& share);
+    void WriteP384EncryptedShares(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                                  const uint256& proTxHash, const tvrf::EncryptedShares& shares);
+    /// Our verified share from the contribution of every valid member. False if one is missing.
+    bool GetP384VerifiedShares(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                               const std::vector<bool>& validMembers, std::vector<p384::Scalar>& sharesRet) const;
+    /// The ciphertext for the member with the given proTxHash from every valid member's contribution
+    bool GetP384EncryptedShares(Consensus::LLMQType llmqType, const CBlockIndex* pQuorumBaseBlockIndex,
+                                const std::vector<bool>& validMembers, const uint256& proTxHash,
+                                std::vector<tvrf::EncryptedShare>& vecRet) const;
 
     void CleanupOldContributions() const;
 

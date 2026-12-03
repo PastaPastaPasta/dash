@@ -30,7 +30,11 @@ bool CheckTransaction(const CTransaction& tx, TxValidationState& state)
     // Size limits
     if (::GetSerializeSize(TX_NO_WITNESS(tx)) > MAX_LEGACY_BLOCK_SIZE)
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-oversize");
-    if (tx.vExtraPayload.size() > MAX_TX_EXTRA_PAYLOAD)
+    // The types that can carry P-384 quorum objects get the larger bound here. Until the P-384
+    // deployment is active, ContextualCheckTransaction() holds them to MAX_TX_EXTRA_PAYLOAD as well.
+    const bool can_carry_p384{tx.nType == TRANSACTION_COINBASE || tx.nType == TRANSACTION_QUORUM_COMMITMENT ||
+                              tx.nType == TRANSACTION_MNHF_SIGNAL || tx.nType == TRANSACTION_ASSET_UNLOCK};
+    if (tx.vExtraPayload.size() > (can_carry_p384 ? MAX_TX_EXTRA_PAYLOAD_P384 : MAX_TX_EXTRA_PAYLOAD))
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-payload-oversize");
 
     // Check for negative or overflow output values (see CVE-2010-5139)

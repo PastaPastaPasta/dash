@@ -112,7 +112,19 @@ struct EncryptedShares {
     void Unserialize(Stream& s);
 };
 
+/** One recipient's part of an EncryptedShares, as handed out when a member recovers its key share. */
+struct EncryptedShare {
+    Point ephemeral;
+    std::array<uint8_t, ENCRYPTED_SHARE_SIZE> blob{};
+
+    SERIALIZE_METHODS(EncryptedShare, obj) { READWRITE(obj.ephemeral, Span{obj.blob}); }
+};
+
 EncryptedShares EncryptShares(Span<const std::optional<Point>> recipients, Span<const Scalar> shares, const uint256& context);
+
+/** Decrypt the share sealed for recipient `index`. Fails if the tag does not verify or the plaintext is not a scalar. */
+std::optional<Scalar> DecryptShare(const EncryptedShare& encrypted, size_t index, const Scalar& seckey, const Point& pubkey,
+                                   const uint256& context);
 
 /** Decrypt the share at `index`. Fails if the tag does not verify or the plaintext is not a scalar. */
 std::optional<Scalar> DecryptShare(const EncryptedShares& encrypted, size_t index, const Scalar& seckey, const Point& pubkey,

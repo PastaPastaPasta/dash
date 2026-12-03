@@ -20,6 +20,13 @@ inline unsigned int MaxBlockSigOps(bool fDIP0001Active = true)
 }
 /** The maximum allowed size of version 3 extra payload */
 static const unsigned int MAX_TX_EXTRA_PAYLOAD = 10000;
+/**
+ * The maximum allowed size of the extra payload of the transaction types that can carry objects
+ * of a P-384 quorum (a verification vector, certificates of signature shares, one signature per
+ * member), once DEPLOYMENT_P384TVRF is active. The largest is the final commitment of a quorum
+ * of 400: about 104 kB at a threshold of 400.
+ */
+static const unsigned int MAX_TX_EXTRA_PAYLOAD_P384 = 120000;
 /** Coinbase transaction outputs can only be spent after this number of new blocks (network rule) */
 static const int COINBASE_MATURITY = 100;
 

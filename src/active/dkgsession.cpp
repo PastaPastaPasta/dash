@@ -102,6 +102,13 @@ std::optional<CDKGContribution> ActiveDKGSession::Contribute()
 
     cxxtimer::Timer t1(true);
     logger.Batch("generating contributions");
+    if (IsP384()) {
+        if (!HaveRegisteredP384Key()) {
+            logger.Batch("this masternode's P-384 operator key is not configured or not the registered one, not contributing");
+            return std::nullopt;
+        }
+        m_p384_dealing = tvrf::Deal(params.threshold, members.size());
+    } else
     if (ShouldSimulateError(DKGError::type::CONTRIBUTION_CLONE)) {
         // Derive the contribution from the quorum alone, so every member simulating this deals the same
         // contribution, as if it had copied another member's
@@ -140,6 +147,11 @@ std::optional<CDKGContribution> ActiveDKGSession::SendContributions()
     if (ShouldSimulateError(DKGError::type::CONTRIBUTION_OMIT)) {
         logger.Batch("omitting");
         return std::nullopt;
+    }
+
+    if (IsP384()) {
+        logger.Flush();
+        return SendP384Contributions();
     }
 
     CDKGContribution qc;
@@ -434,7 +446,11 @@ std::optional<CDKGComplaint> ActiveDKGSession::SendComplaint()
 
     logger.Batch("sending complaint. badCount=%d, complaintCount=%d", badCount, complaintCount);
 
-    qc.sig = m_mn_activeman.Sign(qc.GetSignHash());
+    if (IsP384()) {
+        qc.p384Sig = m_mn_activeman.SignP384(qc.GetSignHash());
+    } else {
+        qc.sig = m_mn_activeman.Sign(qc.GetSignHash());
+    }
 
     logger.Flush();
 
@@ -495,6 +511,11 @@ std::optional<CDKGJustification> ActiveDKGSession::SendJustification(const Uint2
     assert(AreWeMember());
 
     logger.Batch("sending justification for %d members", forMembers.size());
+
+    if (IsP384()) {
+        logger.Flush();
+        return SendP384Justification(forMembers);
+    }
 
     CDKGJustification qj;
     qj.llmqType = params.type;
@@ -573,9 +594,12 @@ std::optional<CDKGPrematureCommitment> ActiveDKGSession::VerifyAndCommit()
         }
     }
     std::vector<size_t> sharedCoefficientMembers;
-    for (const auto i : CBLSWorker::FindVerificationVectorsWithSharedCoefficients(remainingVvecs)) {
-        MarkBadMember(remainingMembers[i]);
-        sharedCoefficientMembers.emplace_back(remainingMembers[i]);
+    // A P-384 contribution cannot be copied: its constant term signs for the dealer.
+    if (!IsP384()) {
+        for (const auto i : CBLSWorker::FindVerificationVectorsWithSharedCoefficients(remainingVvecs)) {
+            MarkBadMember(remainingMembers[i]);
+            sharedCoefficientMembers.emplace_back(remainingMembers[i]);
+        }
     }
 
     if (!badMembers.empty() || !openComplaintMembers.empty() || !sharedCoefficientMembers.empty()) {
@@ -612,6 +636,11 @@ std::optional<CDKGPrematureCommitment> ActiveDKGSession::SendCommitment()
     assert(AreWeMember());
 
     logger.Batch("sending commitment");
+
+    if (IsP384()) {
+        logger.Flush();
+        return SendP384Commitment();
+    }
 
     CDKGPrematureCommitment qc(params);
     qc.llmqType = params.type;
@@ -722,6 +751,10 @@ std::vector<CFinalCommitment> ActiveDKGSession::FinalizeCommitments()
 {
     if (!AreWeMember()) {
         return {};
+    }
+
+    if (IsP384()) {
+        return FinalizeP384Commitments();
     }
 
     CDKGLogger logger(*this, __func__, __LINE__);
@@ -887,5 +920,302 @@ bool ActiveDKGSession::MaybeDecrypt(const CBLSIESMultiRecipientObjects<CBLSSecre
                                     CBLSSecretKey& ret_obj)
 {
     return m_mn_activeman.Decrypt(obj, idx, ret_obj);
+}
+
+std::optional<p384::Scalar> ActiveDKGSession::MaybeDecryptP384(const tvrf::EncryptedShares& shares, size_t idx,
+                                                               const uint256& context)
+{
+    return m_mn_activeman.DecryptP384Share(shares, idx, context);
+}
+
+bool ActiveDKGSession::HaveRegisteredP384Key() const
+{
+    if (!myIdx) return false;
+    const auto& registered{members[*myIdx]->dmn->pdmnState->pubKeyOperatorP384};
+    return !registered.IsNull() && registered == m_mn_activeman.GetP384PubKey();
+}
+
+std::optional<CDKGContribution> ActiveDKGSession::SendP384Contributions()
+{
+    CDKGLogger logger(*this, __func__, __LINE__);
+
+    CDKGContribution qc;
+    qc.llmqType = params.type;
+    qc.quorumHash = m_quorum_base_block_index->GetBlockHash();
+    qc.proTxHash = myProTxHash;
+    qc.p384Vvec = std::make_shared<const std::vector<p384::Point>>(m_p384_dealing.vvec);
+    qc.p384Pop = tvrf::SignEcdsa(m_p384_dealing.secret,
+                                 CDKGContribution::GetP384PopHash(qc.llmqType, qc.quorumHash, qc.proTxHash,
+                                                                  tvrf::HashVerificationVector(m_p384_dealing.vvec)));
+
+    cxxtimer::Timer t1(true);
+    std::vector<std::optional<p384::Point>> recipients;
+    std::vector<p384::Scalar> shares;
+    recipients.reserve(members.size());
+    shares.reserve(members.size());
+    for (const auto i : util::irange(members.size())) {
+        const auto& m = members[i];
+        // A member without a registered key gets no share: it cannot take part in this DKG.
+        recipients.push_back(m->dmn->pdmnState->pubKeyOperatorP384.Get());
+        p384::Scalar share{m_p384_dealing.shares[i]};
+
+        if (i != myIdx && ShouldSimulateError(DKGError::type::CONTRIBUTION_LIE)) {
+            logger.Batch("lying for %s", m->dmn->proTxHash.ToString());
+            share = tvrf::RandomScalar();
+        }
+        if (i != myIdx && ShouldSimulateError(DKGError::type::CONTRIBUTION_INVALID)) {
+            logger.Batch("sending invalid (zero) share to %s", m->dmn->proTxHash.ToString());
+            share = p384::Scalar{};
+        }
+        shares.push_back(share);
+    }
+    qc.p384Shares = std::make_shared<const tvrf::EncryptedShares>(
+        tvrf::EncryptShares(recipients, shares, CDKGContribution::GetP384ShareContext(qc.llmqType, qc.quorumHash, qc.proTxHash)));
+
+    logger.Batch("encrypted contributions. time=%d", t1.count());
+
+    qc.p384Sig = m_mn_activeman.SignP384(qc.GetSignHash());
+
+    logger.Flush();
+
+    dkgDebugManager.UpdateLocalSessionStatus(params.type, quorumIndex, [&](CDKGDebugSessionStatus& status) {
+        status.statusBits.sentContributions = true;
+        return true;
+    });
+
+    return qc;
+}
+
+std::optional<CDKGJustification> ActiveDKGSession::SendP384Justification(const Uint256HashSet& forMembers)
+{
+    CDKGLogger logger(*this, __func__, __LINE__);
+
+    if (m_p384_dealing.shares.size() != members.size()) {
+        logger.Batch("we did not contribute, nothing to justify");
+        return std::nullopt;
+    }
+
+    CDKGJustification qj;
+    qj.llmqType = params.type;
+    qj.quorumHash = m_quorum_base_block_index->GetBlockHash();
+    qj.proTxHash = myProTxHash;
+    qj.p384Contributions.reserve(forMembers.size());
+
+    for (const uint32_t i : util::irange(members.size())) {
+        const auto& m = members[i];
+        if (forMembers.count(m->dmn->proTxHash) == 0) {
+            continue;
+        }
+        logger.Batch("justifying for %s", m->dmn->proTxHash.ToString());
+
+        p384::Scalar share{m_p384_dealing.shares[i]};
+        if (i != myIdx && ShouldSimulateError(DKGError::type::JUSTIFY_LIE)) {
+            logger.Batch("lying for %s", m->dmn->proTxHash.ToString());
+            share = tvrf::RandomScalar();
+        }
+        qj.p384Contributions.emplace_back(CDKGJustification::P384Contribution{i, share});
+    }
+
+    if (ShouldSimulateError(DKGError::type::JUSTIFY_OMIT)) {
+        logger.Batch("omitting");
+        return std::nullopt;
+    }
+
+    qj.p384Sig = m_mn_activeman.SignP384(qj.GetSignHash());
+
+    logger.Flush();
+
+    dkgDebugManager.UpdateLocalSessionStatus(params.type, quorumIndex, [&](CDKGDebugSessionStatus& status) {
+        status.statusBits.sentJustification = true;
+        return true;
+    });
+
+    return qj;
+}
+
+std::optional<CDKGPrematureCommitment> ActiveDKGSession::SendP384Commitment()
+{
+    CDKGLogger logger(*this, __func__, __LINE__);
+
+    CDKGPrematureCommitment qc(params);
+    qc.llmqType = params.type;
+    qc.quorumHash = m_quorum_base_block_index->GetBlockHash();
+    qc.proTxHash = myProTxHash;
+
+    for (const auto i : util::irange(members.size())) {
+        if (!members[i]->bad) {
+            qc.validMembers[i] = true;
+        }
+    }
+
+    if (qc.CountValidMembers() < params.minSize) {
+        logger.Batch("not enough valid members. not sending commitment");
+        return std::nullopt;
+    }
+
+    if (ShouldSimulateError(DKGError::type::COMMIT_OMIT) || ShouldSimulateError(DKGError::type::COMMIT_OMIT_ALL_TYPES)) {
+        logger.Batch("omitting");
+        return std::nullopt;
+    }
+
+    cxxtimer::Timer timerTotal(true);
+
+    const auto quorum_key{GetP384QuorumKey(qc.validMembers)};
+    if (quorum_key == nullptr) {
+        logger.Batch("failed to build quorum verification vector");
+        return std::nullopt;
+    }
+
+    // Our key share is the sum of our shares of the valid members' contributions.
+    p384::Scalar sk_share;
+    for (const auto i : util::irange(members.size())) {
+        if (!qc.validMembers[i]) continue;
+        if (!m_p384_shares[i]) {
+            logger.Batch("failed to build own secret share: no share from %s", members[i]->dmn->proTxHash.ToString());
+            return std::nullopt;
+        }
+        sk_share = sk_share + *m_p384_shares[i];
+    }
+    const p384::Point pk_share{quorum_key->PublicShare(*myIdx)};
+    if (!(p384::Point::MulGen(sk_share) == pk_share)) {
+        logger.Batch("failed to build own secret share: it does not match the quorum verification vector");
+        return std::nullopt;
+    }
+
+    logger.Batch("pubKeyShare=%s", pk_share.ToString());
+
+    qc.p384QuorumPublicKey = quorum_key->PublicKey();
+    qc.quorumVvecHash = tvrf::HashVerificationVector(quorum_key->VerificationVector());
+
+    int lieType = -1;
+    if (ShouldSimulateError(DKGError::type::COMMIT_LIE)) {
+        lieType = GetRand<int>(/*nMax=*/5);
+        logger.Batch("lying on commitment. lieType=%d", lieType);
+    }
+
+    if (lieType == 0) {
+        qc.p384QuorumPublicKey = p384::Point::MulGen(tvrf::RandomScalar());
+    } else if (lieType == 1) {
+        (*qc.quorumVvecHash.begin())++;
+    }
+
+    uint256 commitmentHash = qc.GetSignHash();
+
+    if (lieType == 2) {
+        (*commitmentHash.begin())++;
+    }
+
+    qc.p384Sig = m_mn_activeman.SignP384(commitmentHash);
+    qc.p384QuorumSig = tvrf::Evaluate(sk_share, pk_share, tvrf::MessageContext{commitmentHash});
+
+    if (lieType == 3) {
+        qc.p384Sig.bytes[5]++;
+    } else if (lieType == 4) {
+        qc.p384QuorumSig.c[5]++;
+    }
+
+    timerTotal.stop();
+    logger.Batch("built premature commitment. totalTime=%d", timerTotal.count());
+    logger.Flush();
+
+    dkgDebugManager.UpdateLocalSessionStatus(params.type, quorumIndex, [&](CDKGDebugSessionStatus& status) {
+        status.statusBits.sentPrematureCommitment = true;
+        return true;
+    });
+
+    return qc;
+}
+
+std::vector<CFinalCommitment> ActiveDKGSession::FinalizeP384Commitments()
+{
+    CDKGLogger logger(*this, __func__, __LINE__);
+
+    using Key = std::vector<bool>;
+    std::map<Key, std::vector<CDKGPrematureCommitment>> commitmentsMap;
+
+    {
+        LOCK(invCs);
+
+        for (const auto& [hash, qc] : prematureCommitments) {
+            if (validCommitments.count(hash) == 0) {
+                continue;
+            }
+
+            // should have been verified before
+            assert(qc.CountValidMembers() >= params.minSize);
+
+            commitmentsMap[qc.validMembers].emplace_back(qc);
+        }
+    }
+
+    std::vector<CFinalCommitment> finalCommitments;
+    for (const auto& [valid_members, cvec] : commitmentsMap) {
+        if (cvec.size() < static_cast<size_t>(params.minSize)) {
+            // commitment was signed by a minority
+            continue;
+        }
+
+        const auto quorum_key{GetP384QuorumKey(valid_members)};
+        if (quorum_key == nullptr) {
+            logger.Batch("failed to build quorum verification vector, skipping");
+            continue;
+        }
+
+        const bool isQuorumRotationEnabled{IsQuorumRotationEnabled(params, m_quorum_base_block_index)};
+        CFinalCommitment fqc(params, m_quorum_base_block_index->GetBlockHash());
+        fqc.nVersion = CFinalCommitment::GetVersion(params.type, isQuorumRotationEnabled, /*is_basic_scheme_active=*/true);
+        fqc.quorumIndex = isQuorumRotationEnabled ? quorumIndex : 0;
+        fqc.validMembers = valid_members;
+        fqc.p384Vvec = quorum_key->VerificationVector();
+        fqc.quorumVvecHash = tvrf::HashVerificationVector(fqc.p384Vvec);
+
+        // One signature per signer in member order; the certificate takes the first threshold of them.
+        std::map<size_t, const CDKGPrematureCommitment*> by_signer;
+        for (const auto& qc : cvec) {
+            if (!(qc.p384QuorumPublicKey == quorum_key->PublicKey()) || qc.quorumVvecHash != fqc.quorumVvecHash) {
+                logger.Batch("quorumPublicKey or quorumVvecHash does not match, skipping");
+                continue;
+            }
+            // A commitment that arrived before all contributions was relayed without this check
+            const size_t signer_index{membersMap[qc.proTxHash]};
+            if (!tvrf::VerifyPartial(quorum_key->PublicShare(signer_index), tvrf::MessageContext{qc.GetSignHash()}, qc.p384QuorumSig)) {
+                logger.Batch("invalid quorumSig from %s, skipping", qc.proTxHash.ToString());
+                continue;
+            }
+            by_signer.emplace(signer_index, &qc);
+        }
+        if (by_signer.size() < static_cast<size_t>(params.minSize)) {
+            continue;
+        }
+
+        std::vector<std::pair<uint16_t, tvrf::PartialEval>> evals;
+        for (const auto& [signer_index, qc] : by_signer) {
+            fqc.signers[signer_index] = true;
+            fqc.p384MembersSigs.push_back(qc->p384Sig);
+            evals.emplace_back(static_cast<uint16_t>(signer_index), qc->p384QuorumSig);
+        }
+        auto cert{tvrf::BuildCertificate(static_cast<size_t>(params.size), static_cast<size_t>(params.threshold), evals)};
+        if (!cert) {
+            logger.Batch("failed to build the quorum certificate from %d signers", evals.size());
+            continue;
+        }
+        fqc.p384QuorumCert = std::move(*cert);
+
+        cxxtimer::Timer t1(true);
+        if (!fqc.Verify({m_dmnman, m_qsnapman, m_chainman, m_quorum_base_block_index}, BLSScheme::Basic)) {
+            logger.Batch("failed to verify final commitment");
+            continue;
+        }
+        t1.stop();
+
+        logger.Batch("final commitment: validMembers=%d, signers=%d, quorumPublicKey=%s, verifyTime=%d",
+                     fqc.CountValidMembers(), fqc.CountSigners(), fqc.QuorumPublicKeyString(), t1.count());
+
+        finalCommitments.emplace_back(std::move(fqc));
+    }
+
+    logger.Flush();
+
+    return finalCommitments;
 }
 } // namespace llmq
