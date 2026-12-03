@@ -58,7 +58,7 @@ class LLMQP384Test(DashTestFramework):
         self.p384_keys = True
         for args in self.extra_args:
             args.append(f"-vbparams=p384tvrf:0:999999999999:{ACTIVATION_HEIGHT}:10:8:6:5:0")
-            args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}")
+            args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}:1:0:0")
             # a new ChainLock in the coinbase every second block, so that both a new and a repeated one are seen
             args.append("-p384clcoinbaseinterval=2")
             # a deployment that masternodes activate, whose window opens only when the test moves time there
@@ -105,9 +105,17 @@ class LLMQP384Test(DashTestFramework):
     def test_key_registration(self):
         node = self.nodes[0]
         self.log.info("Masternodes register their P-384 operator keys")
-        assert_equal(node.getdeploymentinfo()['deployments']['p384tvrf']['stages'], {
+        stages = node.getdeploymentinfo()['deployments']['p384tvrf']['stages']
+        rule = stages.pop('exclusive_rule')
+        assert_equal(stages, {
             'stage': 'keys', 'keys_height': ACTIVATION_HEIGHT, 'dkg_height': ACTIVATION_HEIGHT + DKG_DELAY,
-            'signing_height': SHADOW_HEIGHT, 'exclusive_height': EXCLUSIVE_HEIGHT})
+            'signing_height': SHADOW_HEIGHT})
+        # The exclusive stage has no height until the chain decides it. This test's rule asks for
+        # nothing (feature_llmq_p384_switch.py tests the rule), so its first check will pass.
+        assert_equal({k: rule[k] for k in ('earliest_height', 'period', 'key_percent', 'needs_quorums', 'next_check_after_height')},
+                     {'earliest_height': EXCLUSIVE_HEIGHT, 'period': 1, 'key_percent': 0, 'needs_quorums': False,
+                      'next_check_after_height': EXCLUSIVE_HEIGHT - 2})
+        assert_equal(rule['masternodes_with_key'], 0)
         mn = self.mninfo[0]
         fee_address = node.getnewaddress()
         node.sendtoaddress(fee_address, 0.01)
@@ -403,7 +411,10 @@ class LLMQP384Test(DashTestFramework):
         self.wait_for_chainlocked_block_all_nodes(node.getbestblockhash())
         self.wait_until(lambda: node.getbestchainlock()['height'] == EXCLUSIVE_HEIGHT - 1)
         last_bls = node.getbestchainlock()
-        assert_equal(node.getdeploymentinfo()['deployments']['p384tvrf']['stages']['stage'], 'exclusive')
+        stages = node.getdeploymentinfo()['deployments']['p384tvrf']['stages']
+        assert_equal(stages['stage'], 'exclusive')
+        assert_equal(stages['exclusive_height'], EXCLUSIVE_HEIGHT)
+        assert 'next_check_after_height' not in stages['exclusive_rule']
         assert_equal(last_bls['height'], EXCLUSIVE_HEIGHT - 1)
         assert_equal(last_bls['deciding'], 'bls')
         for _ in range(4):
@@ -473,9 +484,10 @@ class LLMQP384Test(DashTestFramework):
         cert = bytes.fromhex(signal['signal']['sig'])
         assert_equal(len(cert), 1 + 1 + self.llmq_threshold * tvrf.PARTIAL_EVAL_SIZE)
 
-        # the same request signed by the BLS quorum type, as before the deployment
-        bls_quorum = node.quorum('list')['llmq_test'][0]
-        bls_signal = CMnEhf(version=1, versionBit=TESTDUMMY_BIT, quorumHash=int(bls_quorum, 16), quorumSig=b'\x00' * 96)
+        # the same request signed by the BLS quorum type, as before the deployment. Its quorums are
+        # retired in this stage; the one that formed at the same block as the P-384 quorum is named.
+        assert 'llmq_test' not in node.quorum('list')
+        bls_signal = CMnEhf(version=1, versionBit=TESTDUMMY_BIT, quorumHash=int(quorum_hash, 16), quorumSig=b'\x00' * 96)
         tx = CTransaction()
         tx.nVersion = 3
         tx.nType = 7

@@ -90,9 +90,12 @@ bool ActiveDKGSessionHandler::InitNewQuorum(gsl::not_null<const CBlockIndex*> pQ
     if (!DeploymentActiveAfter(pQuorumBaseBlockIndex, Params().GetConsensus(), Consensus::DEPLOYMENT_V19)) {
         return false;
     }
-    if (Consensus::IsLLMQTypeP384(params.type) &&
-        !m_chainman.IsQuorumTypeEnabled(params.type, pQuorumBaseBlockIndex->pprev)) {
-        // Before its stage a P-384 type has no DKG: nothing to try, and nothing to log
+    if (Consensus::P384Possible() &&
+        !m_chainman.IsQuorumTypeEnabled(params.type, pQuorumBaseBlockIndex->pprev) &&
+        (Consensus::IsLLMQTypeP384(params.type) ||
+         m_chainman.IsQuorumTypeEnabledBeforeP384Switch(params.type, pQuorumBaseBlockIndex->pprev))) {
+        // A P-384 type before its stage, or a BLS type retired by the exclusive stage, has no
+        // DKG: nothing to try, and nothing to log
         return false;
     }
 

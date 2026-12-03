@@ -9,6 +9,7 @@
 #include <consensus/amount.h>
 #include <gsl/pointers.h>
 #include <kernel/cs_main.h> // IWYU pragma: export
+#include <llmq/params.h>
 #include <primitives/transaction.h>
 #include <serialize.h>
 #include <sync.h>
@@ -141,7 +142,7 @@ public:
             obj.requestedHeight,
             obj.quorumHash
         );
-        if (obj.nVersion >= PROOF_VERSION) {
+        if (obj.nVersion >= PROOF_VERSION && Consensus::P384Possible()) {
             READWRITE(obj.schemeId, obj.proof);
         } else {
             READWRITE(obj.quorumSig);

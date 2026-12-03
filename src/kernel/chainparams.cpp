@@ -156,6 +156,11 @@ void CChainParams::AddLLMQ(Consensus::LLMQType llmqType)
 
 void CChainParams::AddP384LLMQs()
 {
+    // Where the deployment can never activate, its quorum types do not exist
+    if (consensus.nP384ActivationHeight <= 0 &&
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE) {
+        return;
+    }
     const auto add = [&](Consensus::LLMQType bls_type, Consensus::LLMQType p384_type, std::string_view name) {
         auto params{GetLLMQ(bls_type)};
         if (!params) return Consensus::LLMQType::LLMQ_NONE;
@@ -180,6 +185,9 @@ void CChainParams::UpdateP384Delays(const std::optional<P384Delays>& delays)
     consensus.nP384DkgDelay = delays->dkg;
     consensus.nP384SigningDelay = delays->signing;
     consensus.nP384ExclusiveDelay = delays->exclusive;
+    if (delays->switch_period) consensus.nP384SwitchPeriod = *delays->switch_period;
+    if (delays->switch_key_percent) consensus.nP384SwitchKeyPercent = *delays->switch_key_percent;
+    if (delays->switch_needs_quorums) consensus.fP384SwitchNeedsQuorums = *delays->switch_needs_quorums;
 }
 
 std::optional<Consensus::LLMQParams> CChainParams::GetLLMQ(Consensus::LLMQType llmqType) const
@@ -558,6 +566,7 @@ public:
         AddP384LLMQs();
         consensus.nP384DkgDelay = 96;
         consensus.nP384SigningDelay = 576;
+        consensus.nP384SwitchPeriod = 96;
 
         fDefaultConsistencyChecks = false;
         fRequireRoutableExternalIP = true;
@@ -761,13 +770,14 @@ public:
         UpdateDevnetLLMQMnhf(opts);
         UpdateLLMQDevnetParameters(opts);
         UpdateDevnetPowTargetSpacing(opts);
-        AddP384LLMQs();
         consensus.nP384DkgDelay = 48;
         consensus.nP384SigningDelay = 144;
+        consensus.nP384SwitchPeriod = 24;
         UpdateP384Delays(opts.p384tvrf_delays);
         if (opts.p384tvrf_activation_height) {
             consensus.nP384ActivationHeight = *opts.p384tvrf_activation_height;
         }
+        AddP384LLMQs();
 
         fDefaultConsistencyChecks = false;
         fRequireRoutableExternalIP = true;
@@ -1106,10 +1116,12 @@ public:
         UpdateLLMQTestParameters(opts, Consensus::LLMQType::LLMQ_TEST_INSTANTSEND);
         UpdateLLMQTestParameters(opts, Consensus::LLMQType::LLMQ_TEST_PLATFORM);
         UpdateLLMQInstantSendDIP0024(opts);
-        AddP384LLMQs();
         consensus.nP384DkgDelay = 48;
         consensus.nP384SigningDelay = 96;
+        consensus.nP384SwitchPeriod = 24;
         UpdateP384Delays(opts.p384tvrf_delays);
+        // After UpdateActivationParameters() above: the types exist only if -vbparams lets the deployment activate
+        AddP384LLMQs();
         // V20 features for CbTx (credit pool, CL) have no meaning without masternodes
         assert(consensus.V20Height >= consensus.DIP0003Height);
         // MN_RR reallocate part of reward to CreditPool which exits since V20

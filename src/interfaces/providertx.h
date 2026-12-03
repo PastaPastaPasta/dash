@@ -118,6 +118,8 @@ struct ProviderUpdateServiceRequest {
     uint256 pro_tx_hash;
     ProviderNetInfo net_info;
     CBLSSecretKey operator_key;
+    //! When set, the transaction is authorised by this P-384 operator key and operator_key is not used
+    std::optional<p384::Scalar> p384_operator_key;
     std::optional<uint160> platform_node_id;
     std::optional<CTxDestination> operator_payout;
     std::optional<CTxDestination> fee_source;
@@ -139,6 +141,8 @@ struct ProviderUpdateRegistrarRequest {
 struct ProviderRevokeRequest {
     uint256 pro_tx_hash;
     CBLSSecretKey operator_key;
+    //! When set, the transaction is authorised by this P-384 operator key and operator_key is not used
+    std::optional<p384::Scalar> p384_operator_key;
     uint16_t reason{0};
     std::optional<CTxDestination> fee_source;
     bool submit{true};
@@ -148,8 +152,12 @@ struct ProviderP384KeyRequest {
     uint256 pro_tx_hash;
     //! The P-384 operator secret key to register the public key of
     p384::Scalar p384_key;
-    //! The current BLS operator key, which authorises the registration
+    //! The BLS operator key, which authorises a first registration before the exclusive stage
     CBLSSecretKey operator_key;
+    //! When set, the masternode's current P-384 operator key authorises the change
+    std::optional<p384::Scalar> current_p384_key;
+    //! When set, the owner key in the wallet authorises the registration
+    bool owner_auth{false};
     std::optional<CTxDestination> fee_source;
     bool submit{true};
 };

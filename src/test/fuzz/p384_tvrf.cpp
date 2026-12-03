@@ -97,6 +97,8 @@ Consensus::LLMQParams P384Params(FuzzedDataProvider& provider)
 
 void initialize_p384_chain_params()
 {
+    // A chain on which the deployment can activate: elsewhere the P-384 wire forms are not read
+    gArgs.ForceSetArg("-vbparams", "p384tvrf:0:999999999999");
     SelectParams(ChainType::REGTEST);
 }
 

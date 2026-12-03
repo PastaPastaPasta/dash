@@ -1195,6 +1195,9 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
                 return false;
             }
         }
+        if (!fJustCheck) {
+            llmq::RecordP384SwitchCheck(pindex, mn_list, m_qblockman, m_evodb, m_chainman);
+        }
 
         const auto nTime6{SteadyClock::now()};
         nTimeDMN += nTime6 - nTime5;
@@ -1360,6 +1363,40 @@ static bool CheckHashSig(const ProTx& proTx, const CBLSPublicKey& pubKey, const 
                          TxValidationState& state)
 {
     if (!proTx.sig.VerifyInsecure(pubKey, ::SerializeSigHash(proTx), scheme)) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-sig");
+    }
+    return true;
+}
+
+/**
+ * Who may act as the operator of a masternode. Until the exclusive stage of the P-384
+ * deployment it is the BLS operator key, or the P-384 operator key once the masternode has
+ * registered one. From the exclusive stage it is the P-384 operator key alone: whoever can
+ * forge a BLS signature could otherwise revoke a masternode, which clears its P-384 key and
+ * bans it, or move its address and operator payout.
+ */
+template <typename ProTx>
+static bool CheckOperatorAuth(const ProTx& proTx, const CDeterministicMN& dmn, const SpecialTxRules& rules,
+                              TxValidationState& state, bool check_sigs)
+{
+    if (!proTx.fP384Auth) {
+        if (rules.p384_exclusive) {
+            return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-auth-required");
+        }
+        return !check_sigs || CheckHashSig(proTx, dmn.pdmnState->pubKeyOperator.Get(), rules.bls_scheme, state);
+    }
+    if (!rules.p384_keys) {
+        // Before the deployment the flag is an unknown version, which fails to parse
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-payload");
+    }
+    if (proTx.nVersion < ProTxVersion::BasicBLS) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-version");
+    }
+    const auto key{dmn.pdmnState->pubKeyOperatorP384.Get()};
+    if (!key) {
+        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-no-key");
+    }
+    if (check_sigs && !tvrf::VerifyEcdsa(*key, ::SerializeSigHash(proTx), proTx.sigP384)) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-sig");
     }
     return true;
@@ -1690,7 +1727,7 @@ bool CheckProUpServTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> 
         // pass the state returned by the function above
         return false;
     }
-    if (check_sigs && !CheckHashSig(*opt_ptx, dmn->pdmnState->pubKeyOperator.Get(), rules.bls_scheme, state)) {
+    if (!CheckOperatorAuth(*opt_ptx, *dmn, rules, state, check_sigs)) {
         // pass the state returned by the function above
         return false;
     }
@@ -1825,7 +1862,7 @@ bool CheckProUpRevTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
         // pass the state returned by the function above
         return false;
     }
-    if (check_sigs && !CheckHashSig(*opt_ptx, dmn->pdmnState->pubKeyOperator.Get(), rules.bls_scheme, state)) {
+    if (!CheckOperatorAuth(*opt_ptx, *dmn, rules, state, check_sigs)) {
         // pass the state returned by the function above
         return false;
     }
@@ -1864,13 +1901,43 @@ bool CheckProUpP384Tx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> 
         // pass the state returned by the function above
         return false;
     }
-    if (check_sigs) {
-        if (!CheckHashSig(*opt_ptx, dmn->pdmnState->pubKeyOperator.Get(), rules.bls_scheme, state)) {
+    // Who may set the key. The BLS operator key may give a masternode its first P-384 key, and
+    // only before the exclusive stage: it must never replace a key, and from that stage on it
+    // authorises nothing. The masternode's current P-384 key may replace itself. The owner may
+    // always set the key, which is also how a new operator gets one after the owner changed
+    // operators.
+    const uint256 sig_hash{::SerializeSigHash(*opt_ptx)};
+    const auto current_key{dmn->pdmnState->pubKeyOperatorP384.Get()};
+    switch (opt_ptx->nVersion) {
+    case CProUpP384Tx::VERSION_BLS_AUTH:
+        if (rules.p384_exclusive || current_key) {
+            return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-auth");
+        }
+        if (check_sigs && !CheckHashSig(*opt_ptx, dmn->pdmnState->pubKeyOperator.Get(), rules.bls_scheme, state)) {
             // pass the state returned by the function above
             return false;
         }
+        break;
+    case CProUpP384Tx::VERSION_KEY_AUTH:
+        if (!current_key) {
+            return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-auth");
+        }
+        if (check_sigs && !tvrf::VerifyEcdsa(*current_key, sig_hash, opt_ptx->sigCurrentKey)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-sig");
+        }
+        break;
+    case CProUpP384Tx::VERSION_OWNER_AUTH:
+        if (check_sigs && !CheckHashSig(*opt_ptx, PKHash(dmn->pdmnState->keyIDOwner), state)) {
+            // pass the state returned by the function above
+            return false;
+        }
+        break;
+    default:
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-version");
+    }
+    if (check_sigs) {
         const auto key{opt_ptx->pubKeyP384.Get()};
-        if (!key || !tvrf::VerifyEcdsa(*key, ::SerializeSigHash(*opt_ptx), opt_ptx->sigP384)) {
+        if (!key || !tvrf::VerifyEcdsa(*key, sig_hash, opt_ptx->sigP384)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-p384-sig");
         }
     }

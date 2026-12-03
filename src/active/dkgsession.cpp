@@ -378,7 +378,8 @@ void ActiveDKGSession::VerifyConnectionAndMinProtoVersions(CConnman& connman) co
             m->badConnection = true;
             logger.Batch("%s failed to connect to it too many times", m->dmn->proTxHash.ToString());
         }
-        if (m_mn_metaman.IsPlatformBanned(m->dmn->proTxHash)) {
+        // A Platform ban is signed by a BLS quorum, so it keeps nobody out of a P-384 quorum
+        if (!Consensus::IsLLMQTypeP384(params.type) && m_mn_metaman.IsPlatformBanned(m->dmn->proTxHash)) {
             m->badConnection = true;
             logger.Batch("%s is Platform PoSe banned", m->dmn->proTxHash.ToString());
         }

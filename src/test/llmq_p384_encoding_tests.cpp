@@ -87,7 +87,12 @@ CBLSSignature RandomBLSSig()
 }
 } // namespace
 
-BOOST_FIXTURE_TEST_SUITE(llmq_p384_encoding_tests, BasicTestingSetup)
+//! A chain on which the P-384 deployment can activate: elsewhere its quorum types and wire forms do not exist
+struct P384TestingSetup : public BasicTestingSetup {
+    P384TestingSetup() : BasicTestingSetup{ChainType::REGTEST, {"-vbparams=p384tvrf:0:999999999999"}} {}
+};
+
+BOOST_FIXTURE_TEST_SUITE(llmq_p384_encoding_tests, P384TestingSetup)
 
 // A P-384 commitment carries the verification vector, the certificate and one signature per signer;
 // its vector hash is derived when read. A BLS commitment's encoding is what it was.

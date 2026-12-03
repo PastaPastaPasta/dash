@@ -1321,6 +1321,11 @@ public:
     bool IsQuorumTypeEnabled(const Consensus::LLMQType llmqType, const CBlockIndex* pindexPrev,
                              std::optional<bool> optDIP0024IsActive = std::nullopt,
                              std::optional<bool> optHaveDIP0024Quorums = std::nullopt) const;
+    //! The same without the retirement of the BLS quorum types at the exclusive stage of the
+    //! P-384 deployment: whether the type's own conditions hold for the block after pindexPrev.
+    bool IsQuorumTypeEnabledBeforeP384Switch(const Consensus::LLMQType llmqType, const CBlockIndex* pindexPrev,
+                                             std::optional<bool> optDIP0024IsActive = std::nullopt,
+                                             std::optional<bool> optHaveDIP0024Quorums = std::nullopt) const;
 
     //! When starting up, search the datadir for a chainstate based on a UTXO
     //! snapshot that is in the process of being validated.

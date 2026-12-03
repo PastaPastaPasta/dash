@@ -101,7 +101,7 @@ public:
         UpdateHash();
     }
 
-    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(llmqType); }
+    [[nodiscard]] bool IsP384() const { return Consensus::UsesP384Form(llmqType); }
 
 private:
     // only in-memory

@@ -5,6 +5,7 @@
 #ifndef BITCOIN_LLMQ_PARAMS_H
 #define BITCOIN_LLMQ_PARAMS_H
 
+#include <atomic>
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -59,6 +60,18 @@ constexpr bool IsLLMQTypeP384(LLMQType type)
 {
     return type >= LLMQType::LLMQ_P384_CHAINLOCKS && type <= LLMQType::LLMQ_P384_MNHF;
 }
+
+/**
+ * Whether the selected chain can ever activate the P-384 deployment (set by SelectParams).
+ * Where it cannot, which is mainnet and testnet in this build, the P-384 quorum types do not
+ * exist and nothing reads the P-384 form of a message or payload: those types and payload
+ * versions are unknown, as on a node without the feature.
+ */
+inline std::atomic<bool> g_p384_possible{false};
+inline bool P384Possible() { return g_p384_possible.load(std::memory_order_relaxed); }
+
+//! Whether a message or payload of this quorum type is read and written in its P-384 form
+inline bool UsesP384Form(LLMQType type) { return IsLLMQTypeP384(type) && P384Possible(); }
 
 // Configures a LLMQ and its DKG
 // See https://github.com/dashpay/dips/blob/master/dip-0006.md for more details

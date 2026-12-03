@@ -221,7 +221,14 @@ struct Params {
      * Stages of DEPLOYMENT_P384TVRF, in blocks after its activation height. Operator P-384 keys
      * can be registered from activation. From nP384DkgDelay the P-384 quorum types run their
      * DKG. From nP384SigningDelay P-384 quorums sign next to the BLS quorums. From
-     * nP384ExclusiveDelay only P-384 signatures are accepted; a negative value means never.
+     * nP384ExclusiveDelay at the earliest only P-384 signatures are accepted; a negative value
+     * means never.
+     *
+     * The exclusive stage does not start at a height alone. The chain is checked every
+     * nP384SwitchPeriod blocks, the first time nP384SwitchPeriod blocks before the delay: at least
+     * nP384SwitchKeyPercent of the valid masternodes hold a registered P-384 operator key, and
+     * (fP384SwitchNeedsQuorums) every P-384 quorum type has its full set of mined quorums. The
+     * stage starts nP384SwitchPeriod blocks after the first check that passes, and is never left.
      */
     /** Devnet only: when positive, DEPLOYMENT_P384TVRF is active for every block at or above this
      *  height, whatever its version bits state. A devnet fixes its forks by startup parameters. */
@@ -229,6 +236,9 @@ struct Params {
     int nP384DkgDelay{0};
     int nP384SigningDelay{0};
     int nP384ExclusiveDelay{-1};
+    int nP384SwitchPeriod{288};
+    int nP384SwitchKeyPercent{80};
+    bool fP384SwitchNeedsQuorums{true};
 
     int DeploymentHeight(BuriedDeployment dep) const
     {

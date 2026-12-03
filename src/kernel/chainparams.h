@@ -192,6 +192,10 @@ public:
         int dkg;
         int signing;
         int exclusive;
+        //! The rule for the start of the exclusive stage, see Consensus::Params::nP384SwitchPeriod
+        std::optional<int> switch_period{};
+        std::optional<int> switch_key_percent{};
+        std::optional<bool> switch_needs_quorums{};
     };
 
     /**

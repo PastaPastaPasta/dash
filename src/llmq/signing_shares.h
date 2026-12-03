@@ -97,7 +97,7 @@ public:
     void Serialize(Stream& s) const
     {
         s << llmqType << quorumHash << quorumMember << id << msgHash;
-        if (Consensus::IsLLMQTypeP384(llmqType)) {
+        if (Consensus::UsesP384Form(llmqType)) {
             s << *Assert(p384Share);
         } else {
             s << sigShare;
@@ -107,7 +107,7 @@ public:
     void Unserialize(Stream& s)
     {
         s >> llmqType >> quorumHash >> quorumMember >> id >> msgHash;
-        if (Consensus::IsLLMQTypeP384(llmqType)) {
+        if (Consensus::UsesP384Form(llmqType)) {
             tvrf::PartialEval eval;
             s >> eval;
             p384Share = std::make_shared<const tvrf::PartialEval>(eval);

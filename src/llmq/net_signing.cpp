@@ -69,6 +69,8 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
     }
 
     if (m_shares_manager == nullptr) return;
+    // An unknown message where the P-384 deployment cannot activate
+    if (msg_type == NetMsgType::QBP384SHARES && !Consensus::P384Possible()) return;
 
     if (m_sporkman.IsSporkActive(SPORK_21_QUORUM_ALL_CONNECTED) && msg_type == NetMsgType::QSIGSHARE) {
         std::vector<CSigShare> receivedSigShares;

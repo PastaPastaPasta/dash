@@ -4,6 +4,8 @@
 
 #include <llmq/quorumsman.h>
 
+#include <llmq/p384_stage.h>
+
 #include <bls/bls.h>
 #include <bls/bls_ies.h>
 #include <evo/deterministicmns.h>
@@ -211,11 +213,22 @@ std::optional<const CBlockIndex*> NormalizeScanStart(const Consensus::LLMQParams
     return start.get();
 }
 
+//! Whether quorums of the type are in use at the block `start`. The type's own rule is the one
+//! for the block after it, as everywhere. A BLS type retired by the exclusive stage of the P-384
+//! deployment is in use until `start` itself is in that stage, so that the last block before the
+//! stage still gets its BLS ChainLock while it is the tip.
+static bool IsQuorumTypeInUseAt(const ChainstateManager& chainman, Consensus::LLMQType type, gsl::not_null<const CBlockIndex*> start)
+{
+    if (!chainman.IsQuorumTypeEnabledBeforeP384Switch(type, start)) return false;
+    if (Consensus::IsLLMQTypeP384(type) || !Consensus::P384Possible()) return true;
+    return GetP384Stage(start->pprev, chainman) < P384Stage::EXCLUSIVE;
+}
+
 std::vector<const CBlockIndex*> CQuorumManager::ProveScan(Consensus::LLMQType llmqType,
                                                           gsl::not_null<const CBlockIndex*> start, size_t count) const
 {
     const auto& llmq_params_opt = m_chainman.GetParams().GetLLMQ(llmqType);
-    if (count == 0 || !llmq_params_opt || !m_chainman.IsQuorumTypeEnabled(llmqType, start)) return {};
+    if (count == 0 || !llmq_params_opt || !IsQuorumTypeInUseAt(m_chainman, llmqType, start)) return {};
     const auto cutoff{NormalizeScanStart(*llmq_params_opt, start)};
     if (!cutoff) return {};
     return ProveScanFromCutoff(llmqType, *cutoff, count);
@@ -295,7 +308,7 @@ std::vector<T> CQuorumManager::ScanMined(Consensus::LLMQType llmqType, gsl::not_
                                          size_t nCountRequested, bool use_cache, ResumeFn&& resume_block,
                                          BuildFn&& build) const
 {
-    if (nCountRequested == 0 || !m_chainman.IsQuorumTypeEnabled(llmqType, pindexStart)) {
+    if (nCountRequested == 0 || !IsQuorumTypeInUseAt(m_chainman, llmqType, pindexStart)) {
         return {};
     }
 

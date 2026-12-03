@@ -10,6 +10,7 @@
 #include <evo/netinfo.h>
 #include <evo/specialtx.h>
 #include <evo/types.h>
+#include <llmq/params.h>
 #include <primitives/transaction.h>
 #include <tvrf/opkey.h>
 #include <util/std23.h>
@@ -273,12 +274,19 @@ public:
     CScript scriptOperatorPayout;
     uint256 inputsHash; // replay protection
     CBLSSignature sig;
+    //! Authorised by the P-384 operator key (sigP384) instead of the BLS operator key (sig)
+    bool fP384Auth{false};
+    tvrf::EcdsaSig sigP384;
 
     SERIALIZE_METHODS(CProUpServTx, obj)
     {
-        READWRITE(
-                obj.nVersion
-        );
+        // Where the P-384 deployment cannot activate the flag is part of an unknown version
+        const uint16_t auth_flag{Consensus::P384Possible() ? ProTxVersion::P384_AUTH_FLAG : uint16_t{0}};
+        uint16_t ser_version{0};
+        SER_WRITE(obj, ser_version = obj.nVersion | (obj.fP384Auth ? auth_flag : 0));
+        READWRITE(ser_version);
+        SER_READ(obj, obj.nVersion = ser_version & ~auth_flag);
+        SER_READ(obj, obj.fP384Auth = (ser_version & auth_flag) != 0);
         if (obj.nVersion == 0 ||
             obj.nVersion > ProTxVersion::GetMax(/*is_basic_scheme_active=*/true, /*is_extended_addr=*/true)) {
             // unknown version, bail out early
@@ -305,7 +313,11 @@ public:
             }
         }
         if (!std::is_same_v<Stream, SigHashWriter>) {
-            READWRITE(BLSEncoded(const_cast<CBLSSignature&>(obj.sig), ProTxVersion::GetBLSScheme(obj.nVersion)));
+            if (obj.fP384Auth) {
+                READWRITE(obj.sigP384);
+            } else {
+                READWRITE(BLSEncoded(const_cast<CBLSSignature&>(obj.sig), ProTxVersion::GetBLSScheme(obj.nVersion)));
+            }
         }
     }
 
@@ -406,12 +418,19 @@ public:
     uint16_t nReason{REASON_NOT_SPECIFIED};
     uint256 inputsHash; // replay protection
     CBLSSignature sig;
+    //! Authorised by the P-384 operator key (sigP384) instead of the BLS operator key (sig)
+    bool fP384Auth{false};
+    tvrf::EcdsaSig sigP384;
 
     SERIALIZE_METHODS(CProUpRevTx, obj)
     {
-        READWRITE(
-                obj.nVersion
-        );
+        // Where the P-384 deployment cannot activate the flag is part of an unknown version
+        const uint16_t auth_flag{Consensus::P384Possible() ? ProTxVersion::P384_AUTH_FLAG : uint16_t{0}};
+        uint16_t ser_version{0};
+        SER_WRITE(obj, ser_version = obj.nVersion | (obj.fP384Auth ? auth_flag : 0));
+        READWRITE(ser_version);
+        SER_READ(obj, obj.nVersion = ser_version & ~auth_flag);
+        SER_READ(obj, obj.fP384Auth = (ser_version & auth_flag) != 0);
         if (obj.nVersion == 0 ||
             obj.nVersion > ProTxVersion::GetMax(/*is_basic_scheme_active=*/true, /*is_extended_addr=*/true)) {
             // unknown version, bail out early
@@ -423,7 +442,11 @@ public:
                 obj.inputsHash
         );
         if (!std::is_same_v<Stream, SigHashWriter>) {
-            READWRITE(BLSEncoded(const_cast<CBLSSignature&>(obj.sig), ProTxVersion::GetBLSScheme(obj.nVersion)));
+            if (obj.fP384Auth) {
+                READWRITE(obj.sigP384);
+            } else {
+                READWRITE(BLSEncoded(const_cast<CBLSSignature&>(obj.sig), ProTxVersion::GetBLSScheme(obj.nVersion)));
+            }
         }
     }
 
@@ -448,25 +471,41 @@ class CProUpP384Tx
 {
 public:
     static constexpr auto SPECIALTX_TYPE = TRANSACTION_PROVIDER_UPDATE_P384_KEY;
-    static constexpr uint16_t CURRENT_VERSION = 1;
+    //! The version names who authorises the key
+    //! 1: the BLS operator key. Only for a masternode without a P-384 key, and not from the exclusive stage.
+    static constexpr uint16_t VERSION_BLS_AUTH = 1;
+    //! 2: the masternode's current P-384 operator key (a key change by the operator)
+    static constexpr uint16_t VERSION_KEY_AUTH = 2;
+    //! 3: the owner key
+    static constexpr uint16_t VERSION_OWNER_AUTH = 3;
 
-    uint16_t nVersion{CURRENT_VERSION};
+    uint16_t nVersion{VERSION_BLS_AUTH};
     uint256 proTxHash;
     tvrf::OperatorPubKey pubKeyP384;
     uint256 inputsHash; // replay protection
+    //! By the key being registered, in every version
     tvrf::EcdsaSig sigP384;
-    CBLSSignature sig;
+    CBLSSignature sig;            // version 1
+    tvrf::EcdsaSig sigCurrentKey; // version 2
+    std::vector<unsigned char> vchSig; // version 3
 
     SERIALIZE_METHODS(CProUpP384Tx, obj)
     {
         READWRITE(obj.nVersion);
-        if (obj.nVersion != CURRENT_VERSION) {
+        if (obj.nVersion < VERSION_BLS_AUTH || obj.nVersion > VERSION_OWNER_AUTH) {
             // unknown version, bail out early
             return;
         }
         READWRITE(obj.proTxHash, obj.pubKeyP384, obj.inputsHash);
         if (!std::is_same_v<Stream, SigHashWriter>) {
-            READWRITE(obj.sigP384, BLSEncoded(const_cast<CBLSSignature&>(obj.sig), BLSScheme::Basic));
+            READWRITE(obj.sigP384);
+            if (obj.nVersion == VERSION_BLS_AUTH) {
+                READWRITE(BLSEncoded(const_cast<CBLSSignature&>(obj.sig), BLSScheme::Basic));
+            } else if (obj.nVersion == VERSION_KEY_AUTH) {
+                READWRITE(obj.sigCurrentKey);
+            } else {
+                READWRITE(obj.vchSig);
+            }
         }
     }
 

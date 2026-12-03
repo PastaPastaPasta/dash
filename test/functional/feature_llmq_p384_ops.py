@@ -37,7 +37,7 @@ class LLMQP384OperationTest(DashTestFramework):
         self.p384_keys = True
         for args in self.extra_args:
             args.append(f"-vbparams=p384tvrf:0:999999999999:{ACTIVATION_HEIGHT}:10:8:6:5:0")
-            args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}")
+            args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}:1:0:0")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()

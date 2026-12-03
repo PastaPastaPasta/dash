@@ -12,6 +12,7 @@
 #include <versionbits.h>
 
 #include <bls/bls.h>
+#include <llmq/params.h>
 #include <tvrf/tvrf.h>
 #include <unordered_lru_cache.h>
 
@@ -90,7 +91,7 @@ public:
      */
     bool IsTriviallyValid(TxValidationState& state) const;
 
-    [[nodiscard]] bool IsP384() const { return nVersion == P384_VERSION; }
+    [[nodiscard]] bool IsP384() const { return nVersion == P384_VERSION && Consensus::P384Possible(); }
 
     SERIALIZE_METHODS(MNHFTxPayload, obj)
     {

@@ -7,6 +7,7 @@
 
 #include <bls/bls.h>
 
+#include <llmq/params.h>
 #include <primitives/transaction.h>
 #include <tvrf/tvrf.h>
 
@@ -91,7 +92,7 @@ public:
                 READWRITE(obj.creditPoolBalance);
                 if (obj.nVersion >= Version::MERKLE_ROOT_ASSETUNLOCKS) {
                     READWRITE(obj.merkleRootAssetUnlocks);
-                    if (obj.nVersion >= Version::P384_CHAINLOCK) {
+                    if (obj.nVersion >= Version::P384_CHAINLOCK && Consensus::P384Possible()) {
                         READWRITE(COMPACTSIZE(obj.p384BestCLHeightDiff), Span{obj.p384BestCLOutput}, obj.p384BestCLCert);
                     }
                 }

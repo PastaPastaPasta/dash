@@ -128,14 +128,16 @@ public:
         return GetVersion(is_rotation_enabled, is_basic_scheme_active);
     }
 
-    [[nodiscard]] constexpr bool IsP384() const
+    //! Where the P-384 deployment cannot activate, versions 5 and 6 are unknown versions
+    [[nodiscard]] bool IsP384() const
     {
-        return nVersion == P384_NON_INDEXED_QUORUM_VERSION || nVersion == P384_INDEXED_QUORUM_VERSION;
+        return (nVersion == P384_NON_INDEXED_QUORUM_VERSION || nVersion == P384_INDEXED_QUORUM_VERSION) &&
+               Consensus::P384Possible();
     }
-    [[nodiscard]] constexpr bool IsIndexed() const
+    [[nodiscard]] bool IsIndexed() const
     {
         return nVersion == LEGACY_BLS_INDEXED_QUORUM_VERSION || nVersion == BASIC_BLS_INDEXED_QUORUM_VERSION ||
-               nVersion == P384_INDEXED_QUORUM_VERSION;
+               (nVersion == P384_INDEXED_QUORUM_VERSION && Consensus::P384Possible());
     }
     //! The quorum public key in hex, whichever scheme the quorum uses. Empty for a null commitment.
     [[nodiscard]] std::string QuorumPublicKeyString() const

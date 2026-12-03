@@ -37,7 +37,7 @@ class LLMQP384AssetUnlockTest(AssetLocksMixin, DashTestFramework):
         self.set_asset_locks_test_params([
             f"-vbparams=v24:0:999999999999:{V24_HEIGHT}:10:8:6:5:0",
             f"-vbparams=p384tvrf:0:999999999999:{ACTIVATION_HEIGHT}:10:8:6:5:0",
-            f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}",
+            f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}:1:0:0",
         ])
         self.p384_keys = True
         # keep the credit pool to what this test locks and unlocks
@@ -170,11 +170,18 @@ class LLMQP384AssetUnlockTest(AssetLocksMixin, DashTestFramework):
         self.log.info("In the exclusive stage only the P-384 certificate is valid")
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
         self.wait_for_sporks_same()
-        self.generate(node, EXCLUSIVE_HEIGHT - 1 - node.getblockcount())
+        # The BLS quorum signs while it still exists: from the exclusive stage the BLS types are retired
+        self.generate(node, EXCLUSIVE_HEIGHT - 2 - node.getblockcount())
         bls_v2 = self.create_assetunlock(306, COIN, pubkey, version=2)
-        self.assert_rejected(bls_v2, 'bad-assetunlock-bls-exclusive')
         bls_v3, _ = self.create_unlock_v3(306, pubkey, SCHEME_BLS, LLMQ_TEST_PLATFORM)
+        assert self.accept(bls_v2)['allowed'] and self.accept(bls_v3)['allowed']
+        assert 'llmq_test_platform' in node.quorum('list')
+        self.generate(node, 1)
+        self.assert_rejected(bls_v2, 'bad-assetunlock-bls-exclusive')
         self.assert_rejected(bls_v3, 'bad-assetunlock-bls-exclusive')
+        quorum_types = node.quorum('list')
+        assert 'llmq_test_platform' not in quorum_types and 'llmq_test' not in quorum_types
+        assert 'llmq_p384_platform' in quorum_types
         tx, txid = self.create_unlock_v3(306, pubkey, SCHEME_P384, LLMQ_P384_PLATFORM)
         assert_equal(self.mine_unlock(tx, txid)['scheme'], SCHEME_P384)
         self.sync_all()

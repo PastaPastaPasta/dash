@@ -2534,8 +2534,11 @@ bool PeerManagerImpl::AlreadyHave(const CInv& inv)
     case MSG_QUORUM_RECOVERED_SIG:
     // TODO: move it to NetSigning
         return m_llmq_ctx.sigman->AlreadyHave(inv);
-    case MSG_CLSIG:
     case MSG_P384_CLSIG:
+        // An unknown type where the P-384 deployment cannot activate: never asked for
+        if (!Consensus::P384Possible()) return true;
+        [[fallthrough]];
+    case MSG_CLSIG:
         return m_clhandler.AlreadyHave(inv);
     // TODO: move it to NetInstantSend
     case MSG_ISDLOCK:
@@ -3979,6 +3982,14 @@ MessageProcessingResult PeerManagerImpl::ProcessPlatformBanMessage(NodeId node, 
             return ret;
         }
         ret.m_error = MisbehavingError{1};
+        return ret;
+    }
+
+    if (WITH_LOCK(::cs_main, return llmq::GetP384Stage(m_chainman.ActiveTip(), m_chainman)) >= llmq::P384Stage::EXCLUSIVE) {
+        // A ban is signed by a BLS Platform quorum, and a banned evonode is kept out of every
+        // DKG. From the exclusive stage of the P-384 deployment nothing BLS-signed may decide who
+        // sits in a quorum, whatever height the ban names. There is no P-384 form of the message.
+        LogPrintf("PLATFORMBAN -- hash: %s protx_hash: %s refused: BLS quorums are retired\n", hash.ToString(), ban_msg.m_protx_hash.ToString());
         return ret;
     }
 
@@ -5923,6 +5934,12 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                            pfrom.GetId());
         PostProcessMessage(ProcessPlatformBanMessage(pfrom.GetId(), msg_type, vRecv), pfrom.GetId());
 
+        if (msg_type == NetMsgType::P384CLSIG &&
+            (!Consensus::P384Possible() ||
+             WITH_LOCK(::cs_main, return llmq::GetP384BaseStage(m_chainman.ActiveTip(), m_chainman)) < llmq::P384Stage::SHADOW)) {
+            // Before P-384 quorums sign, the message is not read: an unknown message
+            return;
+        }
         if (msg_type == NetMsgType::CLSIG || msg_type == NetMsgType::P384CLSIG) {
             if (m_chainlocks.IsEnabled()) {
                 chainlock::ChainLockSig clsig;

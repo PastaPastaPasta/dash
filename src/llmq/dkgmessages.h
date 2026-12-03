@@ -39,7 +39,7 @@ public:
     tvrf::EcdsaSig p384Sig;
 
 public:
-    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(llmqType); }
+    [[nodiscard]] bool IsP384() const { return Consensus::UsesP384Form(llmqType); }
 
     template <typename Stream>
     inline void SerializeWithoutSig(Stream& s) const
@@ -135,7 +135,7 @@ public:
     explicit CDKGComplaint(const Consensus::LLMQParams& params) :
             badMembers(static_cast<size_t>(params.size)), complainForMembers(static_cast<size_t>(params.size)) {};
 
-    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(llmqType); }
+    [[nodiscard]] bool IsP384() const { return Consensus::UsesP384Form(llmqType); }
 
     SERIALIZE_METHODS(CDKGComplaint, obj)
     {
@@ -192,7 +192,7 @@ public:
     tvrf::EcdsaSig p384Sig;
 
 public:
-    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(llmqType); }
+    [[nodiscard]] bool IsP384() const { return Consensus::UsesP384Form(llmqType); }
 
     SERIALIZE_METHODS(CDKGJustification, obj)
     {
@@ -239,7 +239,7 @@ public:
     tvrf::EcdsaSig p384Sig;
 
 public:
-    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(llmqType); }
+    [[nodiscard]] bool IsP384() const { return Consensus::UsesP384Form(llmqType); }
 
     CDKGPrematureCommitment() = default;
     explicit CDKGPrematureCommitment(const Consensus::LLMQParams& params) :

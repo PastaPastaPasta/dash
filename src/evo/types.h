@@ -21,6 +21,13 @@ enum : uint16_t {
     ExtAddr = 3,
 };
 
+/**
+ * Set in the serialised version of a ProUpServTx or ProUpRevTx that is authorised by the
+ * masternode's P-384 operator key instead of its BLS operator key. The version without the
+ * flag keeps its meaning (address format, encoding).
+ */
+inline constexpr uint16_t P384_AUTH_FLAG{0x100};
+
 /** Get highest permissible ProTx version based on flags set. */
 [[nodiscard]] constexpr uint16_t GetMax(const bool is_basic_scheme_active, const bool is_extended_addr)
 {

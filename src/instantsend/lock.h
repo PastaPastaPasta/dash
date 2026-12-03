@@ -8,6 +8,7 @@
 #include <bls/bls.h>
 #include <consensus/consensus.h>
 #include <serialize.h>
+#include <llmq/params.h>
 #include <tvrf/tvrf.h>
 #include <uint256.h>
 
@@ -43,7 +44,7 @@ struct InstantSendLock {
 
     InstantSendLock() = default;
 
-    [[nodiscard]] bool IsP384() const { return nVersion == P384_VERSION; }
+    [[nodiscard]] bool IsP384() const { return nVersion == P384_VERSION && Consensus::P384Possible(); }
 
     SERIALIZE_METHODS(InstantSendLock, obj)
     {

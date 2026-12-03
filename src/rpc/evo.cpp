@@ -324,6 +324,19 @@ static p384::Scalar ParseP384SecretKey(const std::string& hex_key, const std::st
     return *key;
 }
 
+static CBLSSecretKey ParseBLSSecretKey(const std::string& hexKey, const std::string& paramName);
+
+//! An operator key argument is the BLS operator secret key (32 bytes) or the P-384 one (48 bytes)
+static void ParseOperatorKey(const std::string& hex_key, const std::string& param_name, CBLSSecretKey& bls_key,
+                             std::optional<p384::Scalar>& p384_key)
+{
+    if (hex_key.size() == 2 * p384::SCALAR_SIZE) {
+        p384_key = ParseP384SecretKey(hex_key, param_name);
+    } else {
+        bls_key = ParseBLSSecretKey(hex_key, param_name);
+    }
+}
+
 static CBLSSecretKey ParseBLSSecretKey(const std::string& hexKey, const std::string& paramName)
 {
     CBLSSecretKey secKey;
@@ -1091,7 +1104,7 @@ static UniValue protx_update_service_common_wrapper(const JSONRPCRequest& reques
     typed_request.type = mnType;
     typed_request.pro_tx_hash = ParseHashV(request.params[0], "proTxHash");
     typed_request.net_info.core_p2p = ParseCoreNetInfo(request.params[1], /*optional=*/false);
-    typed_request.operator_key = ParseBLSSecretKey(request.params[2].get_str(), "operatorKey");
+    ParseOperatorKey(request.params[2].get_str(), "operatorKey", typed_request.operator_key, typed_request.p384_operator_key);
 
     size_t paramIdx{3};
     if (mnType == MnType::Evo) {
@@ -1233,7 +1246,7 @@ static RPCHelpMan protx_revoke()
 
             interfaces::ProviderRevokeRequest typed_request;
             typed_request.pro_tx_hash = ParseHashV(request.params[0], "proTxHash");
-            typed_request.operator_key = ParseBLSSecretKey(request.params[1].get_str(), "operatorKey");
+            ParseOperatorKey(request.params[1].get_str(), "operatorKey", typed_request.operator_key, typed_request.p384_operator_key);
             if (!request.params[2].isNull()) {
                 const int32_t nReason{request.params[2].getInt<int>()};
                 if (nReason < 0 || nReason > CProUpRevTx::REASON_LAST) {
@@ -1260,7 +1273,12 @@ static RPCHelpMan protx_update_p384_key()
         "\nCreates and sends a ProUpP384Tx to the network. This registers or replaces the P-384 operator key\n"
         "of the masternode, which it uses in quorums that sign with the P-384 threshold VRF. The node itself\n"
         "must be started with the same secret key in -masternodep384privkey. Only valid once the p384tvrf\n"
-        "deployment is active.\n" +
+        "deployment is active.\n"
+        "\"operatorKey\" names who authorises it: the BLS operator secret key (only for a masternode without a\n"
+        "P-384 key, and only before the deployment's exclusive stage), the masternode's current P-384 operator\n"
+        "secret key (a key change), or the word \"owner\" (the owner key must be in the wallet).\n"
+        "\"protx update_service\" and \"protx revoke\" take the P-384 operator secret key as \"operatorKey\" too,\n"
+        "and from the exclusive stage nothing else.\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
             GetRpcArg("proTxHash"),
@@ -1285,7 +1303,11 @@ static RPCHelpMan protx_update_p384_key()
             interfaces::ProviderP384KeyRequest typed_request;
             typed_request.pro_tx_hash = ParseHashV(request.params[0], "proTxHash");
             typed_request.p384_key = ParseP384SecretKey(request.params[1].get_str(), "p384Key");
-            typed_request.operator_key = ParseBLSSecretKey(request.params[2].get_str(), "operatorKey");
+            if (request.params[2].get_str() == "owner") {
+                typed_request.owner_auth = true;
+            } else {
+                ParseOperatorKey(request.params[2].get_str(), "operatorKey", typed_request.operator_key, typed_request.current_p384_key);
+            }
             typed_request.fee_source = ParseFeeSource(request.params[3]);
             if (!request.params[4].isNull()) {
                 typed_request.submit = ParseBoolV(request.params[4], "submit");

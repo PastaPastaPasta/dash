@@ -210,12 +210,22 @@ static std::optional<CChainParams::P384Delays> ReadP384DelaysArg(const ArgsManag
 
     const std::vector<std::string> parts{SplitString(args.GetArg("-p384tvrfdelays", ""), ':')};
     CChainParams::P384Delays delays{};
-    if (parts.size() != 3 || !ParseInt32(parts[0], &delays.dkg) || !ParseInt32(parts[1], &delays.signing) ||
-        !ParseInt32(parts[2], &delays.exclusive)) {
-        throw std::runtime_error("-p384tvrfdelays malformed, expecting <dkg>:<signing>:<exclusive>");
+    if ((parts.size() != 3 && parts.size() != 6) || !ParseInt32(parts[0], &delays.dkg) ||
+        !ParseInt32(parts[1], &delays.signing) || !ParseInt32(parts[2], &delays.exclusive)) {
+        throw std::runtime_error("-p384tvrfdelays malformed, expecting <dkg>:<signing>:<exclusive>[:<period>:<keypercent>:<quorums>]");
     }
     if (delays.dkg < 0 || delays.signing < delays.dkg || (delays.exclusive >= 0 && delays.exclusive < delays.signing)) {
         throw std::runtime_error("-p384tvrfdelays must satisfy 0 <= dkg <= signing, and signing <= exclusive unless exclusive is negative (never)");
+    }
+    if (parts.size() == 6) {
+        int32_t period{0}, key_percent{0}, needs_quorums{0};
+        if (!ParseInt32(parts[3], &period) || !ParseInt32(parts[4], &key_percent) || !ParseInt32(parts[5], &needs_quorums) ||
+            period < 1 || key_percent < 0 || key_percent > 100 || needs_quorums < 0 || needs_quorums > 1) {
+            throw std::runtime_error("-p384tvrfdelays: the switch rule must satisfy period >= 1, 0 <= keypercent <= 100, quorums 0 or 1");
+        }
+        delays.switch_period = period;
+        delays.switch_key_percent = key_percent;
+        delays.switch_needs_quorums = needs_quorums == 1;
     }
     LogPrintf("Setting P-384 threshold VRF delays to dkg=%d, signing=%d, exclusive=%d\n", delays.dkg, delays.signing, delays.exclusive);
     return delays;
@@ -355,6 +365,7 @@ void SelectParams(const ChainType chain)
 {
     SelectBaseParams(chain);
     globalChainParams = CreateChainParams(gArgs, chain);
+    Consensus::g_p384_possible = globalChainParams->GetConsensus().llmqTypeChainLocksP384 != Consensus::LLMQType::LLMQ_NONE;
 }
 
 void SetupChainParamsOptions(ArgsManager& argsman)
@@ -367,7 +378,7 @@ void SetupChainParamsOptions(ArgsManager& argsman)
     argsman.AddArg("-highsubsidyfactor=<n>", "The factor to multiply the normal block subsidy by while in the highsubsidyblocks window of a chain (default: 1, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqchainlocks=<quorum name>", "Override the default LLMQ type used for ChainLocks. Allows using ChainLocks with smaller LLMQs. (default: llmq_devnet, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-p384tvrfactivation=<height>", "The P-384 threshold VRF deployment (p384tvrf) is active from the block at this height. Every node of the devnet must use the same value. (default: never, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
-    argsman.AddArg("-p384tvrfdelays=<dkg>:<signing>:<exclusive>", "Blocks after the activation of p384tvrf at which P-384 quorums start their DKG, start signing next to the BLS quorums, and become the only accepted signers (negative: never). (default: 48:144:-1 on devnet, 48:96:-1 on regtest; devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-p384tvrfdelays=<dkg>:<signing>:<exclusive>[:<period>:<keypercent>:<quorums>]", "Blocks after the activation of p384tvrf at which P-384 quorums start their DKG, start signing next to the BLS quorums, and at the earliest become the only accepted signers (negative: never). The last stage starts <period> blocks after the first check, made every <period> blocks, that finds <keypercent> of the valid masternodes with a registered P-384 key and (<quorums> = 1) every P-384 quorum type with its full set of quorums. (default: 48:144:-1:24:80:1 on devnet, 48:96:-1:24:80:1 on regtest; devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqdevnetparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_DEVNET quorum (devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqinstantsenddip0024=<quorum name>", "Override the default LLMQ type used for InstantSendDIP0024. (default: llmq_devnet_dip0024, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqplatform=<quorum name>", "Override the default LLMQ type used for Platform. (default: llmq_devnet_platform, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);

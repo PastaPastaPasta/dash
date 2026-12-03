@@ -1693,7 +1693,22 @@ const std::vector<RPCResult> RPCHelpForDeployment{
         {RPCResult::Type::NUM, "keys_height", "first block at which masternodes can register P-384 operator keys"},
         {RPCResult::Type::NUM, "dkg_height", "first block at which the P-384 quorum types run their DKG"},
         {RPCResult::Type::NUM, "signing_height", "first block at which P-384 quorums sign next to the BLS quorums"},
-        {RPCResult::Type::NUM, "exclusive_height", /*optional=*/true, "first block at which only P-384 signatures are accepted (absent: never)"},
+        {RPCResult::Type::NUM, "exclusive_height", /*optional=*/true, "first block at which only P-384 signatures are accepted (absent: never, or not decided by the chain yet)"},
+        {RPCResult::Type::OBJ, "exclusive_rule", /*optional=*/true, "the rule by which the chain decides the start of the exclusive stage (absent: the stage never starts)",
+        {
+            {RPCResult::Type::NUM, "earliest_height", "the stage does not start below this height"},
+            {RPCResult::Type::NUM, "period", "the chain is checked every this many blocks, and the stage starts this many blocks after the first check that passes"},
+            {RPCResult::Type::NUM, "key_percent", "percentage of the valid masternodes that must hold a registered P-384 operator key"},
+            {RPCResult::Type::BOOL, "needs_quorums", "whether every P-384 quorum type must have its full set of mined quorums"},
+            {RPCResult::Type::NUM, "next_check_after_height", /*optional=*/true, "the block after which the chain is checked next (absent once decided)"},
+            {RPCResult::Type::NUM, "valid_masternodes", /*optional=*/true, "valid masternodes at this block (only for the chain tip)"},
+            {RPCResult::Type::NUM, "masternodes_with_key", /*optional=*/true, "of those, with a registered P-384 operator key"},
+            {RPCResult::Type::OBJ_DYN, "quorums", /*optional=*/true, "mined/needed quorums of each P-384 quorum type",
+            {
+                {RPCResult::Type::STR, "name", "mined/needed"},
+            }},
+            {RPCResult::Type::BOOL, "would_pass", /*optional=*/true, "whether a check after this block would pass"},
+        }},
     }},
 };
 
@@ -1744,7 +1759,35 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
         stages.pushKV("dkg_height", *p384_activation + consensus.nP384DkgDelay);
         stages.pushKV("signing_height", *p384_activation + consensus.nP384SigningDelay);
         if (consensus.nP384ExclusiveDelay >= 0) {
-            stages.pushKV("exclusive_height", *p384_activation + consensus.nP384ExclusiveDelay);
+            // The exclusive stage starts where the chain decides it, not at a height alone
+            const auto exclusive_height{llmq::GetP384ExclusiveHeight(blockindex, chainman)};
+            UniValue rule(UniValue::VOBJ);
+            rule.pushKV("earliest_height", *p384_activation + consensus.nP384ExclusiveDelay);
+            rule.pushKV("period", consensus.nP384SwitchPeriod);
+            rule.pushKV("key_percent", consensus.nP384SwitchKeyPercent);
+            rule.pushKV("needs_quorums", consensus.fP384SwitchNeedsQuorums);
+            if (exclusive_height) {
+                stages.pushKV("exclusive_height", *exclusive_height);
+            } else if (const auto next{llmq::GetP384NextSwitchCheckHeight(blockindex, chainman)}) {
+                rule.pushKV("next_check_after_height", *next);
+            }
+            if (const EvoChainState* const evo{chainman.ActiveEvoIfLoaded()};
+                evo != nullptr && blockindex == chainman.ActiveChain().Tip()) {
+                // What a check would find now
+                const auto check{llmq::EvaluateP384Switch(evo->dmnman->GetListAtChainTip(), blockindex,
+                                                          *evo->quorum_block_processor, consensus)};
+                rule.pushKV("valid_masternodes", check.valid_masternodes);
+                rule.pushKV("masternodes_with_key", check.keyed_masternodes);
+                UniValue quorums(UniValue::VOBJ);
+                for (const auto& entry : check.quorums) {
+                    if (const auto llmq_params{Params().GetLLMQ(entry.type)}) {
+                        quorums.pushKV(std::string{llmq_params->name}, strprintf("%d/%d", entry.mined, entry.needed));
+                    }
+                }
+                rule.pushKV("quorums", quorums);
+                rule.pushKV("would_pass", check.passed);
+            }
+            stages.pushKV("exclusive_rule", rule);
         }
         UniValue entry{softforks[p384_name]};
         entry.pushKV("stages", stages);

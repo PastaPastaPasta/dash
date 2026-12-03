@@ -3613,6 +3613,24 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     if (this == &m_chainman.ActiveChainstate()) {
         m_special_tx.ResetPlatformBans(blockConnecting, *pindexNew);
     }
+    if (m_mempool && llmq::IsP384DeploymentPossible(m_chainman.GetConsensus()) &&
+        llmq::GetP384Stage(pindexNew, m_chainman) >= llmq::P384Stage::EXCLUSIVE &&
+        llmq::GetP384Stage(pindexNew->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE) {
+        // The next block is the first of the exclusive stage. A special transaction that was
+        // valid until now and is not any more (authorised or signed with BLS) must not reach a
+        // block template.
+        const SpecialTxRules rules{GetSpecialTxRules(pindexNew, m_chainman)};
+        std::vector<CTransactionRef> retired;
+        for (const auto& entry : m_mempool->mapTx) {
+            if (entry.GetTx().nType == TRANSACTION_NORMAL) continue;
+            if (TxValidationState tx_state; !m_special_tx.CheckSpecialTx(entry.GetTx(), pindexNew, rules, CoinsTip(), /*check_sigs=*/false, tx_state)) {
+                retired.push_back(entry.GetSharedTx());
+            }
+        }
+        for (const auto& tx : retired) {
+            m_mempool->removeRecursive(*tx, MemPoolRemovalReason::CONFLICT);
+        }
+    }
 
     const auto time_6{SteadyClock::now()};
     m_chainman.time_post_connect += time_6 - time_5;
@@ -6901,10 +6919,23 @@ bool ChainstateManager::IsSnapshotActiveAndUnvalidated() const
     return m_snapshot_chainstate && m_active_chainstate == m_snapshot_chainstate.get() && !IsSnapshotValidated();
 }
 
-bool ChainstateManager::IsQuorumTypeEnabled(const Consensus::LLMQType llmqType,
-                                            const CBlockIndex* pindexPrev,
+bool ChainstateManager::IsQuorumTypeEnabled(const Consensus::LLMQType llmqType, const CBlockIndex* pindexPrev,
                                             std::optional<bool> optDIP0024IsActive,
                                             std::optional<bool> optHaveDIP0024Quorums) const
+{
+    if (!IsQuorumTypeEnabledBeforeP384Switch(llmqType, pindexPrev, optDIP0024IsActive, optHaveDIP0024Quorums)) return false;
+    if (Consensus::IsLLMQTypeP384(llmqType) || !llmq::IsP384DeploymentPossible(GetConsensus())) return true;
+    // From the exclusive stage a BLS quorum type is retired: it runs no DKG, its commitments are
+    // not mined, and it has no active quorums. A forged BLS commitment could otherwise mark
+    // honest masternodes as invalid members, and PoSe would remove them from the P-384 quorums.
+    // Quorums and signatures of blocks before that stage stay verifiable at those blocks.
+    return llmq::GetP384Stage(pindexPrev, *this) < llmq::P384Stage::EXCLUSIVE;
+}
+
+bool ChainstateManager::IsQuorumTypeEnabledBeforeP384Switch(const Consensus::LLMQType llmqType,
+                                                            const CBlockIndex* pindexPrev,
+                                                            std::optional<bool> optDIP0024IsActive,
+                                                            std::optional<bool> optHaveDIP0024Quorums) const
 {
     // A parentless block index (i.e. genesis) has no prior height at which any LLMQ type could
     // have activated, so nothing is enabled. This matches the behaviour before pindexPrev was
@@ -6959,9 +6990,9 @@ bool ChainstateManager::IsQuorumTypeEnabled(const Consensus::LLMQType llmqType,
         // not supported with P-384.
         const auto params{GetParams().GetLLMQ(llmqType)};
         if (!params || params->is_single_member()) return false;
-        if (llmq::GetP384Stage(pindexPrev, *this) < llmq::P384Stage::DKG) return false;
-        return IsQuorumTypeEnabled(llmq::GetBLSTwin(llmqType, GetConsensus()), pindexPrev, optDIP0024IsActive,
-                                   optHaveDIP0024Quorums);
+        if (llmq::GetP384BaseStage(pindexPrev, *this) < llmq::P384Stage::DKG) return false;
+        return IsQuorumTypeEnabledBeforeP384Switch(llmq::GetBLSTwin(llmqType, GetConsensus()), pindexPrev,
+                                                   optDIP0024IsActive, optHaveDIP0024Quorums);
     }
 
     default:

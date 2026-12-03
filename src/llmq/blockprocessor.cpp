@@ -8,6 +8,7 @@
 #include <evo/evodb.h>
 #include <evo/specialtx.h>
 #include <llmq/commitment.h>
+#include <llmq/p384_stage.h>
 #include <llmq/utils.h>
 #include <util/check.h>
 #include <util/helpers.h>
@@ -235,6 +236,14 @@ bool CQuorumBlockProcessor::ProcessBlock(Chainstate& chainstate, const CBlock& b
         if (IsQuorumRotationEnabled(params, pindex)) {
             LogPrintf("[ProcessBlock] h[%d] numCommitmentsRequired[%d] numCommitmentsInNewBlock[%d]\n", pindex->nHeight, numCommitmentsRequired, numCommitmentsInNewBlock);
         }
+    }
+
+    // A BLS quorum whose DKG started before the exclusive stage of the P-384 deployment does not
+    // get its commitment mined in that stage: nothing BLS-signed may change the masternode list.
+    if (IsP384DeploymentPossible(m_chainman.GetConsensus()) &&
+        std::ranges::any_of(qcs, [](const auto& entry) { return !Consensus::IsLLMQTypeP384(entry.first); }) &&
+        GetP384Stage(pindex->pprev, m_chainman) >= P384Stage::EXCLUSIVE) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-qc-retired");
     }
 
     // ProcessCommitment accepts a commitment identical to the stored one, so

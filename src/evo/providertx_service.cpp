@@ -363,6 +363,35 @@ void SignPayload(const CMutableTransaction& tx, Payload& payload, const CBLSSecr
     payload.sig = key.Sign(::SerializeSigHash(payload));
 }
 
+//! Authorise an operator's transaction with the P-384 operator key if one is given, else with the BLS key
+template <typename Payload>
+void SignOperatorPayload(const CMutableTransaction& tx, Payload& payload, const CBLSSecretKey& bls_key,
+                         const std::optional<p384::Scalar>& p384_key)
+{
+    if (!p384_key) return SignPayload(tx, payload, bls_key);
+    payload.fP384Auth = true;
+    UpdateInputsHash(tx, payload);
+    payload.sigP384 = tvrf::SignEcdsa(*p384_key, ::SerializeSigHash(payload));
+}
+
+//! Whether the key an operator's transaction is to be authorised with is the masternode's
+std::optional<ProviderTxError> CheckOperatorKey(const CDeterministicMN& dmn, const CBLSSecretKey& bls_key,
+                                                const std::optional<p384::Scalar>& p384_key)
+{
+    if (p384_key) {
+        if (dmn.pdmnState->pubKeyOperatorP384 != tvrf::OperatorPubKey{p384::Point::MulGen(*p384_key)}) {
+            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                         "the P-384 operator key does not belong to the registered P-384 public key");
+        }
+        return std::nullopt;
+    }
+    if (bls_key.GetPublicKey() != dmn.pdmnState->pubKeyOperator.Get()) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     "the operator key does not belong to the registered public key");
+    }
+    return std::nullopt;
+}
+
 using MutableTxResult = std::variant<CMutableTransaction, ProviderTxError>;
 
 template <typename Payload>
@@ -939,7 +968,7 @@ ProviderTxResult<ProviderTxSubmission> UpdateService(node::NodeContext& node, Wa
     if (!IsValidMnType(request.type)) {
         return Error(ProviderTxErrorCode::INVALID_PARAMETER, "invalid masternode type");
     }
-    if (!request.operator_key.IsValid()) {
+    if (!request.p384_operator_key && !request.operator_key.IsValid()) {
         return Error(ProviderTxErrorCode::INVALID_PARAMETER, "operatorKey must be a valid BLS secret key");
     }
     if (auto error{CheckDestination(request.operator_payout, "operator payout")}) return *error;
@@ -957,10 +986,7 @@ ProviderTxResult<ProviderTxSubmission> UpdateService(node::NodeContext& node, Wa
                      strprintf("masternode with proTxHash %s is not a %s", request.pro_tx_hash.ToString(),
                                GetMnType(request.type).description));
     }
-    if (request.operator_key.GetPublicKey() != dmn->pdmnState->pubKeyOperator.Get()) {
-        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
-                     "the operator key does not belong to the registered public key");
-    }
+    if (auto error{CheckOperatorKey(*dmn, request.operator_key, request.p384_operator_key)}) return *error;
 
     CProUpServTx payload;
     payload.proTxHash = request.pro_tx_hash;
@@ -993,7 +1019,7 @@ ProviderTxResult<ProviderTxSubmission> UpdateService(node::NodeContext& node, Wa
     auto funded_result{Fund(wallet, std::move(tx), payload, fund_destination)};
     if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
     tx = std::get<CMutableTransaction>(std::move(funded_result));
-    SignPayload(tx, payload, request.operator_key);
+    SignOperatorPayload(tx, payload, request.operator_key, request.p384_operator_key);
     SetTxPayload(tx, payload);
     return Finish(node, wallet, tx, request.submit);
 }
@@ -1084,7 +1110,7 @@ ProviderTxResult<ProviderTxSubmission> UpdateRegistrar(node::NodeContext& node, 
 
 ProviderTxResult<ProviderTxSubmission> Revoke(node::NodeContext& node, Wallet& wallet, const ProviderRevokeRequest& request)
 {
-    if (!request.operator_key.IsValid()) {
+    if (!request.p384_operator_key && !request.operator_key.IsValid()) {
         return Error(ProviderTxErrorCode::INVALID_PARAMETER, "operatorKey must be a valid BLS secret key");
     }
     if (request.reason > CProUpRevTx::REASON_LAST) {
@@ -1100,10 +1126,7 @@ ProviderTxResult<ProviderTxSubmission> Revoke(node::NodeContext& node, Wallet& w
         return Error(ProviderTxErrorCode::INVALID_PARAMETER,
                      strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
     }
-    if (request.operator_key.GetPublicKey() != dmn->pdmnState->pubKeyOperator.Get()) {
-        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
-                     "the operator key does not belong to the registered public key");
-    }
+    if (auto error{CheckOperatorKey(*dmn, request.operator_key, request.p384_operator_key)}) return *error;
 
     CProUpRevTx payload;
     payload.proTxHash = request.pro_tx_hash;
@@ -1124,7 +1147,7 @@ ProviderTxResult<ProviderTxSubmission> Revoke(node::NodeContext& node, Wallet& w
     auto funded_result{Fund(wallet, std::move(tx), payload, fund_destination)};
     if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
     tx = std::get<CMutableTransaction>(std::move(funded_result));
-    SignPayload(tx, payload, request.operator_key);
+    SignOperatorPayload(tx, payload, request.operator_key, request.p384_operator_key);
     SetTxPayload(tx, payload);
     return Finish(node, wallet, tx, request.submit);
 }
@@ -1132,7 +1155,7 @@ ProviderTxResult<ProviderTxSubmission> Revoke(node::NodeContext& node, Wallet& w
 ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, Wallet& wallet,
                                                        const ProviderP384KeyRequest& request)
 {
-    if (!request.operator_key.IsValid()) {
+    if (!request.owner_auth && !request.current_p384_key && !request.operator_key.IsValid()) {
         return Error(ProviderTxErrorCode::INVALID_PARAMETER, "operatorKey must be a valid BLS secret key");
     }
     if (request.p384_key.IsZero()) {
@@ -1147,12 +1170,20 @@ ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, 
         return Error(ProviderTxErrorCode::INVALID_PARAMETER,
                      strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
     }
-    if (request.operator_key.GetPublicKey() != dmn->pdmnState->pubKeyOperator.Get()) {
-        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
-                     "the operator key does not belong to the registered public key");
+    if (request.owner_auth) {
+        if (!wallet.isSpendable(GetScriptForDestination(PKHash{dmn->pdmnState->keyIDOwner}))) {
+            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                         strprintf("Private key for owner address %s not found in your wallet",
+                                   EncodeDestination(PKHash{dmn->pdmnState->keyIDOwner})));
+        }
+    } else if (auto error{CheckOperatorKey(*dmn, request.operator_key, request.current_p384_key)}) {
+        return *error;
     }
 
     CProUpP384Tx payload;
+    payload.nVersion = request.owner_auth         ? CProUpP384Tx::VERSION_OWNER_AUTH
+                       : request.current_p384_key ? CProUpP384Tx::VERSION_KEY_AUTH
+                                                  : CProUpP384Tx::VERSION_BLS_AUTH;
     payload.proTxHash = request.pro_tx_hash;
     payload.pubKeyP384 = tvrf::OperatorPubKey{p384::Point::MulGen(request.p384_key)};
 
@@ -1162,7 +1193,12 @@ ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, 
         return *error;
     }
 
-    if (auto error{RequireV19ForOperatorSignature(chain_snapshot)}) return *error;
+    if (payload.nVersion == CProUpP384Tx::VERSION_BLS_AUTH) {
+        if (auto error{RequireV19ForOperatorSignature(chain_snapshot)}) return *error;
+    }
+
+    // The fee is computed before the transaction is signed, so the signature must have its size
+    if (payload.nVersion == CProUpP384Tx::VERSION_OWNER_AUTH) payload.vchSig.resize(CPubKey::COMPACT_SIGNATURE_SIZE);
 
     CMutableTransaction tx;
     tx.nVersion = 3;
@@ -1173,7 +1209,16 @@ ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, 
     UpdateInputsHash(tx, payload);
     const uint256 sig_hash{::SerializeSigHash(payload)};
     payload.sigP384 = tvrf::SignEcdsa(request.p384_key, sig_hash);
-    payload.sig = request.operator_key.Sign(sig_hash);
+    if (payload.nVersion == CProUpP384Tx::VERSION_OWNER_AUTH) {
+        payload.vchSig.clear();
+        if (!wallet.signSpecialTxPayload(sig_hash, dmn->pdmnState->keyIDOwner, payload.vchSig)) {
+            return Error(ProviderTxErrorCode::INTERNAL_ERROR, "failed to sign special tx");
+        }
+    } else if (payload.nVersion == CProUpP384Tx::VERSION_KEY_AUTH) {
+        payload.sigCurrentKey = tvrf::SignEcdsa(*request.current_p384_key, sig_hash);
+    } else {
+        payload.sig = request.operator_key.Sign(sig_hash);
+    }
     SetTxPayload(tx, payload);
     return Finish(node, wallet, tx, request.submit);
 }
