@@ -728,6 +728,7 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
             dmn && proTx.authType == CProUpAttTx::AUTH_OPERATOR) {
             newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
         }
+        if (proTx.nAuthExpiry > 0) m_att_update_expiry.emplace(tx_hash, proTx.nAuthExpiry);
     }
 }
 
@@ -862,6 +863,7 @@ void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
         auto proTx = *Assert(GetTxPayload<CProUpAttTx>(tx));
         eraseProTxRef(proTx.proTxHash, tx_hash);
+        m_att_update_expiry.erase(tx_hash);
     }
 }
 
@@ -1438,6 +1440,18 @@ void CTxMemPool::removeExpiredAssetUnlock(int nBlockHeight)
         }
     }
     for (const auto& tx : entries) {
+        removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
+    }
+}
+
+void CTxMemPool::removeExpiredAttestationUpdates(int nBlockHeight)
+{
+    AssertLockHeld(cs);
+    std::vector<CTransactionRef> expired;
+    for (const auto& [tx_hash, expiry_height] : m_att_update_expiry) {
+        if (expiry_height <= nBlockHeight) expired.push_back(get(tx_hash));
+    }
+    for (const auto& tx : expired) {
         removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
     }
 }

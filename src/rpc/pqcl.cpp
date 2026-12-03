@@ -375,7 +375,7 @@ std::optional<int32_t> CheckJournalAgainstChain(const NodeContext& node, pqattes
     if (const auto holder{pqattest::FindAttestationKeyHolder(tip_list, key.GetId())}; holder && !stale) {
         const auto* const registered{holder->pdmnState->attKeys.Get(static_cast<uint8_t>(key.GetScheme()))};
         stale = !key.HasManagementRecord(pqattest::PopHash(pqattest::ChainId(EnsureChainman(node).GetConsensus()),
-                                                           holder->proTxHash, *Assert(registered)));
+                                                           holder->proTxHash, *CHECK_NONFATAL(registered)));
     }
     if (stale && !key.GetInfo().journal_lost) {
         key.DisableManagement();

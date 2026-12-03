@@ -556,6 +556,20 @@ class PQCLNetworkTest(PQCLTestFramework):
                                 registration, authorization, self.fee_addr)
         assert_raises_rpc_error(-8, "expiry_height must be above the tip", departed.get_node(self).pqcl, "authorize",
                                 registration, node0.getblockcount() + 5000)
+        # An update that waits in the mempool until no block can take it is dropped there, and
+        # does not keep the next one out
+        authorization = departed.get_node(self).pqcl("authorize", registration, node0.getblockcount() + 2)
+        waiting = node0.protx("pqcl_register", departed.proTxHash, registration, authorization, self.fee_addr)
+        self.mine(1)
+        assert waiting in node0.getrawmempool()
+        assert_raises_rpc_error(-26, "protx-dup", node0.protx, "pqcl_register", departed.proTxHash, registration,
+                                departed.get_node(self).pqcl("authorize", registration), self.fee_addr)
+        self.mine(1)
+        assert waiting not in node0.getrawmempool()
+        node0.protx("pqcl_register", departed.proTxHash, registration,
+                    departed.get_node(self).pqcl("authorize", registration), self.fee_addr)
+        self.mine_transactions()
+        keys[departed.proTxHash] = expiring_key
 
         self.log.info("A masternode registered after the freeze gets no seat")
         newcomer = self.dynamically_prepare_masternode(len(self.nodes) + 2)

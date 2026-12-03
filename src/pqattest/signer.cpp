@@ -52,6 +52,7 @@ void Signer::Attest(const CBlockIndex& tip)
     // this node as a masternode (banned, revoked, another operator key, gone) is decided by keys
     // the attestation key does not answer to, so it is not asked.
     bool member{false};
+    bool attested{false};
     std::string outcome;
     for (const QuorumMember& seat : quorum->members) {
         const CAttestationKey& registered{*seat.key};
@@ -73,9 +74,10 @@ void Signer::Attest(const CBlockIndex& tip)
         const SignError error{m_keystore.SignAttestation(*key, registered, ChainId(m_chainman.GetConsensus()), tip.nHeight,
                                                          tip.GetBlockHash(), attestation.vchSig)};
         if (error != SignError::OK) {
-            outcome = strprintf("not signed: %s", SignErrorString(error));
+            if (!attested) outcome = strprintf("not signed: %s", SignErrorString(error));
             continue;
         }
+        attested = true;
         outcome = "attested";
         MessageProcessingResult result{m_manager.ProcessAttestation(/*from=*/-1, attestation)};
         if (m_relay) m_relay(std::move(result));
@@ -87,7 +89,7 @@ void Signer::Attest(const CBlockIndex& tip)
                                : strprintf("member of the quorum, but key %s is not in this node's keystore",
                                            quorum->members[seat].key->GetId().ToString()));
     }
-    if (outcome == "attested") {
+    if (attested) {
         LOCK(m_mutex);
         m_last_height = tip.nHeight;
         m_last_hash = tip.GetBlockHash();
