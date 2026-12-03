@@ -23,6 +23,8 @@ One run per signature scheme (--scheme=mldsa65 or --scheme=xmss):
 - a light client gets the keys a list entry names by id.
 """
 
+import os
+
 from test_framework.messages import (
     CInv,
     MSG_PQCL_ATT,
@@ -46,8 +48,9 @@ from test_framework.util import (
 QUORUM_SIZE = 4
 THRESHOLD = 3
 CYCLE = 8
-ENFORCE_DELAY = 60
 MIN_ACTIVATION_HEIGHT = 250
+# A height of the chain parameters, whenever the version bit locks in
+ENFORCE_HEIGHT = 340
 
 
 class CollectingPeer(P2PInterface):
@@ -97,11 +100,13 @@ class PQCLTest(PQCLTestFramework):
     def setup_network(self):
         common = [
             f"-vbparams=pqcl:{self.mocktime}:999999999999:{MIN_ACTIVATION_HEIGHT}:10:8:6:5:0",
-            f"-pqclparams={self.options.scheme}:{QUORUM_SIZE}:{THRESHOLD}:{CYCLE}:{ENFORCE_DELAY}",
+            f"-pqclparams={self.options.scheme}:{QUORUM_SIZE}:{THRESHOLD}:{CYCLE}:{ENFORCE_HEIGHT}",
             "-debug=pqcl", "-debug=chainlocks",
         ]
         for args in self.extra_args:
             args.extend(common)
+        self.alert_file = os.path.join(self.options.tmpdir, "alert.txt")
+        self.extra_args[0].append(f"-alertnotify=echo %s > {self.alert_file}")
         super().setup_network()
 
     def run_test(self):
@@ -132,6 +137,9 @@ class PQCLTest(PQCLTestFramework):
         status = node0.pqcl("status")
         assert not status["active"] and not status["enforced"]
         assert_equal(status["stages"]["activationHeight"], None)
+        assert_equal(status["stages"]["enforcementHeight"], None)
+        assert_equal(status["configuredEnforcementHeight"], ENFORCE_HEIGHT)
+        assert_equal(status["configuredFreezeHeight"], None)
         assert not softfork_active(node0, "pqcl")
         assert_equal(node0.pqcl("status")["scheme"], self.options.scheme)
         self.register_key(self.mninfo[0], expect_error="bad-proupatt-too-early")
@@ -154,7 +162,9 @@ class PQCLTest(PQCLTestFramework):
         assert status["active"] and not status["enforced"] and not status["frozen"]
         activation = status["stages"]["activationHeight"]
         enforcement = status["stages"]["enforcementHeight"]
-        assert_equal(enforcement, activation + ENFORCE_DELAY)
+        # Not a distance from the activation, which miners decide
+        assert_equal(enforcement, ENFORCE_HEIGHT)
+        assert_greater_than(enforcement, activation)
         assert_equal(status["stages"]["freezeHeight"], None)
         assert_equal(status["registeredKeys"], 0)
 
@@ -169,29 +179,40 @@ class PQCLTest(PQCLTestFramework):
             assert_equal(registered[0]["keyId"], keys[mn.proTxHash]["keyId"])
             assert_equal(registered[0]["scheme"], self.options.scheme)
             assert_equal(registered[0]["pubKey"], keys[mn.proTxHash]["pubKey"])
+            assert_equal(registered[0]["startHeight"], keys[mn.proTxHash]["startHeight"])
+            assert_greater_than(registered[0]["registeredHeight"], activation)
             assert "attestationKeysFrozen" not in info["state"]
         assert "attestationKeys" not in node0.protx("info", self.mninfo[3].proTxHash)["state"]
         assert_equal(node0.pqcl("status")["registeredKeys"], THRESHOLD)
 
-        self.log.info("A key is registered once on a chain: its signer and the chain both refuse a second time")
+        self.log.info("A key sits in one slot at a time: its signer and the chain both refuse a second one")
         first = self.mninfo[0]
-        assert_raises_rpc_error(-8, "has been registered on this chain before", first.get_node(self).pqcl,
+        assert_raises_rpc_error(-8, "This key is registered for masternode", first.get_node(self).pqcl,
                                 "registration", first.proTxHash, keys[first.proTxHash]["keyId"])
         assert_raises_rpc_error(-1, "bad-proupatt-dup-key", node0.protx, "pqcl_register", first.proTxHash,
                                 keys[first.proTxHash]["registration"], first.keyOperator, self.fee_addr)
         self.log.info("A registration needs the operator key of its masternode")
         other = self.mninfo[3]
-        new_key = other.get_node(self).pqcl("keygen", self.options.scheme, 10)
-        registration = other.get_node(self).pqcl("registration", other.proTxHash, new_key["keyId"])
-        # Until it is on the chain, asking again gives an XMSS key's registration back as it was
-        # (and spends no further leaf) with the start height it was given. ML-DSA signatures
-        # differ from one call to the next.
-        repeated = other.get_node(self).pqcl("registration", other.proTxHash, new_key["keyId"])
-        assert_equal(repeated["startHeight"], registration["startHeight"])
         if self.options.scheme == "xmss":
-            assert_equal(repeated, registration)
-            assert_raises_rpc_error(-8, "bound to start height", other.get_node(self).pqcl, "registration",
-                                    other.proTxHash, new_key["keyId"], registration["startHeight"] + 1)
+            # The height an XMSS key's first one-time key stands for is fixed when the key is made
+            assert_raises_rpc_error(-8, "start_height must not be negative", other.get_node(self).pqcl, "keygen",
+                                    "xmss", 10, 2, -1)
+            new_key = other.get_node(self).pqcl("keygen", "xmss", 10, 2, node0.getblockcount() + 5)
+            assert_equal(new_key["startHeight"], node0.getblockcount() + 5)
+            assert_equal(new_key["lastHeight"], new_key["startHeight"] + 1023)
+            assert_equal(len(new_key["pubKey"]), 2 * (68 + 48))
+        else:
+            assert_raises_rpc_error(-8, "start_height must be 0", other.get_node(self).pqcl, "keygen", "mldsa65", 16, 2, 7)
+            new_key = other.get_node(self).pqcl("keygen", "mldsa65")
+            assert_equal(new_key["startHeight"], 0)
+        registration = other.get_node(self).pqcl("registration", other.proTxHash, new_key["keyId"])
+        # The proof of possession is a stateless signature in both schemes: asking again costs
+        # nothing, gives another valid proof, and the key and its start height are what they were.
+        repeated = other.get_node(self).pqcl("registration", other.proTxHash, new_key["keyId"])
+        assert_equal(repeated["startHeight"], new_key["startHeight"])
+        assert_equal(registration["startHeight"], new_key["startHeight"])
+        assert_equal(repeated["keyId"], registration["keyId"])
+        assert repeated["registration"] != registration["registration"]
         assert_raises_rpc_error(-8, "the operator key does not belong", node0.protx, "pqcl_register", other.proTxHash,
                                 registration["registration"], first.keyOperator, self.fee_addr)
         assert_raises_rpc_error(-8, "made for another masternode", node0.protx, "pqcl_register", first.proTxHash,
@@ -319,6 +340,17 @@ class PQCLTest(PQCLTestFramework):
         assert_equal(late.getbestchainlock()["blockhash"], first_block)
         assert late.pqcl("submitcert", second_cert)["accepted"]
         assert_equal(late.getbestblockhash(), first_block)
+        self.log.info("Restarted while it waits for that block, it still holds the lock and takes no lower one")
+        late_mn = self.mninfo[THRESHOLD]
+        self.stop_node(late_mn.nodeIdx)
+        self.start_masternode(late_mn)
+        late = late_mn.get_node(self)
+        late.setnetworkactive(False)
+        force_finish_mnsync(late)
+        assert_equal(late.pqcl("getcert")["blockHash"], branch[1])
+        assert_equal(late.getbestchainlock()["blockhash"], branch[1])
+        assert_equal(late.getbestblockhash(), first_block)
+        assert not late.pqcl("submitcert", first_cert)["accepted"]
         self.log.info("When they meet, the higher certificate wins on both and the lower lock is given up")
         for node in (node0, plain):
             node.setnetworkactive(True)
@@ -334,7 +366,6 @@ class PQCLTest(PQCLTestFramework):
         self.wait_until(lambda: late.getbestblockhash() == branch[1], timeout=30)
         assert_equal(late.getbestchainlock()["blockhash"], branch[1])
         assert_equal(late.getblock(first_block)["confirmations"], -1)
-        self.wait_until(lambda: late.pqcl("status")["displacedLocks"] == 1, timeout=30)
         # The headers of the other branch were refused while the first lock held: the next block
         # brings them again
         self.bump_mocktime(1, nodes=[node0, plain])
@@ -343,6 +374,13 @@ class PQCLTest(PQCLTestFramework):
         assert_equal(node0.getblock(first_block)["confirmations"], -1)
         assert_equal(node0.pqcl("status")["displacedLocks"], 1)
         assert_equal(plain.pqcl("status")["displacedLocks"], 0)
+        self.log.info("Whoever acted on the lock that was given up is told where warnings are read")
+        assert "A ChainLock was displaced" in str(node0.getblockchaininfo()["warnings"])
+        assert first_block in str(node0.getnetworkinfo()["warnings"])
+        assert "A ChainLock was displaced" not in str(plain.getblockchaininfo()["warnings"])
+        self.wait_until(lambda: os.path.exists(self.alert_file) and os.path.getsize(self.alert_file) > 0, timeout=10)
+        with open(self.alert_file, encoding="utf8") as alert:
+            assert "A ChainLock was displaced" in alert.read()
         assert_equal(first_height + 2, node0.getblockcount())
         for node in self.nodes:
             node.setnetworkactive(True)
@@ -426,25 +464,28 @@ class PQCLTest(PQCLTestFramework):
         assert_greater_than(restarted.pqcl("listkeys")[0]["attestedHeights"], attested_before)
         assert_equal(restarted.pqcl("listkeys")[0]["floor"] > node0.getblock(unlocked)["height"], True)
 
-        if self.options.scheme == "xmss":
-            self.log.info("A journal older than the key's registration switches its management leaves off")
-            key_id = keys[second.proTxHash]["keyId"]
-            journal = restarted.datadir_path / self.chain / "pqcl" / "keys" / key_id / "journal.dat"
-            self.stop_node(second.nodeIdx)
-            with open(journal, "r+b") as f:
-                f.truncate(36)  # the header: what a copy made right after key generation holds
-            self.start_masternode(second)
-            self.connect_running(second.nodeIdx, 0)
-            self.connect_running(second.nodeIdx, 1 if second.nodeIdx != 1 else 2)
-            restarted = second.get_node(self)
-            assert not restarted.pqcl("listkeys")[0]["journalLost"]
-            assert_raises_rpc_error(-1, "older than the chain", restarted.pqcl, "registration", second.proTxHash, key_id)
-            assert restarted.pqcl("listkeys")[0]["journalLost"]
-            assert_raises_rpc_error(-8, "has been registered on this chain before", restarted.pqcl, "registration",
-                                    second.proTxHash, key_id)
-            self.log.info("It still attests, from above everything it may have signed")
-            self.wait_for_chainlocked_block(node0, self.mine_until_attested(nodes=online))
-            assert_greater_than(restarted.pqcl("listkeys")[0]["attestedHeights"], 0)
+        self.log.info("A journal put back as it was right after key generation costs nothing but the restart floor")
+        key_id = keys[second.proTxHash]["keyId"]
+        journal = restarted.datadir_path / self.chain / "pqcl" / "keys" / key_id / "journal.dat"
+        self.stop_node(second.nodeIdx)
+        with open(journal, "r+b") as f:
+            f.truncate(36)  # the header: what a copy made right after key generation holds
+        self.start_masternode(second)
+        self.connect_running(second.nodeIdx, 0)
+        self.connect_running(second.nodeIdx, 1 if second.nodeIdx != 1 else 2)
+        restarted = second.get_node(self)
+        listed = restarted.pqcl("listkeys")[0]
+        assert not listed["journalLost"] and not listed["twinDetected"] and not listed["journalFailed"]
+        assert_equal(listed["attestedHeights"], 0)
+        # Whatever the key signs that is not an attestation, it signs without a record of
+        # earlier signatures: there is none to be out of date
+        leaving = restarted.pqcl("exit", second.proTxHash, key_id)
+        assert leaving["authorization"] != restarted.pqcl("exit", second.proTxHash, key_id)["authorization"]
+        self.log.info("It still attests, from above everything it may have signed")
+        self.wait_for_chainlocked_block(node0, self.mine_until_attested(nodes=online))
+        listed = restarted.pqcl("listkeys")[0]
+        assert_greater_than(listed["attestedHeights"], 0)
+        assert_greater_than(listed["floor"], node0.getblock(resumed)["height"])
 
         self.log.info("The best certificate survives a restart and is enforced again")
         best_before = plain.getbestchainlock()

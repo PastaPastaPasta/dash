@@ -1383,7 +1383,9 @@ class CMnEhf:
 
 
 class CSimplifiedMNListEntry:
-    __slots__ = ("proRegTxHash", "confirmedHash", "service", "pubKeyOperator", "keyIDVoting", "isValid", "nVersion", "type", "platformHTTPPort", "platformNodeID")
+    __slots__ = ("proRegTxHash", "confirmedHash", "service", "pubKeyOperator", "keyIDVoting", "isValid", "nVersion", "type", "platformHTTPPort", "platformNodeID", "attKeys")
+    #: Bit of the version on the network that says attestation keys follow the entry
+    NET_ATTESTATION_KEYS_FLAG = 0x8000
 
     def __init__(self):
         self.set_null()
@@ -1399,9 +1401,12 @@ class CSimplifiedMNListEntry:
         self.type = 0
         self.platformHTTPPort = 0
         self.platformNodeID = b'\x00' * 20
+        # (scheme, start height, key id) of each attestation key
+        self.attKeys = []
 
     def deserialize(self, f):
-        self.nVersion = int.from_bytes(f.read(2), "little")
+        net_version = int.from_bytes(f.read(2), "little")
+        self.nVersion = net_version & ~self.NET_ATTESTATION_KEYS_FLAG
         self.proRegTxHash = deser_uint256(f)
         self.confirmedHash = deser_uint256(f)
         self.service.deserialize(f)
@@ -1413,11 +1418,17 @@ class CSimplifiedMNListEntry:
             if self.type == 1:
                 self.platformHTTPPort = int.from_bytes(f.read(2), "little")
                 self.platformNodeID = f.read(20)
+        self.attKeys = []
+        if net_version & self.NET_ATTESTATION_KEYS_FLAG:
+            for _ in range(deser_compact_size(f)):
+                scheme = int.from_bytes(f.read(1), "little")
+                start_height = int.from_bytes(f.read(4), "little", signed=True)
+                self.attKeys.append((scheme, start_height, deser_uint256(f)))
 
     def serialize(self, with_version = True):
         r = b""
         if with_version:
-            r += self.nVersion.to_bytes(2, "little")
+            r += (self.nVersion | (self.NET_ATTESTATION_KEYS_FLAG if self.attKeys else 0)).to_bytes(2, "little")
         r += ser_uint256(self.proRegTxHash)
         r += ser_uint256(self.confirmedHash)
         r += self.service.serialize()
@@ -1429,6 +1440,11 @@ class CSimplifiedMNListEntry:
             if self.type == 1:
                 r += self.platformHTTPPort.to_bytes(2, "little")
                 r += self.platformNodeID
+        # Without keys the entry is what it was before there were any, also in its hash
+        if self.attKeys:
+            r += ser_compact_size(len(self.attKeys))
+            for scheme, start_height, key_id in self.attKeys:
+                r += scheme.to_bytes(1, "little") + start_height.to_bytes(4, "little", signed=True) + ser_uint256(key_id)
         return r
 
 

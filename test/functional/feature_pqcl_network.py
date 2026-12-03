@@ -13,9 +13,12 @@ fixed height with -pqclactivationheight:
   certificates are scored and dropped;
 - keys are rotated with the operator key before the freeze and only with the
   key they replace after it; changing the operator key clears the keys before
-  the freeze and keeps them after it;
+  the freeze and keeps them after it, and after it no transaction of an
+  operator, owner or collateral key stands in the way of a key's own;
+- a signer with the journal of an earlier day signs registrations and
+  authorisations as before: they have no one-time keys to use twice;
 - XMSS keys that run out of leaves drop out of the quorum, and their management
-  leaves still authorise their successors;
+  keys still authorise their successors;
 - a node that syncs from the genesis block afterwards agrees on the masternode
   list and learns the ChainLock.
 """
@@ -24,13 +27,19 @@ from decimal import Decimal
 from io import BytesIO
 
 from test_framework.messages import (
+    CBlock,
+    CCbTx,
     CInv,
     MSG_PQCL_ATT,
     MSG_PQCL_CERT,
+    hash256,
     msg_generic,
+    msg_getmnlistd,
+    msg_getqrinfo,
     msg_inv,
     msg_pqclatt,
     msg_pqclcert,
+    ser_uint256,
 )
 from test_framework.p2p import P2PInterface
 from test_framework.pqcl import PQCLTestFramework, ZERO_SIG
@@ -46,9 +55,10 @@ QUORUM_SIZE = 4
 THRESHOLD = 3
 CYCLE = 8
 ACTIVATION = 330
-ENFORCE_DELAY = 48
-FREEZE_DELAY = 96
-XMSS_HEIGHTS = 1024 - 16
+# Heights of the chain parameters, not distances from the activation
+ENFORCE_HEIGHT = ACTIVATION + 48
+FREEZE_HEIGHT = ACTIVATION + 96
+XMSS_HEIGHTS = 1024
 
 
 class ObjectPeer(P2PInterface):
@@ -61,6 +71,15 @@ class ObjectPeer(P2PInterface):
             self.requested.add(inv.hash)
 
 
+class ListPeer(P2PInterface):
+    def __init__(self):
+        super().__init__()
+        self.diff = None
+
+    def on_mnlistdiff(self, message):
+        self.diff = message
+
+
 class PQCLNetworkTest(PQCLTestFramework):
     CYCLE = CYCLE
 
@@ -71,7 +90,7 @@ class PQCLNetworkTest(PQCLTestFramework):
     def setup_network(self):
         self.pqcl_args = [
             f"-pqclactivationheight={ACTIVATION}",
-            f"-pqclparams={self.options.scheme}:{QUORUM_SIZE}:{THRESHOLD}:{CYCLE}:{ENFORCE_DELAY}:{FREEZE_DELAY}",
+            f"-pqclparams={self.options.scheme}:{QUORUM_SIZE}:{THRESHOLD}:{CYCLE}:{ENFORCE_HEIGHT}:{FREEZE_HEIGHT}",
             "-debug=pqcl", "-debug=chainlocks",
         ]
         for args in self.extra_args:
@@ -130,8 +149,7 @@ class PQCLNetworkTest(PQCLTestFramework):
                      {"type": "buried", "active": False, "height": ACTIVATION})
         assert_greater_than(ACTIVATION - 8, node0.getblockcount())
         assert_equal(node0.pqcl("status")["stages"],
-                     {"activationHeight": ACTIVATION, "enforcementHeight": ACTIVATION + ENFORCE_DELAY,
-                      "freezeHeight": ACTIVATION + FREEZE_DELAY})
+                     {"activationHeight": ACTIVATION, "enforcementHeight": ENFORCE_HEIGHT, "freezeHeight": FREEZE_HEIGHT})
         self.mine_to(ACTIVATION - 4)
         assert not node0.pqcl("status")["active"]
 
@@ -312,6 +330,54 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.mine(1, online)
         assert_equal(node0.pqcl("status")["pending"], 0)
 
+        self.log.info("Nor is a peer scored for a block of a branch whose masternode lists the node no longer has")
+        # With a third key holder offline no cycle has a threshold of members online: no
+        # certificate forms while this runs, and none is above the branch
+        third = next(mn for mn in self.mninfo if mn not in stopped and self.registered_key(mn))
+        self.stop_node(third.nodeIdx)
+        online = [node for node in online if node.index != third.nodeIdx]
+        # The plain node mines a branch of its own, long enough to hold the block a quorum is
+        # computed from, and comes back to the network's chain
+        plain.setnetworkactive(False)
+        self.wait_until(lambda: plain.getconnectioncount() == 0)
+        self.bump_mocktime(1, nodes=online)
+        own_branch = self.generate(plain, 2 * CYCLE + 2, sync_fun=self.no_op)
+        own_height = plain.getblockcount()
+        connected = [node for node in online if node.index != plain.index]
+        self.mine(2 * CYCLE + 3, connected)
+        plain.setnetworkactive(True)
+        for node in connected:
+            self.connect_running(node.index, plain.index)
+        self.sync_blocks(online)
+        assert (own_height, "valid-fork") in [(tip["height"], tip["status"]) for tip in plain.getchaintips()]
+        # Rebuilding the chain state keeps the block index, with the branch in it, and no list of it
+        self.restart_node(plain.index, extra_args=self.extra_args[plain.index] + ["-reindex-chainstate"])
+        force_finish_mnsync(plain)
+        assert (own_height, "valid-fork") in [(tip["height"], tip["status"]) for tip in plain.getchaintips()]
+        peer = plain.add_p2p_connection(ObjectPeer())
+        on_branch = msg_pqclatt(own_height, int(own_branch[-1], 16), member, scheme_id, b"\x05" * sig_size)
+        with plain.assert_debug_log([], unexpected_msgs=["Misbehaving", "invalid CAttestation"]):
+            peer.send_message(msg_inv([CInv(MSG_PQCL_ATT, on_branch.inv_id())]))
+            peer.wait_until(lambda: on_branch.inv_id() in peer.requested)
+            peer.send_message(on_branch)
+            peer.sync_with_ping()
+        cert = forged()
+        cert.height, cert.blockHash = own_height, int(own_branch[-1], 16)
+        with plain.assert_debug_log([], unexpected_msgs=["Misbehaving", "invalid CChainLockCert"]):
+            peer.send_message(msg_inv([CInv(MSG_PQCL_CERT, cert.inv_id())]))
+            peer.wait_until(lambda: cert.inv_id() in peer.requested)
+            peer.send_message(cert)
+            peer.sync_with_ping()
+        # The same of a block at that height on the chain the node is on is judged, and scored
+        on_chain = plain.getblockhash(own_height)
+        self.offer(plain, peer, msg_pqclatt(own_height, int(on_chain, 16), member, scheme_id, b"\x05" * sig_size),
+                   MSG_PQCL_ATT, ["invalid CAttestation"])
+        plain.disconnect_p2ps()
+        for node in connected:
+            self.connect_running(node.index, plain.index)
+        self.sync_blocks(online)
+        stopped.append(third)
+
         self.log.info("With the members back, certificates resume")
         for mn in stopped:
             self.start_masternode(mn)
@@ -321,7 +387,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         resumed = self.mine_until_attested()
 
         self.log.info("Enforcement: the certificate is the ChainLock")
-        self.mine_to(ACTIVATION + ENFORCE_DELAY)
+        self.mine_to(ENFORCE_HEIGHT)
         assert node0.pqcl("status")["enforced"]
         locked = self.mine_until_attested()
         self.wait_for_chainlocked_block_all_nodes(locked)
@@ -359,31 +425,51 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(node0.pqcl("status")["registeredKeys"], len(self.mninfo) - 1)
         self.stop_node(victim.nodeIdx)
         cleared_key = keys[victim.proTxHash]
-        if self.options.scheme == "xmss":
-            # The operator puts back the journal as it was copied right after key generation
-            journal = self.key_dir(victim.get_node(self), cleared_key["keyId"]) / "journal.dat"
-            journal.write_bytes(cleared_key["journalAfterKeygen"])
+        # The operator puts back the journal as it was copied right after key generation: before
+        # the registration was signed, let alone mined
+        journal = self.key_dir(victim.get_node(self), cleared_key["keyId"]) / "journal.dat"
+        journal.write_bytes(cleared_key["journalAfterKeygen"])
         self.start_node(victim.nodeIdx, extra_args=self.extra_args[victim.nodeIdx])
         force_finish_mnsync(victim.get_node(self))
         for other in (0, plain.index):
             self.connect_running(victim.nodeIdx, other)
         self.sync_blocks()
-        self.log.info("A key that was registered once is not registered again, whatever its journal says")
+        self.log.info("A signer whose journal is older than its registration signs it again, and nothing is used twice")
         victim_node = victim.get_node(self)
+        listed = {key["keyId"]: key for key in victim_node.pqcl("listkeys")}[cleared_key["keyId"]]
+        assert not listed["journalLost"]
+        assert_equal(listed["attestedHeights"], 0)
+        again = victim_node.pqcl("registration", victim.proTxHash, cleared_key["keyId"])
+        # The key and the height its first one-time key stands for are the key's own: they are
+        # in the registration the chain had and in this one, and no journal decides them
+        assert_equal(again["keyId"], cleared_key["keyId"])
+        assert_equal(again["startHeight"], cleared_key["startHeight"])
+        first_registration = bytes.fromhex(cleared_key["registration"])
+        second_registration = bytes.fromhex(again["registration"])
+        key_end = 32 + 1 + 4 + (1 if self.options.scheme == "xmss" else 3) + len(cleared_key["pubKey"]) // 2
+        assert_equal(first_registration[:key_end], second_registration[:key_end])
+        # What differs is a stateless signature: SLH-DSA by the management key of an XMSS key
+        signature_size = 16224 if self.options.scheme == "xmss" else 3309
+        assert_equal(len(second_registration), key_end + 3 + signature_size)
+        assert first_registration != second_registration
+
+        def acceptable(registration, authorization):
+            tx = node0.protx("pqcl_register", victim.proTxHash, registration, authorization, self.fee_addr, False)
+            result = node0.testmempoolaccept([tx])[0]
+            return result["allowed"] or result["reject-reason"]
+        # The slot is empty, so the key may have it again, under whatever journal it was signed
+        assert_equal(acceptable(cleared_key["registration"], victim_operator["secret"]), True)
+        assert_equal(acceptable(again["registration"], victim_operator["secret"]), True)
         if self.options.scheme == "xmss":
-            listed = {key["keyId"]: key for key in victim_node.pqcl("listkeys")}[cleared_key["keyId"]]
-            assert not listed["journalLost"]
-            assert_equal(listed["managementLeavesUsed"], 0)
-            # The chain knows the key and the start height it was registered with: a journal that
-            # does not is older than the chain, and its management leaves are not used again
-            assert_raises_rpc_error(-1, "older than the chain", victim_node.pqcl, "registration", victim.proTxHash,
-                                    cleared_key["keyId"])
-            assert {key["keyId"]: key for key in victim_node.pqcl("listkeys")}[cleared_key["keyId"]]["journalLost"]
-        assert_raises_rpc_error(-8, "has been registered on this chain before", victim_node.pqcl, "registration",
-                                victim.proTxHash, cleared_key["keyId"])
-        # And if a signer did sign for it again, the chain would not take it
-        assert_raises_rpc_error(-1, "bad-proupatt-dup-key", node0.protx, "pqcl_register", victim.proTxHash,
-                                cleared_key["registration"], victim_operator["secret"], self.fee_addr)
+            # Not under another start height: the key itself says which it was made for
+            shifted = bytearray(second_registration)
+            shifted[33:37] = (cleared_key["startHeight"] + 1).to_bytes(4, "little")
+            assert_raises_rpc_error(-1, "bad-proupatt-key-binding", node0.protx, "pqcl_register", victim.proTxHash,
+                                    shifted.hex(), victim_operator["secret"], self.fee_addr, False)
+        # A key that sits in a slot is not signed for another one
+        holder = self.mninfo[1]
+        assert_raises_rpc_error(-8, "This key is registered for masternode", holder.get_node(self).pqcl, "registration",
+                                victim.proTxHash, keys[holder.proTxHash]["keyId"])
         self.log.info("The quorum is now the four that are left, with the rotated key")
         self.mine(2 * CYCLE)
         quorum = node0.pqcl("quorum")
@@ -404,7 +490,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.sync_blocks()
 
         self.log.info("From the freeze on only the key in the slot authorises its successor")
-        self.mine_to(ACTIVATION + FREEZE_DELAY)
+        self.mine_to(FREEZE_HEIGHT)
         assert node0.pqcl("status")["frozen"]
         second = self.mninfo[1]
         frozen_key, frozen_registration = self.new_registration(second)
@@ -449,7 +535,7 @@ class PQCLNetworkTest(PQCLTestFramework):
             listed = {key["keyId"]: key for key in exhausted[0].get_node(self).pqcl("listkeys")}
             assert_greater_than(node0.getblockcount(), listed[keys[exhausted[0].proTxHash]["keyId"]]["lastHeight"])
 
-            self.log.info("Their management leaves still authorise the successors, and certificates resume")
+            self.log.info("Their management keys still authorise the successors, and certificates resume")
             # The other two keys are as old and are replaced with them
             for mn in self.mninfo[:4]:
                 keys[mn.proTxHash], registration = self.new_registration(mn)
@@ -528,6 +614,33 @@ class PQCLNetworkTest(PQCLTestFramework):
         listed = {entry["proRegTxHash"]: entry for entry in node0.protx("diff", 1, node0.getblockcount())["mnList"]}
         assert not listed[departed.proTxHash]["isValid"]
         assert_equal(listed[departed.proTxHash]["attestationKeys"][0]["keyId"], keys[departed.proTxHash]["keyId"])
+        # A light client is sent the same, and what it is sent adds up to the root in the coinbase.
+        # (The framework reads list entries without extended addresses: once v24 is active, which
+        # the longer XMSS run reaches, the service update above wrote one that it cannot read.)
+        light = node0.add_p2p_connection(ListPeer())
+        tip = int(node0.getbestblockhash(), 16)
+        if all(entry["nVersion"] <= 2 for entry in listed.values()):
+            light.send_message(msg_getmnlistd(0, tip))
+            light.wait_until(lambda: light.diff is not None)
+            sent = {format(entry.proRegTxHash, "064x"): entry for entry in light.diff.mnList}
+            assert_equal(sorted(sent), sorted(listed))
+            assert not sent[departed.proTxHash].isValid
+            for pro_tx_hash, entry in sent.items():
+                assert_equal([(key[0], key[1], format(key[2], "064x")) for key in entry.attKeys],
+                             [(key["schemeId"], key["startHeight"], key["keyId"]) for key in listed[pro_tx_hash].get("attestationKeys", [])])
+            assert_equal(sum(1 for entry in sent.values() if entry.attKeys), 4)
+            cbtx = CCbTx()
+            cbtx.deserialize(BytesIO(light.diff.cbTx.vExtraPayload))
+            hashes = [hash256(entry.serialize(with_version=False))
+                      for entry in sorted(sent.values(), key=lambda entry: ser_uint256(entry.proRegTxHash))]
+            assert_equal(CBlock.get_merkle_root(hashes), cbtx.merkleRootMNList)
+        # The rotation info is made of such lists and is served like them
+        rotation = node0.quorum("rotationinfo", format(tip, "064x"))
+        assert any(entry.get("attestationKeys") for entry in rotation["mnListDiffTip"]["mnList"])
+        with node0.assert_debug_log([], unexpected_msgs=["Misbehaving"]):
+            light.send_and_ping(msg_getqrinfo([int(node0.getblockhash(0), 16)], tip))
+        self.wait_until(lambda: node0.getpeerinfo()[-1]["bytessent_per_msg"].get("qrinfo", 0) > 0)
+        node0.disconnect_p2ps()
 
         self.mine(2 * CYCLE)
         quorum = node0.pqcl("quorum")
@@ -554,6 +667,23 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(next(m for m in quorum["members"] if m["proTxHash"] == departed.proTxHash)["attestationKey"]["keyId"],
                      new_key["keyId"])
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+        self.log.info("A transaction of the owner key ahead of a key's own in one block does not stop it")
+        # The veto an operator, owner or collateral key had: both are mined, the other first
+        vetoed_key, registration = self.new_registration(reassigned)
+        authorization = reassigned.get_node(self).pqcl("authorize", registration)
+        node0.settxfee(Decimal("0.00001"))
+        rotation = node0.protx("pqcl_register", reassigned.proTxHash, registration, authorization, self.fee_addr)
+        node0.settxfee(Decimal("0.01"))
+        veto = reassigned.update_registrar(node0, True, pubKeyOperator=node0.bls("generate")["public"], votingAddr="",
+                                           rewards_address="", fundsAddr=self.fee_addr)
+        node0.settxfee(0)
+        order = node0.getblock(self.mine_transactions(), 1)["tx"]
+        assert_greater_than(order.index(rotation), order.index(veto))
+        assert_equal(self.registered_key(reassigned)["keyId"], vetoed_key["keyId"])
+        keys[reassigned.proTxHash] = vetoed_key
+        # A signature for the same replacement again is as good as the first and costs as little
+        assert authorization != reassigned.get_node(self).pqcl("authorize", registration)
+
         self.log.info("An authorisation is good until the height it names")
         expiring_key, registration = self.new_registration(departed)
         authorization = departed.get_node(self).pqcl("authorize", registration, node0.getblockcount() + 2)
