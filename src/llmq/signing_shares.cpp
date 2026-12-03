@@ -809,43 +809,64 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuoru
     const size_t threshold{static_cast<size_t>(quorum.params.threshold)};
     const uint256 sign_hash{SignHash(quorum.params.type, quorum.qc->quorumHash, id, msgHash).Get()};
 
-    // Any `threshold` verified shares make a valid certificate. Taking the lowest member indexes
-    // makes members that hold the same shares build the same certificate.
-    std::vector<std::pair<uint16_t, tvrf::PartialEval>> evals;
-    {
-        LOCK(cs);
-        const auto* shares_for_sign_hash = sigShares.GetAllForSignHash(sign_hash);
-        if (shares_for_sign_hash == nullptr || shares_for_sign_hash->size() < threshold) {
+    // The second round is for shares that were dropped in the first
+    for (const bool last_round : {false, true}) {
+        // Any `threshold` verified shares make a valid certificate. Taking the lowest member indexes
+        // makes members that hold the same shares build the same certificate.
+        std::vector<std::pair<uint16_t, tvrf::PartialEval>> evals;
+        {
+            LOCK(cs);
+            const auto* shares_for_sign_hash = sigShares.GetAllForSignHash(sign_hash);
+            if (shares_for_sign_hash == nullptr || shares_for_sign_hash->size() < threshold) {
+                return nullptr;
+            }
+            evals.reserve(shares_for_sign_hash->size());
+            for (const auto& [member, share] : *shares_for_sign_hash) {
+                if (share.p384Share) evals.emplace_back(member, *share.p384Share);
+            }
+        }
+        if (evals.size() < threshold) return nullptr;
+
+        // The signer set has the size of the quorum type, like the bit sets of the commitment, also when
+        // the quorum has fewer members
+        const auto cert{tvrf::BuildCertificate(static_cast<size_t>(quorum.params.size), threshold, evals)};
+        if (!cert) {
+            LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- failed to build certificate. id=%s, msgHash=%s\n", __func__,
+                     id.ToString(), msgHash.ToString());
             return nullptr;
         }
-        evals.reserve(shares_for_sign_hash->size());
-        for (const auto& [member, share] : *shares_for_sign_hash) {
-            if (share.p384Share) evals.emplace_back(member, *share.p384Share);
+        // That every stored share was verified is this node's own bookkeeping, and the memory of
+        // verified certificates is what block validation trusts: only the verifier writes to it.
+        // A certificate this node built is verified like anybody's before it is used or relayed.
+        if (quorum.VerifyP384(sign_hash, *cert)) {
+            LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- built certificate. id=%s, msgHash=%s\n", __func__,
+                     id.ToString(), msgHash.ToString());
+            return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, *cert);
+        }
+
+        // A stored share does not fit the quorum, which happens when the quorum is not the one the
+        // share was verified against (a reorganisation that mined another commitment for the same
+        // quorum hash). Left in place, the lowest indexes would be taken again with every share
+        // that arrives, and the request would never be recovered here.
+        const tvrf::MessageContext ctx{sign_hash};
+        std::vector<uint16_t> unfit;
+        for (const auto& [member, eval] : evals) {
+            const auto pub_share{quorum.GetP384PubKeyShare(member)};
+            if (!pub_share || !tvrf::VerifyPartial(*pub_share, ctx, eval)) unfit.push_back(member);
+        }
+        LogPrintf("CSigSharesManager::%s -- own certificate is invalid, dropping %d of %d shares. id=%s, msgHash=%s\n", __func__,
+                  unfit.empty() ? evals.size() : unfit.size(), evals.size(), id.ToString(), msgHash.ToString());
+        LOCK(cs);
+        if (unfit.empty() || last_round) {
+            // Shares that verify one by one and not together: start over
+            sigShares.EraseAllForSignHash(sign_hash);
+            return nullptr;
+        }
+        for (const uint16_t member : unfit) {
+            sigShares.Erase(std::make_pair(sign_hash, member));
         }
     }
-    if (evals.size() < threshold) return nullptr;
-    std::ranges::sort(evals, {}, [](const auto& entry) { return entry.first; });
-    evals.resize(threshold);
-
-    // The signer set has the size of the quorum type, like the bit sets of the commitment, also when
-    // the quorum has fewer members
-    const auto cert{tvrf::BuildCertificate(static_cast<size_t>(quorum.params.size), threshold, evals)};
-    if (!cert) {
-        LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- failed to build certificate. id=%s, msgHash=%s\n", __func__,
-                 id.ToString(), msgHash.ToString());
-        return nullptr;
-    }
-    // That every stored share was verified is this node's own bookkeeping, and the memory of
-    // verified certificates is what block validation trusts: only the verifier writes to it.
-    // A certificate this node built is verified like anybody's before it is used or relayed.
-    if (!quorum.VerifyP384(sign_hash, *cert)) {
-        LogPrintf("CSigSharesManager::%s -- own certificate is invalid. id=%s, msgHash=%s\n", __func__,
-                  id.ToString(), msgHash.ToString());
-        return nullptr;
-    }
-    LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- built certificate. id=%s, msgHash=%s\n", __func__,
-             id.ToString(), msgHash.ToString());
-    return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, *cert);
+    return nullptr;
 }
 
 std::vector<CDeterministicMNCPtr> CSigSharesManager::GetRecoveryMemberOrder(const CQuorum& quorum, const uint256& id)

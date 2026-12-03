@@ -34,6 +34,7 @@ SIGNING_DELAY = 68
 SHADOW_HEIGHT = ACTIVATION_HEIGHT + SIGNING_DELAY
 LLMQ_TEST = 100
 LLMQ_P384_CHAINLOCKS = 120
+MSG_QUORUM_FINAL_COMMITMENT = 21
 
 
 class LLMQP384P2PTest(DashTestFramework):
@@ -75,6 +76,7 @@ class LLMQP384P2PTest(DashTestFramework):
         self.test_shares_from_a_peer()
         self.test_recovered_sigs_from_a_peer()
         self.test_chainlocks_from_a_peer()
+        self.test_shares_across_a_replaced_commitment()
 
     # ---- helpers ----
 
@@ -379,6 +381,101 @@ class LLMQP384P2PTest(DashTestFramework):
         self.wait_until(lambda: all(self.p384_chainlock_height(n) == node.getblockcount() for n in self.nodes), timeout=30)
         for other in self.nodes:
             assert_equal(other.getbestchainlock()['p384']['vrfoutput'], node.getbestchainlock()['p384']['vrfoutput'])
+
+    # ---- a quorum whose commitment a reorganisation replaces ----
+
+    def build_commitment(self, version, quorum_hash, members):
+        """A final commitment that every member signed, for a quorum key that the test dealt."""
+        coefficients = [random.randrange(1, p384.N) for _ in range(self.llmq_threshold)]
+        vvec, shares = tvrf.deal(coefficients, self.llmq_size)
+        vvec_bytes = b''.join(p384.point_to_bytes(point) for point in vvec)
+        vvec_hash = hash256(ser_compact_size(self.llmq_threshold) + vvec_bytes)
+        all_members = ser_compact_size(self.llmq_size) + bytes([(1 << self.llmq_size) - 1])
+        commitment_hash = hash256(bytes([LLMQ_P384_CHAINLOCKS]) + ser_uint256(int(quorum_hash, 16)) + all_members +
+                                  p384.point_to_bytes(vvec[0]) + vvec_hash)
+        cert = tvrf.ser_certificate(self.llmq_size, {index: tvrf.evaluate(shares[index], commitment_hash, random.randrange(1, p384.N))
+                                                     for index in range(self.llmq_threshold)})
+        sigs = b''.join(tvrf.ecdsa_sign(int(mn.keyOperatorP384, 16), commitment_hash, random.randrange(1, p384.N)) for mn in members)
+        data = struct.pack("<H", version) + bytes([LLMQ_P384_CHAINLOCKS]) + ser_uint256(int(quorum_hash, 16))
+        data += all_members + all_members + ser_compact_size(self.llmq_threshold) + vvec_bytes + cert
+        data += ser_compact_size(self.llmq_size) + sigs
+        return data, vvec, shares
+
+    def test_shares_across_a_replaced_commitment(self):
+        """The network mines a commitment for a quorum, a member takes shares for a request, and a
+        reorganisation then mines another commitment for the same quorum hash, with another quorum
+        key. The member uses the quorum that its chain has now, and the shares it holds from before
+        do not keep the request from being recovered."""
+        node = self.nodes[0]
+        self.log.info("A reorganisation mines another commitment for the same quorum while a signing session is open")
+        # No ChainLock may hold the block that is to go
+        node.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 4070908800)
+        node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
+        self.wait_for_sporks_same()
+        # Four of five members sign the first commitment, so that one signed by all five replaces it
+        omitter = self.mninfo[0]
+        omitter.get_node(self).quorum('dkgsimerror', 'commit-omit', 100)
+        quorum_hash = self.mine_quorum(llmq_type_name="llmq_p384_chainlocks", llmq_type=LLMQ_P384_CHAINLOCKS,
+                                       expected_commitments=self.llmq_size - 1)
+        omitter.get_node(self).quorum('dkgsimerror', 'commit-omit', 0)
+        node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
+        self.wait_for_sporks_same()
+
+        first = node.quorum('info', LLMQ_P384_CHAINLOCKS, quorum_hash)
+        first_block = first['minedBlock']
+        [first_commitment] = [tx['qcTx']['commitment'] for tx in node.getblock(first_block, 2)['tx']
+                              if tx['type'] == 6 and tx['qcTx']['commitment']['llmqType'] == LLMQ_P384_CHAINLOCKS]
+        assert_equal(first_commitment['signersCount'], self.llmq_size - 1)
+        members = [next(mn for mn in self.mninfo if mn.proTxHash == m['proTxHash']) for m in first['members']]
+        first_shares = [int(mn.get_node(self).quorum('info', LLMQ_P384_CHAINLOCKS, quorum_hash, True)['secretKeyShare'], 16)
+                        for mn in members]
+        receiver = next(mn for mn in members if mn is not omitter).get_node(self)
+
+        self.quorum_hash = quorum_hash
+        request_id, msg_hash = self.new_request()
+        sign_hash = self.sign_hash(request_id, msg_hash)
+
+        def shares_message(shares, indexes):
+            return self.share_batch(1, [(i, tvrf.evaluate(shares[i], sign_hash, random.randrange(1, p384.N))) for i in indexes])
+
+        peer = receiver.add_p2p_connection(P2PInterface())
+        peer.send_message(self.session(1, request_id, msg_hash))
+        peer.send_message(shares_message(first_shares, range(self.llmq_threshold - 1)))
+        peer.sync_with_ping()
+        assert peer.is_connected
+        assert not self.has_recsig(receiver, request_id, msg_hash)
+
+        # On the receiver the block with the commitment goes, and a commitment that all five signed takes its place
+        second_commitment, second_vvec, second_shares = self.build_commitment(first_commitment['version'], quorum_hash, members)
+        receiver.invalidateblock(first_block)
+        commitment_inv = int.from_bytes(hash256(second_commitment), 'little')
+        peer.last_message.pop("getdata", None)
+        peer.send_message(msg_inv([CInv(MSG_QUORUM_FINAL_COMMITMENT, commitment_inv)]))
+        peer.wait_for_getdata([commitment_inv])
+        peer.send_message(msg_generic(b"qfcommit", second_commitment))
+        peer.sync_with_ping()
+        assert peer.is_connected
+        second_block = self.generate(receiver, 1, sync_fun=self.no_op)[0]
+        self.generate(receiver, 8, sync_fun=self.no_op)
+        second = receiver.quorum('info', LLMQ_P384_CHAINLOCKS, quorum_hash)
+        assert_equal(second['minedBlock'], second_block)
+        assert_equal(second['quorumPublicKey'], p384.point_to_bytes(second_vvec[0]).hex())
+        assert second['quorumPublicKey'] != first['quorumPublicKey']
+
+        # Shares of the quorum as it is now. With the first of them the receiver holds a threshold
+        # of shares, the lowest of which are the two from before and make no certificate. Left in
+        # place they would be taken again with every share that follows.
+        peer = receiver.add_p2p_connection(P2PInterface())
+        peer.send_message(self.session(1, request_id, msg_hash))
+        with receiver.assert_debug_log([f"own certificate is invalid, dropping {self.llmq_threshold - 1} of {self.llmq_threshold} shares"]):
+            peer.send_message(shares_message(second_shares, range(self.llmq_threshold - 1, self.llmq_size)))
+            self.wait_until(lambda: self.has_recsig(receiver, request_id, msg_hash), timeout=20)
+        assert peer.is_connected
+        recsig = receiver.quorum("getrecsig", LLMQ_P384_CHAINLOCKS, request_id[::-1].hex(), msg_hash[::-1].hex())
+        _, evals = tvrf.parse_certificate(bytes.fromhex(recsig['sig']))
+        assert_equal(sorted(evals), list(range(self.llmq_threshold - 1, self.llmq_size))[:self.llmq_threshold])
+        assert tvrf.verify_certificate(second_vvec, self.llmq_size, sign_hash, bytes.fromhex(recsig['sig']))
+        receiver.disconnect_p2ps()
 
 
 if __name__ == '__main__':
