@@ -71,9 +71,12 @@ void NetPQCL::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStre
     const CInv inv{is_attestation ? MSG_PQCL_ATT : MSG_PQCL_CERT, hash};
     if (WITH_LOCK(::cs_main, return m_peer_manager->PeerConsumeGetDataResponse(pfrom.GetId(), inv)) ==
         GetDataResponse::UNREQUESTED) {
+        // Dropped, not scored. An answer that comes after the request was given up is as
+        // unrequested as a push, and with a quorum's worth of attestations per block a peer
+        // that is merely slow would collect enough of them to be turned away: a network under
+        // load would take itself apart.
         LogPrint(BCLog::PQCL, "pqattest::NetPQCL::%s -- unrequested %s %s, peer=%d\n", __func__, msg_type,
                  hash.ToString(), pfrom.GetId());
-        m_peer_manager->PeerMisbehaving(pfrom.GetId(), UNREQUESTED_OBJECT_MISBEHAVIOR_SCORE, "unrequested " + msg_type);
         return;
     }
     PostProcess(pfrom.GetId(), is_attestation ? m_manager.ProcessAttestation(pfrom.GetId(), attestation)
