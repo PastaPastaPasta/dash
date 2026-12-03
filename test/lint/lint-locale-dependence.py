@@ -60,6 +60,7 @@ REGEXP_EXTERNAL_DEPENDENCIES_EXCLUSIONS = [
     "src/minisketch/",
     "src/tinyformat.h",
     "src/blst/",
+    "src/hacl_p384/",
     "src/immer/"
 ]
 
