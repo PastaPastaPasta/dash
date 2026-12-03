@@ -528,4 +528,31 @@ BOOST_AUTO_TEST_CASE(verified_certificates_are_remembered)
     BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));
 }
 
+BOOST_AUTO_TEST_CASE(commitment_checks_share_their_work)
+{
+    // One quorum key per verification vector and member count, however often it is asked for
+    const TestQuorum quorum;
+    const auto& vvec{quorum.key.VerificationVector()};
+    const auto shared{llmq::SharedP384QuorumKey(vvec, quorum.key.Members())};
+    BOOST_CHECK(shared.get() == llmq::SharedP384QuorumKey(vvec, quorum.key.Members()).get());
+    BOOST_CHECK(shared->Id() == quorum.key.Id());
+    BOOST_CHECK(shared.get() != llmq::SharedP384QuorumKey(vvec, quorum.key.Members() + 1).get());
+    const TestQuorum other;
+    BOOST_CHECK(shared.get() != llmq::SharedP384QuorumKey(other.key.VerificationVector(), other.key.Members()).get());
+
+    // A member signature is accepted for its key, message and bytes, the first time and again
+    const p384::Scalar seckey{tvrf::RandomScalar()};
+    const p384::Point pubkey{p384::Point::MulGen(seckey)};
+    const uint256 hash{GetRandHash()};
+    const tvrf::EcdsaSig sig{tvrf::SignEcdsa(seckey, hash)};
+    for (int i{0}; i < 2; ++i) {
+        BOOST_CHECK(llmq::VerifyP384MemberSig(pubkey, hash, sig));
+        BOOST_CHECK(!llmq::VerifyP384MemberSig(pubkey, GetRandHash(), sig));
+        BOOST_CHECK(!llmq::VerifyP384MemberSig(p384::Point::MulGen(tvrf::RandomScalar()), hash, sig));
+        tvrf::EcdsaSig other_sig{sig};
+        other_sig.bytes[10] ^= 1;
+        BOOST_CHECK(!llmq::VerifyP384MemberSig(pubkey, hash, other_sig));
+    }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

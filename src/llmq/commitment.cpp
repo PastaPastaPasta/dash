@@ -138,15 +138,15 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
     for (const auto i : util::irange(signers.size())) {
         if (!signers[i]) continue;
         const auto key{i < members.size() ? members[i]->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
-        if (!key || !tvrf::VerifyEcdsa(*key, commitment_hash, p384MembersSigs[sig_index])) {
+        if (!key || !VerifyP384MemberSig(*key, commitment_hash, p384MembersSigs[sig_index])) {
             LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 signature of member %d\n", quorumHash.ToString(), i);
             return false;
         }
         ++sig_index;
     }
 
-    const tvrf::QuorumKey quorum_key{p384Vvec, static_cast<size_t>(llmq_params->size)};
-    if (!tvrf::VerifyCertificate(quorum_key, commitment_hash, p384QuorumCert)) {
+    const auto quorum_key{SharedP384QuorumKey(p384Vvec, static_cast<size_t>(llmq_params->size))};
+    if (!VerifyP384Certificate(*quorum_key, commitment_hash, p384QuorumCert)) {
         LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate\n", quorumHash.ToString());
         return false;
     }

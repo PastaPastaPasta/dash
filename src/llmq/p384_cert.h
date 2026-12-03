@@ -5,8 +5,12 @@
 #ifndef BITCOIN_LLMQ_P384_CERT_H
 #define BITCOIN_LLMQ_P384_CERT_H
 
+#include <tvrf/opkey.h>
 #include <tvrf/tvrf.h>
 #include <uint256.h>
+
+#include <memory>
+#include <vector>
 
 namespace llmq {
 
@@ -25,6 +29,20 @@ void NoteVerifiedP384Certificate(const tvrf::QuorumKey& key, const uint256& msg,
 /** The same memory for other P-384 checks whose result depends only on the hashed data. */
 [[nodiscard]] bool IsP384CheckRemembered(const uint256& check_id);
 void RememberP384Check(const uint256& check_id);
+
+/**
+ * Check a member's ECDSA signature of `hash`, remembering signatures that verified. A final
+ * commitment is relayed again each time it gains a signer; only the new signatures cost then.
+ */
+[[nodiscard]] bool VerifyP384MemberSig(const p384::Point& pubkey, const uint256& hash, const tvrf::EcdsaSig& sig);
+
+/**
+ * The quorum key for a verification vector, shared between everything that verifies with it.
+ * Deriving the members' public shares is the expensive part of a first verification (about a
+ * second for 400 members), and a quorum's vector is met in its relayed commitments, in the
+ * mined one and in the quorum itself.
+ */
+std::shared_ptr<const tvrf::QuorumKey> SharedP384QuorumKey(const std::vector<p384::Point>& vvec, size_t members);
 
 } // namespace llmq
 
