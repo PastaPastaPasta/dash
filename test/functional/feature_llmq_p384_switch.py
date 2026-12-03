@@ -4,9 +4,11 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """The start of the exclusive stage of p384tvrf, and who may act for a masternode after it.
 
-The exclusive stage does not start at a height. The chain is checked every `period` blocks
-for the share of valid masternodes that hold a registered P-384 operator key, and the stage
-starts `period` blocks after the first check that passes.
+The exclusive stage does not start at a height. The chain is checked every `period` blocks:
+v24 must be active and a share of the valid masternodes must hold a registered P-384 operator
+key. A check that passes names the block `period + 1` after it, and the stage starts there if
+the check before that block passes as well. The outcome of a check is recorded with the chain
+state, bound to the parameters it was made under.
 
 From that stage on a BLS operator signature authorises nothing: a service update or a
 revocation needs the masternode's P-384 operator key, and a P-384 key is set by the key it
@@ -17,7 +19,8 @@ works.
 
 from test_framework.messages import tx_from_hex
 from test_framework.test_framework import DashTestFramework
-from test_framework.util import assert_equal, assert_raises_rpc_error
+from test_framework.test_node import ErrorMatch
+from test_framework.util import assert_equal, assert_raises_rpc_error, force_finish_mnsync
 
 ACTIVATION_HEIGHT = 300
 DKG_DELAY = 10
@@ -25,12 +28,15 @@ SIGNING_DELAY = 20
 EXCLUSIVE_DELAY = 44
 PERIOD = 12
 KEY_PERCENT = 80
+# v24 becomes active between the second check and the third
+V24_HEIGHT = 350
 EARLIEST_HEIGHT = ACTIVATION_HEIGHT + EXCLUSIVE_DELAY
 # The chain is checked after these blocks
 FIRST_CHECK = EARLIEST_HEIGHT - PERIOD - 1
 CHECKS = [FIRST_CHECK + i * PERIOD for i in range(4)]
-# The third check is the first with enough keys
+# The third check is the first that passes; the fourth, after the block before the named one, confirms it
 EXCLUSIVE_HEIGHT = CHECKS[2] + 1 + PERIOD
+assert CHECKS[1] < V24_HEIGHT <= CHECKS[2] and CHECKS[3] == EXCLUSIVE_HEIGHT - 1
 
 
 class LLMQP384SwitchTest(DashTestFramework):
@@ -39,6 +45,8 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.p384_keys = True
         for args in self.extra_args:
             args.append(f"-vbparams=p384tvrf:0:999999999999:{ACTIVATION_HEIGHT}:10:8:6:5:0")
+            # the exclusive stage starts only on a chain where v24 is active
+            args.append(f"-vbparams=v24:0:999999999999:{V24_HEIGHT}:10:8:6:5:0")
             # the rule asks for keys only: this test forms no quorums
             args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:{EXCLUSIVE_DELAY}:{PERIOD}:{KEY_PERCENT}:0")
 
@@ -79,9 +87,10 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.activate_by_name('p384tvrf', ACTIVATION_HEIGHT)
 
         self.test_switch_waits_for_keys()
+        self.test_records()
         # One funded address per provider transaction below. Made after the last ordinary wallet
         # payment, which could spend them.
-        self.fee_addresses = [node.getnewaddress() for _ in range(20)]
+        self.fee_addresses = [node.getnewaddress() for _ in range(32)]
         for address in self.fee_addresses:
             node.sendtoaddress(address, 0.01)
         self.mine_unlocked()
@@ -95,7 +104,7 @@ class LLMQP384SwitchTest(DashTestFramework):
     def test_switch_waits_for_keys(self):
         node = self.nodes[0]
         mns = self.mninfo
-        self.log.info("With keys on 3 of 5 masternodes the checks fail and the exclusive stage does not start")
+        self.log.info("With keys on 3 of 5 masternodes the check fails and the exclusive stage does not start")
         self.register_p384_keys(mns[:3])
         self.mine_to(CHECKS[0] + 1)
         stages = self.stages()
@@ -107,6 +116,11 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert_equal((rule['valid_masternodes'], rule['masternodes_with_key'], rule['would_pass']), (5, 3, False))
         assert_equal(rule['next_check_after_height'], CHECKS[1])
 
+        self.log.info("With a fourth key but without v24 the next check fails too")
+        self.register_p384_keys([mns[3]])
+        self.mine_to(CHECKS[1] - 1)
+        rule = self.stages()['exclusive_rule']
+        assert_equal((rule['masternodes_with_key'], rule['v24_active'], rule['would_pass']), (4, False, False))
         # past the height at which the stage could start at the earliest, and past the second check
         self.mine_to(CHECKS[1] + 2)
         assert node.getblockcount() > EARLIEST_HEIGHT
@@ -115,18 +129,18 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert 'exclusive_height' not in stages
         assert_equal(stages['exclusive_rule']['next_check_after_height'], CHECKS[2])
 
-        self.log.info("With a fourth key the next check passes, and the stage starts one period later")
-        self.register_p384_keys([mns[3]])
+        self.log.info("With v24 active the next check passes and names a height; the check before that height must pass too")
         self.mine_to(CHECKS[2] - 1)
         stages = self.stages()
         assert 'exclusive_height' not in stages
-        assert_equal((stages['exclusive_rule']['masternodes_with_key'], stages['exclusive_rule']['would_pass']), (4, True))
+        rule = stages['exclusive_rule']
+        assert_equal((rule['masternodes_with_key'], rule['v24_active'], rule['would_pass']), (4, True, True))
         self.generate(node, 1)
         for n in self.nodes:
             stages = self.stages(n)
             assert_equal(stages['stage'], 'shadow')
-            assert_equal(stages['exclusive_height'], EXCLUSIVE_HEIGHT)
-            assert 'next_check_after_height' not in stages['exclusive_rule']
+            assert_equal((stages['exclusive_height'], stages['exclusive_height_final']), (EXCLUSIVE_HEIGHT, False))
+            assert_equal(stages['exclusive_rule']['next_check_after_height'], CHECKS[3])
 
         self.log.info("The decision belongs to the chain: without the block that was checked it is undone")
         checked = node.getbestblockhash()
@@ -136,6 +150,59 @@ class LLMQP384SwitchTest(DashTestFramework):
         node.reconsiderblock(checked)
         assert_equal(node.getbestblockhash(), checked)
         assert_equal(self.stages()['exclusive_height'], EXCLUSIVE_HEIGHT)
+
+    def connect_to_controller(self):
+        # masternodes prove themselves when they connect, and are heard once the node has finished its sync
+        force_finish_mnsync(self.nodes[0])
+        for i in range(1, self.num_nodes):
+            self.connect_nodes(i, 0)
+
+    def restart_controller(self, extra_args):
+        self.restart_node(0, extra_args)
+        self.connect_to_controller()
+
+    def test_records(self):
+        """The recorded check is the same after every way of restarting, and is not read under other parameters."""
+        node = self.nodes[0]
+        tip = node.getbestblockhash()
+        args = list(node.extra_args)
+
+        def at_tip(named):
+            self.wait_until(lambda: node.getbestblockhash() == tip)
+            assert_equal(self.stages().get('exclusive_height'), named)
+
+        self.log.info("The named height is the same after a restart, a rebuilt chain state, a reindex and a kill")
+        for extra in ([], ["-reindex-chainstate"], ["-reindex"]):
+            self.restart_controller(args + extra)
+            at_tip(EXCLUSIVE_HEIGHT)
+        # killed with the checked block connected and nothing flushed since
+        node.invalidateblock(tip)
+        node.reconsiderblock(tip)
+        node.kill_process()
+        self.start_node(0, args)
+        self.connect_to_controller()
+        at_tip(EXCLUSIVE_HEIGHT)
+
+        self.log.info("A chain state built under one rule is not used under another: the node refuses to start until it is rebuilt")
+        changed = [a.replace(f":{KEY_PERCENT}:0", ":100:0") if a.startswith("-p384tvrfdelays=") else a for a in args]
+        assert changed != args
+        self.stop_node(0)
+        node.assert_start_raises_init_error(changed, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(0, changed + ["-reindex-chainstate"])
+        self.wait_until(lambda: node.getbestblockhash() == tip)
+        stages = self.stages()
+        # 4 of 5 is not 100%: under this rule no check has passed, and the node says so after any restart
+        assert_equal((stages['exclusive_rule']['key_percent'], stages['exclusive_rule']['would_pass']), (100, False))
+        assert 'exclusive_height' not in stages
+        self.restart_node(0, changed)
+        assert 'exclusive_height' not in self.stages()
+        self.stop_node(0)
+        node.assert_start_raises_init_error(args, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(0, args + ["-reindex-chainstate"])
+        self.connect_to_controller()
+        at_tip(EXCLUSIVE_HEIGHT)
+        self.sync_blocks()
+        self.wait_until(lambda: all(self.verified_as(node, mn) for mn in self.mninfo))
 
     def test_before_the_switch(self):
         node = self.nodes[0]
@@ -155,20 +222,71 @@ class LLMQP384SwitchTest(DashTestFramework):
         mns[0].keyOperatorP384 = new_key['secret']
         assert_equal(self.state(mns[1])['addresses']['core_p2p'], [f'127.0.0.2:{mns[1].nodePort}'])
 
-        self.log.info("A BLS-authorised transaction waiting in the mempool is dropped when the stage starts")
+        self.test_same_block_authority()
+
+        self.log.info("Masternodes prove themselves with the P-384 key next to the BLS key before the switch")
         self.mine_to(EXCLUSIVE_HEIGHT - 2)
-        assert_equal(self.stages()['stage'], 'shadow')
-        # One masternode misses the start of the stage (see test_mnauth)
-        self.isolate_node(mns[4].nodeIdx)
-        self.left_behind.add(mns[4].nodeIdx)
+        stages = self.stages()
+        assert_equal((stages['stage'], stages['exclusive_height_final']), ('shadow', False))
+
+        def masternode_peers():
+            return {p['verified_proregtx_hash']: p for p in node.getpeerinfo() if 'verified_proregtx_hash' in p}
+        before = masternode_peers()
+        assert_equal(set(before), {mn.proTxHash for mn in mns})
+        # mns[0] runs with the key that was replaced above, and mns[4] has none
+        proved = {mn.proTxHash for mn in mns[1:4]}
+        assert_equal({h for h, p in before.items() if 'verified_p384_pubkey_hash' in p}, proved)
+
+        self.log.info("A BLS-authorised transaction waiting in the mempool is dropped when the stage starts")
         waiting = node.protx('update_service', mns[2].proTxHash, [f'127.0.0.3:{mns[2].nodePort}'], mns[2].keyOperator, "", self.fee())
         assert waiting in node.getrawmempool()
-        self.generate(node, 1, sync_fun=self.sync_connected)
-        assert_equal(self.stages()['stage'], 'exclusive')
+        self.generate(node, 1)
+        stages = self.stages()
+        assert_equal((stages['stage'], stages['exclusive_height'], stages['exclusive_height_final']), ('exclusive', EXCLUSIVE_HEIGHT, True))
+        assert 'next_check_after_height' not in stages['exclusive_rule']
         assert waiting not in node.getrawmempool()
-        # and the first block of the stage is mined
-        self.generate(node, 1, sync_fun=self.sync_connected)
+
+        self.log.info("With the first block of the stage a peer that is a masternode by a BLS proof alone is one no longer")
+        with node.assert_debug_log(["proved itself with its BLS key only"]):
+            self.generate(node, 1, sync_fun=self.no_op)
+            self.wait_until(lambda: set(masternode_peers()) == proved)
         assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT)
+        after = masternode_peers()
+        # the others keep their connection: the proof they gave before the switch stands
+        assert_equal({h: p['id'] for h, p in after.items()}, {h: before[h]['id'] for h in proved})
+        assert all('verified_p384_pubkey_hash' in p for p in after.values())
+        self.left_behind = {mns[0].nodeIdx, mns[4].nodeIdx}
+        self.sync_connected()
+
+    def test_same_block_authority(self):
+        """A signature by an operator key is checked against the masternode list of the block before.
+        It does not hold if an earlier transaction of the same block changed the operator's keys."""
+        node = self.nodes[0]
+        mns = self.mninfo
+        self.log.info("In one block, a transaction signed by an operator key does not follow a change of that masternode's operator keys")
+        address = node.getnewaddress()
+        # the owner hands mns[1] to a new operator; the old operator's P-384 key updates the service or replaces itself
+        handover = node.protx('update_registrar', mns[1].proTxHash, node.bls('generate')['public'], "", "", self.fee(), False)
+        service = node.protx('update_service', mns[1].proTxHash, [f'127.0.0.9:{mns[1].nodePort}'], mns[1].keyOperatorP384, "", self.fee(), False)
+        key_change = node.protx('update_p384_key', mns[1].proTxHash, node.p384('generate')['secret'], mns[1].keyOperatorP384, self.fee(), False)
+        # the owner hands mns[4], which has no P-384 key, to a new operator; the old operator's BLS key gives it one
+        handover_keyless = node.protx('update_registrar', mns[4].proTxHash, node.bls('generate')['public'], "", "", self.fee(), False)
+        first_key = node.protx('update_p384_key', mns[4].proTxHash, node.p384('generate')['secret'], mns[4].keyOperator, self.fee(), False)
+        for block in ([handover, service], [handover, key_change], [handover_keyless, first_key], [key_change, service]):
+            assert_raises_rpc_error(-25, "bad-protx-stale-auth", self.generateblock, node, address, block, sync_fun=self.no_op)
+        # each of them is valid alone
+        for tx in (handover, service, key_change, handover_keyless, first_key):
+            assert_equal(node.testmempoolaccept([tx])[0]['allowed'], True)
+
+        self.log.info("The mempool holds one transaction at a time that changes a masternode's operator keys")
+        # mns[0] changes its key once more while its owner wants to hand it to another operator
+        another_key = node.p384('generate')
+        handover = node.protx('update_registrar', mns[0].proTxHash, node.bls('generate')['public'], "", "", self.fee(), False)
+        node.protx('update_p384_key', mns[0].proTxHash, another_key['secret'], mns[0].keyOperatorP384, self.fee())
+        assert_equal(node.testmempoolaccept([handover])[0]['reject-reason'], 'protx-dup')
+        self.mine_unlocked()
+        assert_equal(self.state(mns[0])['pubKeyOperatorP384'], another_key['public'])
+        mns[0].keyOperatorP384 = another_key['secret']
 
     def test_after_the_switch(self):
         node = self.nodes[0]
@@ -229,31 +347,41 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert_equal(revived['pubKeyOperatorP384'], new_p384['public'])
 
     def test_mnauth(self):
+        node = self.nodes[0]
         mns = self.mninfo
         behind = self.nodes[mns[4].nodeIdx]
         witness = self.nodes[mns[2].nodeIdx]
         self.log.info("A masternode proves itself to its peers with the P-384 operator key; a BLS signature no longer does")
-        # The masternode that missed the start of the stage still signs with BLS. Its signature
+        # A masternode that has not seen the start of the stage still signs with BLS. Its signature
         # is genuine, which is what a forger's would look like, and it is not taken.
+        last_shadow = node.getblockhash(EXCLUSIVE_HEIGHT - 1)
+        behind.invalidateblock(last_shadow)
         assert_equal(behind.getblockcount(), EXCLUSIVE_HEIGHT - 2)
         with witness.assert_debug_log(["BLS mnauth not accepted in the exclusive stage"], timeout=10):
-            self.reconnect_isolated_node(mns[4].nodeIdx, mns[2].nodeIdx)
-            self.left_behind.clear()
-            self.sync_blocks()
+            self.connect_nodes(mns[4].nodeIdx, mns[2].nodeIdx)
         assert not self.verified_as(witness, mns[4])
-        # Once it follows the chain it signs with the P-384 key the owner registered for it.
-        # (Masternodes that share no quorum then drop the connection again, so the log is the witness.)
         self.disconnect_nodes(mns[4].nodeIdx, mns[2].nodeIdx)
+        # Once it follows the chain it signs with the P-384 key the owner registered for it, also on
+        # a connection it made before
+        with node.assert_debug_log([f"Valid MNAUTH for {mns[4].proTxHash}"], timeout=30):
+            self.connect_nodes(mns[4].nodeIdx, 0)
+            behind.reconsiderblock(last_shadow)
+            self.left_behind.discard(mns[4].nodeIdx)
+            self.sync_connected()
+        assert 'verified_p384_pubkey_hash' in next(p for p in node.getpeerinfo() if p.get('verified_proregtx_hash') == mns[4].proTxHash)
+        # (Masternodes that share no quorum then drop the connection again, so the log is the witness.)
         with witness.assert_debug_log([f"Valid MNAUTH for {mns[4].proTxHash}"], timeout=10):
             self.connect_nodes(mns[4].nodeIdx, mns[2].nodeIdx)
 
-        # The masternode whose key was replaced still runs with the old one: its proof fails
+        # The masternode whose key was replaced still runs with the old one: it has nothing to prove itself with
         stale = mns[0].nodeIdx
-        self.disconnect_nodes(stale, mns[2].nodeIdx)
-        with witness.assert_debug_log(["mnauthp384 signature verification failed"], timeout=10):
+        with witness.assert_debug_log([], unexpected_msgs=[f"Valid MNAUTH for {mns[0].proTxHash}"], timeout=2):
             self.connect_nodes(stale, mns[2].nodeIdx)
         assert not self.verified_as(witness, mns[0])
+        self.connect_nodes(stale, 0)
+        self.left_behind.clear()
         self.sync_all()
+        assert not self.verified_as(node, mns[0])
 
 
 if __name__ == '__main__':
