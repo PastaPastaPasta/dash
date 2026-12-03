@@ -66,8 +66,10 @@ static void ReadPQCLArgs(const ArgsManager& args, CChainParams::PQCLOptions& opt
         if ((options.enforce_height && *options.enforce_height < -1) || (options.freeze_height && *options.freeze_height < -1)) {
             throw std::runtime_error("-pqclparams heights must be -1 (never) or a block height");
         }
-        if (options.freeze_contest_window && *options.freeze_contest_window < 0) {
-            throw std::runtime_error("-pqclparams contest_window must not be negative");
+        if (options.freeze_contest_window &&
+            (*options.freeze_contest_window < 0 ||
+             (*options.freeze_contest_window > 0 && options.freeze_height.value_or(-1) < *options.freeze_contest_window))) {
+            throw std::runtime_error("-pqclparams contest_window must lie between 0 and the freeze height");
         }
         LogPrintf("Setting pqcl parameters to %s\n", args.GetArg("-pqclparams", ""));
     }

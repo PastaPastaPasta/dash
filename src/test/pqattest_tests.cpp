@@ -1481,7 +1481,8 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
     for (const std::string bad : {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9",
                                   "-pqclparams=xmss:0:0:9", "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0",
                                   "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2", "-pqclparams=xmss:4:3:9:1:2:3:4",
-                                  "-pqclparams=xmss:4:3:9:1:2:-1",
+                                  "-pqclparams=xmss:4:3:9:1:2:-1", "-pqclparams=xmss:4:3:9:1:2:3",
+                                  "-pqclparams=xmss:4:3:9:1:-1:3",
                                   "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3",
                                   "-pqclactivationheight=0", "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);

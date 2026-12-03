@@ -16,6 +16,8 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <exception>
+#include <system_error>
 #include <thread>
 
 namespace pqattest {
@@ -652,9 +654,17 @@ SignError SigningKey::SignRaw(std::optional<uint32_t> leaf, const uint256& msg, 
                 return SignError::TREE_FAILED;
             }
             LogPrintf("pqattest: signature of key %s failed its self-check; recomputing the XMSS tree\n", m_id.ToString());
-            m_tree_state = TreeState::REBUILDING;
             m_tree_rebuilt = true;
-            m_rebuild_thread = std::thread{[this] { RebuildTree(); }};
+            try {
+                m_rebuild_thread = std::thread{[this] { RebuildTree(); }};
+            } catch (const std::system_error& e) {
+                m_tree_state = TreeState::FAILED;
+                LogPrintf("pqattest: no thread to recompute the XMSS tree of key %s (%s). The key signs nothing "
+                          "until the node is restarted.\n",
+                          m_id.ToString(), e.what());
+                return SignError::TREE_FAILED;
+            }
+            m_tree_state = TreeState::REBUILDING;
             return SignError::TREE_REBUILDING;
         }
         break;
@@ -671,9 +681,17 @@ void SigningKey::RebuildTree()
 {
     util::ThreadRename("pqcl-xmsstree");
     std::string error;
-    const bool built{BuildTreeFile(DefaultKeyThreads(), error, [this] { return m_stop.load(); })};
+    bool usable{false};
+    try {
+        const bool built{BuildTreeFile(DefaultKeyThreads(), error, [this] { return m_stop.load(); })};
+        LOCK(m_mutex);
+        usable = built && OpenTreeFileLocked(error);
+    } catch (const std::exception& e) {
+        // The tree of a large key is tens of megabytes: no memory for it must not end the node
+        error = e.what();
+    }
     LOCK(m_mutex);
-    if (built && OpenTreeFileLocked(error)) {
+    if (usable) {
         m_tree_state = TreeState::OK;
         LogPrintf("pqattest: XMSS tree of key %s recomputed\n", m_id.ToString());
     } else {

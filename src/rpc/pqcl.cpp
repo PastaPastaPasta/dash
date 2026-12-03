@@ -417,7 +417,7 @@ RPCHelpMan pqcl_registration()
         "first block height it attests, and its proof of possession. The result goes to a wallet's\n"
         "\"protx pqcl_register\", which pays for the transaction and has it authorised.\n"
         "The proof is signed by the key itself (ML-DSA) or by its management key (XMSS). Neither keeps\n"
-        "state: the call can be repeated, also for another masternode. A key is registered once on a chain.\n",
+        "state: the call can be repeated. A key sits in one slot at a time.\n",
         {
             {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The masternode"},
             {"keyId", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The key, as listed by \"pqcl listkeys\""},
