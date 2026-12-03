@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 #include <string_view>
 
 class CBlockIndex;
@@ -66,7 +67,9 @@ int64_t FirstP384SwitchCheckHeight(int activation_height, const Consensus::Param
 class P384SwitchRecordError : public evo::LocalStateError
 {
 public:
-    using evo::LocalStateError::LocalStateError;
+    //! Writes the message to the log as well: it is not a std::exception, so where nothing
+    //! catches it by name the process ends, and the log is where the advice is then found
+    explicit P384SwitchRecordError(const std::string& message);
 };
 
 /**

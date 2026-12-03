@@ -10,6 +10,7 @@
 #include <deploymentstatus.h>
 #include <evo/evodb.h>
 #include <hash.h>
+#include <logging.h>
 #include <serialize.h>
 #include <sync.h>
 #include <tinyformat.h>
@@ -162,6 +163,11 @@ std::optional<int> ReadP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evo
     return record.decided;
 }
 
+P384SwitchRecordError::P384SwitchRecordError(const std::string& message) : evo::LocalStateError{message}
+{
+    LogPrintf("ERROR: %s\n", message);
+}
+
 void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uint256& rule_id, int decided)
 {
     evodb.Write(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), SwitchRecord{rule_id, decided});
@@ -263,14 +269,23 @@ bool IsP384ExclusiveHeightFinal(int exclusive_height, const CBlockIndex* pindexT
 
 std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& chainman, CEvoDB& evodb, const CBlockIndex* tip)
 {
-    if (!IsP384DeploymentPossible(chainman.GetConsensus())) return std::nullopt;
     const auto advice{Untranslated(RebuildAdvice())};
-    if (uint256 stored; evodb.Read(DB_P384_RULE, stored)) {
-        if (stored != P384StaticRuleId(chainman.GetParams())) {
-            return Untranslated("The chain state was built under other parameters of the p384tvrf deployment than "
-                                "this node was started with. ") + advice;
-        }
+    const auto other_parameters{Untranslated("The chain state was built under other parameters of the p384tvrf deployment than "
+                                             "this node was started with. ") + advice};
+    uint256 stored;
+    const bool have_rule{evodb.Read(DB_P384_RULE, stored)};
+    if (!IsP384DeploymentPossible(chainman.GetConsensus())) {
+        // Built on a network on which the deployment could activate, started on one on which it cannot
+        return have_rule ? std::make_optional(other_parameters) : std::nullopt;
+    }
+    if (have_rule) {
+        if (stored != P384StaticRuleId(chainman.GetParams())) return other_parameters;
         WITH_LOCK(g_switch_mutex, g_recorded_rule = stored);
+    } else if (tip != nullptr && IsP384DeploymentActive(tip, chainman)) {
+        // The rule is stored with the first block that is connected with the deployment active
+        // for the next one. A tip past that point without it was connected under parameters
+        // that did not have the deployment active there.
+        return other_parameters;
     }
     if (tip != nullptr && !LookupExclusiveHeight(tip, chainman, &evodb)) {
         return Untranslated("The chain state has no record under the current parameters of the p384tvrf switch "

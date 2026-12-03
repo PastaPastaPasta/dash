@@ -384,7 +384,9 @@ class LLMQP384SwitchTest(DashTestFramework):
             self.connect_nodes(mns[4].nodeIdx, 0)
             behind.reconsiderblock(last_shadow)
             self.left_behind.discard(mns[4].nodeIdx)
-            self.sync_connected()
+            # Headers that reached it while the block was invalid were refused and are not sent
+            # again by themselves: the next block brings them
+            self.generate(node, 1, sync_fun=self.sync_connected)
         assert 'verified_p384_pubkey_hash' in next(p for p in node.getpeerinfo() if p.get('verified_proregtx_hash') == mns[4].proTxHash)
         # (Masternodes that share no quorum then drop the connection again, so the log is the witness.)
         with witness.assert_debug_log([f"Valid MNAUTH for {mns[4].proTxHash}"], timeout=10):
