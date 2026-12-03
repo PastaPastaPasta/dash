@@ -161,6 +161,7 @@ public:
     using MnInternalIdMap = immer::map<uint64_t, uint256>;
     using MnUniquePropertyMap = immer::map<uint256, std::pair<uint256, uint32_t>, ImmerHasher>;
     using MnHashSet = immer::set<uint256, ImmerHasher>;
+    using AttKeyIdMap = immer::map<uint256, int32_t, ImmerHasher>;
 
     struct Counts {
         size_t m_total_evo{0};
@@ -192,6 +193,26 @@ private:
     MnHashSet m_unconfirmed;
     MnHashSet m_penalized;
     MnHashSet m_consecutively_paid;
+
+    // Attestation keys (DEPLOYMENT_PQCL). Both maps are empty until a key is registered, and a
+    // list with both empty is stored as it was before they existed. Neither is part of a list
+    // diff: they follow from AddMN, UpdateMN and RemoveMN.
+    //
+    // Masternodes that left this list while their attestation keys were frozen. Nothing an
+    // operator, owner or collateral key signs may take a seat in an attestation quorum after the
+    // freeze, and spending the collateral is such a signature: the masternode goes, its seat
+    // stays here, shown in the simplified list as a banned entry.
+    MnMap m_departed_attesters;
+    // Every attestation key id that was ever registered, with its start height. A key is
+    // registered once on a chain: an XMSS key under a second start height would bind each of its
+    // one-time leaves to two block heights.
+    AttKeyIdMap m_used_att_keys;
+
+    //! Set in the serialized height when the attestation maps follow the masternodes
+    static constexpr int SER_ATTESTERS_FLAG{0x40000000};
+
+    void NoteAttestationKeys(const pqattest::CAttestationKeySet& before, const pqattest::CAttestationKeySet& after);
+    [[nodiscard]] static CDeterministicMNCPtr MakeDepartedAttester(const CDeterministicMN& dmn, int height);
 
     // This SML could be null
     // This cache is used to improve performance and meant to be reused
@@ -229,7 +250,9 @@ public:
         mnUniquePropertyMap(other.mnUniquePropertyMap),
         m_unconfirmed(other.m_unconfirmed),
         m_penalized(other.m_penalized),
-        m_consecutively_paid(other.m_consecutively_paid)
+        m_consecutively_paid(other.m_consecutively_paid),
+        m_departed_attesters(other.m_departed_attesters),
+        m_used_att_keys(other.m_used_att_keys)
     {
         LOCK(other.m_cached_sml_mutex);
         m_cached_sml = other.m_cached_sml;
@@ -249,6 +272,8 @@ public:
             m_unconfirmed = other.m_unconfirmed;
             m_penalized = other.m_penalized;
             m_consecutively_paid = other.m_consecutively_paid;
+            m_departed_attesters = other.m_departed_attesters;
+            m_used_att_keys = other.m_used_att_keys;
 
             LOCK2(m_cached_sml_mutex, other.m_cached_sml_mutex);
             m_cached_sml = other.m_cached_sml;
@@ -256,24 +281,31 @@ public:
         return *this;
     }
 
-    template <typename Stream, typename Operation>
-    inline void SerializationOpBase(Stream& s, Operation ser_action)
-    {
-        READWRITE(blockHash);
-        READWRITE(nHeight);
-        READWRITE(nTotalRegisteredCount);
-    }
-
     template<typename Stream>
     void Serialize(Stream& s) const
     {
-        const_cast<CDeterministicMNList*>(this)->SerializationOpBase(s, ActionSerialize());
+        const bool attesters{nHeight >= 0 && HasAttestationKeys()};
+        s << blockHash << (attesters ? nHeight | SER_ATTESTERS_FLAG : nHeight) << nTotalRegisteredCount;
 
         // Serialize the map as a vector
         WriteCompactSize(s, mnMap.size());
         for (const auto& [_, dmn] : mnMap) {
             s << *dmn;
         }
+        if (!attesters) return;
+
+        // In one order whatever the history of the maps
+        std::vector<CDeterministicMNCPtr> departed;
+        for (const auto& [_, dmn] : m_departed_attesters) departed.push_back(dmn);
+        std::sort(departed.begin(), departed.end(),
+                  [](const auto& a, const auto& b) { return a->proTxHash < b->proTxHash; });
+        WriteCompactSize(s, departed.size());
+        for (const auto& dmn : departed) s << *dmn;
+
+        std::vector<std::pair<uint256, int32_t>> used;
+        for (const auto& entry : m_used_att_keys) used.emplace_back(entry.first, entry.second);
+        std::sort(used.begin(), used.end());
+        s << used;
     }
 
     template <typename Stream>
@@ -281,11 +313,25 @@ public:
     {
         Clear();
 
-        SerializationOpBase(s, ActionUnserialize());
+        s >> blockHash >> nHeight >> nTotalRegisteredCount;
+        const bool attesters{nHeight >= 0 && (nHeight & SER_ATTESTERS_FLAG) != 0};
+        if (attesters) nHeight &= ~SER_ATTESTERS_FLAG;
 
         for (size_t to_read = ReadCompactSize(s); to_read > 0; --to_read) {
             AddMN(std::make_shared<CDeterministicMN>(deserialize, s), /*fBumpTotalCount=*/false);
         }
+        if (!attesters) return;
+
+        for (size_t to_read = ReadCompactSize(s); to_read > 0; --to_read) {
+            const auto dmn{std::make_shared<CDeterministicMN>(deserialize, s)};
+            if (mnMap.find(dmn->proTxHash) || m_departed_attesters.find(dmn->proTxHash)) {
+                throw std::ios_base::failure("departed attester listed twice");
+            }
+            m_departed_attesters = m_departed_attesters.set(dmn->proTxHash, dmn);
+        }
+        std::vector<std::pair<uint256, int32_t>> used;
+        s >> used;
+        for (const auto& [key_id, start_height] : used) m_used_att_keys = m_used_att_keys.set(key_id, start_height);
     }
 
     void Clear() EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex)
@@ -299,8 +345,45 @@ public:
         m_unconfirmed = MnHashSet();
         m_penalized = MnHashSet();
         m_consecutively_paid = MnHashSet();
+        m_departed_attesters = MnMap();
+        m_used_att_keys = AttKeyIdMap();
         InvalidateSMLCache();
     }
+
+    //! Whether an attestation key was ever registered on this list's chain
+    [[nodiscard]] bool HasAttestationKeys() const { return !m_used_att_keys.empty() || !m_departed_attesters.empty(); }
+    //! The start height an attestation key id was registered with, whenever that was
+    [[nodiscard]] std::optional<int32_t> GetUsedAttestationKey(const uint256& key_id) const
+    {
+        const auto* start_height{m_used_att_keys.find(key_id)};
+        return start_height ? std::make_optional(*start_height) : std::nullopt;
+    }
+    [[nodiscard]] size_t GetDepartedAttestersCount() const { return m_departed_attesters.size(); }
+    [[nodiscard]] CDeterministicMNCPtr GetDepartedAttester(const uint256& proTxHash) const
+    {
+        const auto* dmn{m_departed_attesters.find(proTxHash)};
+        return dmn ? *dmn : nullptr;
+    }
+    template <typename Callback>
+    void ForEachDepartedAttester(Callback&& cb) const
+    {
+        for (const auto& p : m_departed_attesters) cb(p.second);
+    }
+    //! What the simplified list shows: the masternodes and the departed attesters
+    [[nodiscard]] CDeterministicMNCPtr GetListedMN(const uint256& proTxHash) const
+    {
+        const auto dmn{GetMN(proTxHash)};
+        return dmn ? dmn : GetDepartedAttester(proTxHash);
+    }
+    template <typename Callback>
+    void ForEachListedMN(Callback&& cb) const
+    {
+        for (const auto& p : mnMap) cb(*p.second);
+        for (const auto& p : m_departed_attesters) cb(*p.second);
+    }
+    //! Changes the attestation keys of a departed attester; without keys it is forgotten
+    void UpdateDepartedAttester(const uint256& proTxHash, const std::shared_ptr<const CDeterministicMNState>& pdmnState)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
 
     [[nodiscard]] size_t GetAllMNsCount() const { return mnMap.size(); }
 
@@ -472,6 +555,9 @@ public:
     void PoSeDecrease(const CDeterministicMN& dmn) EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
 
     [[nodiscard]] CDeterministicMNListDiff BuildDiff(const CDeterministicMNList& to) const;
+    /** Completes the diff from this list to the list of the next block, `to`, with what
+     *  ApplyDiff cannot derive about the departed attesters. Only for diffs that are stored. */
+    void AddDepartedAttesterUpdates(const CDeterministicMNList& to, CDeterministicMNListDiff& diffRet) const;
     /**
      * Apply Diff modifies current object.
      * It is more efficient than creating a copy due to heavy copy constructor.
@@ -498,7 +584,9 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
     void UpdateMN(const CDeterministicMN& oldDmn, const CDeterministicMNStateDiff& stateDiff)
         EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
-    void RemoveMN(const uint256& proTxHash) EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
+    /** @param retain_attester keep a masternode whose attestation keys are frozen as a departed
+     *  attester. False only where a list is taken apart to be put together again. */
+    void RemoveMN(const uint256& proTxHash, bool retain_attester = true) EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex);
 
     template <typename T>
     [[nodiscard]] bool HasUniqueProperty(const T& v) const
@@ -560,6 +648,18 @@ public:
         if (mnMap.size() != rhs.mnMap.size() ||
             mnInternalIdMap.size() != rhs.mnInternalIdMap.size()) {
             return false;
+        }
+
+        if (m_used_att_keys != rhs.m_used_att_keys || m_departed_attesters.size() != rhs.m_departed_attesters.size()) {
+            return false;
+        }
+        for (const auto& [proTxHash, dmn] : m_departed_attesters) {
+            const auto* dmn_rhs = rhs.m_departed_attesters.find(proTxHash);
+            if (dmn_rhs == nullptr || dmn->nType != dmn_rhs->get()->nType ||
+                dmn->collateralOutpoint != dmn_rhs->get()->collateralOutpoint ||
+                SerializeHash(*dmn->pdmnState) != SerializeHash(*dmn_rhs->get()->pdmnState)) {
+                return false;
+            }
         }
 
         // Compare each masternode entry
@@ -695,7 +795,9 @@ private:
                 a.nTotalRegisteredCount == b.nTotalRegisteredCount &&
                 a.mnMap == b.mnMap &&
                 a.mnInternalIdMap == b.mnInternalIdMap &&
-                a.mnUniquePropertyMap == b.mnUniquePropertyMap;
+                a.mnUniquePropertyMap == b.mnUniquePropertyMap &&
+                a.m_departed_attesters == b.m_departed_attesters &&
+                a.m_used_att_keys == b.m_used_att_keys;
     }
 };
 
@@ -884,6 +986,11 @@ public:
         return GetListForBlockInternal(pindex);
     };
     CDeterministicMNList GetListAtChainTip() EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    /** Whether this node holds what GetListForBlock needs for exactly this block: a list or a
+     *  diff, cached or stored. A block that was validated before the lists were rebuilt
+     *  (-reindex-chainstate) and is not on the chain that was replayed has neither, and asking
+     *  for its list would answer with an empty one. */
+    [[nodiscard]] bool HasListDataForBlock(gsl::not_null<const CBlockIndex*> pindex) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     void SetListForBlockForTesting(const CDeterministicMNList& list) EXCLUSIVE_LOCKS_REQUIRED(!cs)
     {

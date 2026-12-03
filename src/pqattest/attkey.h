@@ -99,6 +99,19 @@ public:
     [[nodiscard]] UniValue ToJson() const;
 };
 
+/** What a simplified masternode list says about an attestation key: enough to select quorums and
+ *  to check a key fetched separately, without carrying kilobytes of key in every list entry. */
+struct CAttestationKeyRef {
+    uint8_t scheme{0};
+    int32_t startHeight{0};
+    uint256 keyId;
+
+    SERIALIZE_METHODS(CAttestationKeyRef, obj) { READWRITE(obj.scheme, obj.startHeight, obj.keyId); }
+
+    friend bool operator==(const CAttestationKeyRef& a, const CAttestationKeyRef& b) = default;
+    [[nodiscard]] UniValue ToJson() const;
+};
+
 /** The attestation keys of one masternode: at most one per scheme, ordered by
  *  scheme. Keys are shared between copies of the set, so copying masternode
  *  state does not copy kilobytes of key material. */
@@ -116,7 +129,11 @@ public:
     [[nodiscard]] const CAttestationKey* Get(uint8_t scheme) const;
     //! Inserts the key or replaces the key of the same scheme
     void Set(CAttestationKey key);
+    //! Empties the slot of a scheme
+    void Remove(uint8_t scheme);
     void Clear() { m_keys.clear(); }
+    [[nodiscard]] bool HasId(const uint256& key_id) const;
+    [[nodiscard]] std::vector<CAttestationKeyRef> Refs() const;
 
     friend bool operator==(const CAttestationKeySet& a, const CAttestationKeySet& b);
     friend bool operator!=(const CAttestationKeySet& a, const CAttestationKeySet& b) { return !(a == b); }
@@ -158,9 +175,13 @@ public:
 [[nodiscard]] uint256 AttestationHash(const uint256& chain_id, int32_t height, const uint256& block_hash);
 /** What a new key signs to prove possession when it is registered for a masternode. */
 [[nodiscard]] uint256 PopHash(const uint256& chain_id, const uint256& pro_tx_hash, const CAttestationKey& key);
-/** What the key in a slot signs to authorise its successor. */
+/** What the key in a slot signs to authorise its successor. The authorisation names the last
+ *  block height it is good for: it is handed to whoever pays for the transaction. */
 [[nodiscard]] uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& old_key_id,
-                                 const CAttestationKey& new_key);
+                                 const CAttestationKey& new_key, int32_t expiry_height);
+/** What the key in a slot signs to leave the slot empty. */
+[[nodiscard]] uint256 ExitHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& key_id,
+                               int32_t expiry_height);
 /** What the general signing interface signs: a request in a caller-named domain. */
 [[nodiscard]] uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const uint256& request_id,
                                      const uint256& msg_hash);

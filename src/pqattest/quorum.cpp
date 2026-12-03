@@ -40,8 +40,12 @@ std::vector<QuorumMember> SelectMembers(const Consensus::PQQuorumParams& params,
     };
     std::vector<Candidate> candidates;
     const int last_height{cycle_height + params.cycleLength - 1};
-    mn_list.ForEachMNShared(/*onlyValid=*/true, [&](const CDeterministicMNCPtr& dmn) {
+    const auto consider = [&](const CDeterministicMNCPtr& dmn) {
         const CDeterministicMNState& state{*dmn->pdmnState};
+        // Until its keys are frozen a masternode attests as a masternode in good standing. From
+        // then on its seat depends on nothing a BLS or ECDSA key can sign: not on a ban, which
+        // an operator key and quorum commitments decide, and not on being a masternode at all.
+        if (!state.attKeysFrozen && state.IsBanned()) return;
         // As in LLMQ selection: an unconfirmed registration could be ground to land in a quorum
         if (state.confirmedHash.IsNull()) return;
         if (params.evoOnly && dmn->nType != MnType::Evo) return;
@@ -57,7 +61,9 @@ std::vector<QuorumMember> SelectMembers(const Consensus::PQQuorumParams& params,
             candidates.push_back({UintToArith256(hash), {dmn, key}});
             return;
         }
-    });
+    };
+    mn_list.ForEachMNShared(/*onlyValid=*/false, consider);
+    mn_list.ForEachDepartedAttester(consider);
     if (candidates.size() < static_cast<size_t>(params.size)) return {};
 
     std::ranges::sort(candidates, [](const Candidate& a, const Candidate& b) {
@@ -96,6 +102,9 @@ QuorumCPtr QuorumManager::GetQuorum(const Consensus::PQQuorumParams& params, uin
     quorum->cycleHeight = cycle_height;
     quorum->workBlock = work_block;
     quorum->modifier = QuorumModifier(params.type, work_block->GetBlockHash());
+    // Asked for the list of a block it holds nothing for, the list manager answers with an
+    // empty one: no quorum must be judged by that.
+    if (!m_dmnman.HasListDataForBlock(work_block)) return nullptr;
     try {
         const CDeterministicMNList mn_list{m_dmnman.GetListForBlock(work_block)};
         quorum->members = SelectMembers(params, scheme, mn_list, quorum->modifier, cycle_height);

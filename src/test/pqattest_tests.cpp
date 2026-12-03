@@ -11,6 +11,7 @@
 #include <evo/dmnstate.h>
 #include <evo/netinfo.h>
 #include <evo/simplifiedmns.h>
+#include <evo/smldiff.h>
 #include <hash.h>
 #include <net.h>
 #include <node/protocol_version.h>
@@ -264,11 +265,18 @@ BOOST_AUTO_TEST_CASE(signed_messages_are_domain_separated)
     distinct(PopHash(c, b, key));
     distinct(PopHash(a, c, key));
     distinct(PopHash(a, b, other_key));
-    distinct(RotateHash(a, b, key.GetId(), other_key));
-    distinct(RotateHash(c, b, key.GetId(), other_key));
-    distinct(RotateHash(a, c, key.GetId(), other_key));
-    distinct(RotateHash(a, b, other_key.GetId(), other_key));
-    distinct(RotateHash(a, b, key.GetId(), key));
+    distinct(RotateHash(a, b, key.GetId(), other_key, 500));
+    distinct(RotateHash(c, b, key.GetId(), other_key, 500));
+    distinct(RotateHash(a, c, key.GetId(), other_key, 500));
+    distinct(RotateHash(a, b, other_key.GetId(), other_key, 500));
+    distinct(RotateHash(a, b, key.GetId(), key, 500));
+    // An authorisation by an attestation key is good until one height and for one thing
+    distinct(RotateHash(a, b, key.GetId(), other_key, 501));
+    distinct(ExitHash(a, b, key.GetId(), 500));
+    distinct(ExitHash(c, b, key.GetId(), 500));
+    distinct(ExitHash(a, c, key.GetId(), 500));
+    distinct(ExitHash(a, b, other_key.GetId(), 500));
+    distinct(ExitHash(a, b, key.GetId(), 501));
     distinct(DomainSignHash(a, "platform/vote", b, c));
     distinct(DomainSignHash(c, "platform/vote", b, c));
     distinct(DomainSignHash(a, "platform/votf", b, c));
@@ -283,8 +291,8 @@ BOOST_AUTO_TEST_CASE(signed_messages_are_domain_separated)
     xmss_pub[3] = 1;
     distinct(PopHash(a, b, CAttestationKey{2, 100, xmss_pub}));
     distinct(PopHash(a, b, CAttestationKey{2, 101, xmss_pub}));
-    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 100, xmss_pub}));
-    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 101, xmss_pub}));
+    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 100, xmss_pub}, 500));
+    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 101, xmss_pub}, 500));
 
     BOOST_CHECK(ChainId(Params().GetConsensus()) == Params().GenesisBlock().GetHash());
     const auto regtest{CreateChainParams(ArgsManager{}, ChainType::REGTEST)};
@@ -645,6 +653,168 @@ BOOST_AUTO_TEST_CASE(quorum_member_selection)
     BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2424), 2424);
 }
 
+BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
+{
+    constexpr int CYCLE{2400};
+    const auto key_of = [](uint8_t n, int32_t start = 0) {
+        return start == 0 ? CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, n)} : [&] {
+            std::vector<uint8_t> pub(xmss::PUBKEY_SIZE, n);
+            pub[0] = pub[1] = pub[2] = 0;
+            pub[3] = 1;
+            return CAttestationKey{2, start, pub};
+        }();
+    };
+    CDeterministicMNList list{TestHash(1), 2000, 0};
+    std::vector<uint256> protx;
+    for (int i = 0; i < 6; ++i) {
+        protx.push_back(TestHash(2000 + i));
+        auto state{std::make_shared<CDeterministicMNState>()};
+        state->netInfo = NetInfoInterface::MakeNetInfo(state->nVersion);
+        state->keyIDOwner.begin()[0] = static_cast<uint8_t>(i + 1);
+        state->UpdateConfirmedHash(protx.back(), TestHash(3000 + i));
+        auto mn{std::make_shared<CDeterministicMN>(i, MnType::Regular)};
+        mn->proTxHash = protx.back();
+        mn->collateralOutpoint = COutPoint{protx.back(), 0};
+        mn->pdmnState = state;
+        list.AddMN(mn);
+    }
+    const auto plain_bytes{Ser(list)};
+    BOOST_CHECK(!list.HasAttestationKeys());
+
+    const auto update = [](CDeterministicMNList& l, const uint256& hash, const auto& change) {
+        auto state{std::make_shared<CDeterministicMNState>(*l.GetListedMN(hash)->pdmnState)};
+        change(*state);
+        if (l.GetMN(hash)) {
+            l.UpdateMN(hash, state);
+        } else {
+            l.UpdateDepartedAttester(hash, state);
+        }
+    };
+    const auto members = [&](const CDeterministicMNList& l, int size) {
+        const Consensus::PQQuorumParams params{Consensus::LLMQType::LLMQ_PQ_TEST, "test", size, size, 24, 4, false};
+        std::set<uint256> out;
+        for (const auto& member : SelectMembers(params, 1, l, TestHash(40), CYCLE)) out.insert(member.dmn->proTxHash);
+        return out;
+    };
+    // The step from one block's list to the next, as the list manager stores and replays it
+    const auto next_block = [&](const CDeterministicMNList& from, const auto& change) {
+        CDeterministicMNList to{from};
+        to.SetHeight(from.GetHeight() + 1);
+        to.SetBlockHash(TestHash(from.GetHeight() + 1));
+        change(to);
+        CDeterministicMNListDiff diff{from.BuildDiff(to)};
+        from.AddDepartedAttesterUpdates(to, diff);
+        CBlockIndex index;
+        const uint256 hash{to.GetBlockHash()};
+        index.phashBlock = &hash;
+        index.nHeight = to.GetHeight();
+        CDeterministicMNList replayed{from};
+        replayed.ApplyDiff(&index, diff);
+        BOOST_CHECK(replayed.IsEqual(to));
+        BOOST_CHECK(Ser(replayed) == Ser(to));
+        DataStream stream{Ser(to)};
+        CDeterministicMNList read;
+        stream >> read;
+        BOOST_CHECK(stream.empty() && read.IsEqual(to) && Ser(read) == Ser(to));
+        return to;
+    };
+
+    // Five of the six register a key. Every id is on record with its start height from then on.
+    list = next_block(list, [&](CDeterministicMNList& l) {
+        for (int i = 0; i < 5; ++i) update(l, protx[i], [&](auto& state) { state.attKeys.Set(key_of(i + 1)); });
+    });
+    BOOST_CHECK(list.HasAttestationKeys());
+    BOOST_CHECK(list.GetUsedAttestationKey(key_of(1).GetId()) == 0);
+    BOOST_CHECK(!list.GetUsedAttestationKey(key_of(9).GetId()));
+    BOOST_CHECK(Ser(list).size() > plain_bytes.size());
+    BOOST_CHECK(members(list, 5).size() == 5 && members(list, 6).empty());
+
+    // Before the freeze the keys go with the operator, a ban costs the seat, and a masternode
+    // that leaves the list is gone. Its key id stays taken.
+    {
+        const auto open{next_block(list, [&](CDeterministicMNList& l) {
+            update(l, protx[0], [](auto& state) { state.BanIfNotBanned(2001); });
+            update(l, protx[1], [](auto& state) { state.ResetOperatorAttestationKeys(); });
+            l.RemoveMN(protx[2]);
+        })};
+        BOOST_CHECK(members(open, 2) == (std::set<uint256>{protx[3], protx[4]}));
+        BOOST_CHECK(members(open, 3).empty());
+        BOOST_CHECK_EQUAL(open.GetDepartedAttestersCount(), 0U);
+        BOOST_CHECK(open.GetUsedAttestationKey(key_of(2).GetId()) && open.GetUsedAttestationKey(key_of(3).GetId()));
+        CDeterministicMNList again{open};
+        BOOST_CHECK_THROW(update(again, protx[1], [&](auto& state) { state.attKeys.Set(key_of(2)); }), std::runtime_error);
+    }
+
+    // The freeze: one state change per key holder.
+    list = next_block(list, [&](CDeterministicMNList& l) {
+        for (int i = 0; i < 5; ++i) update(l, protx[i], [](auto& state) { state.attKeysFrozen = true; });
+    });
+    const auto sml_before{list.to_sml()->CalcMerkleRoot()};
+
+    // From then on none of that takes a seat: not a ban (an operator key revokes, quorum
+    // commitments punish), not a new operator key (the owner key decides), not the collateral.
+    list = next_block(list, [&](CDeterministicMNList& l) {
+        update(l, protx[0], [](auto& state) { state.BanIfNotBanned(2003); });
+        update(l, protx[1], [](auto& state) {
+            state.ResetOperatorFields();
+            state.ResetOperatorAttestationKeys();
+            state.BanIfNotBanned(2003);
+        });
+        l.RemoveMN(protx[2]);
+        // A rotation in the block the masternode leaves in is not lost on the way out
+        update(l, protx[3], [&](auto& state) { state.attKeys.Set(key_of(13)); });
+        l.RemoveMN(protx[3]);
+    });
+    BOOST_CHECK(members(list, 5) == (std::set<uint256>(protx.begin(), protx.begin() + 5)));
+    BOOST_CHECK_EQUAL(list.GetAllMNsCount(), 4U);
+    BOOST_CHECK_EQUAL(list.GetDepartedAttestersCount(), 2U);
+    BOOST_CHECK(list.GetMN(protx[2]) == nullptr && list.GetDepartedAttester(protx[2]) != nullptr);
+    BOOST_CHECK(list.GetDepartedAttester(protx[3])->pdmnState->attKeys.Get(1)->GetId() == key_of(13).GetId());
+    BOOST_CHECK(list.GetUsedAttestationKey(key_of(13).GetId()));
+    // A departed attester stays in the simplified list, as an entry that is not valid
+    BOOST_CHECK_EQUAL(list.to_sml()->mnList.size(), 6U);
+    BOOST_CHECK(list.to_sml()->CalcMerkleRoot() != sml_before);
+    for (const auto& entry : list.to_sml()->mnList) {
+        if (entry->proRegTxHash == protx[2]) BOOST_CHECK(!entry->isValid && entry->attKeys.size() == 1);
+    }
+    {
+        const auto before{list};
+        CDeterministicMNList after{list};
+        after.SetBlockHash(TestHash(77));
+        const auto diff{BuildSimplifiedDiff(before, after, false)};
+        BOOST_CHECK(diff.mnList.empty() && diff.deletedMNs.empty());
+    }
+
+    // Only the attestation key changes a frozen slot: it replaces itself, also for a holder that
+    // is no longer a masternode, and it can give the slot up.
+    list = next_block(list, [&](CDeterministicMNList& l) {
+        update(l, protx[2], [&](auto& state) { state.attKeys.Set(key_of(12)); });
+        update(l, protx[4], [&](auto& state) { state.attKeys.Set(key_of(14)); });
+    });
+    BOOST_CHECK(list.GetDepartedAttester(protx[2])->pdmnState->attKeys.Get(1)->GetId() == key_of(12).GetId());
+    BOOST_CHECK(members(list, 5).size() == 5);
+    list = next_block(list, [&](CDeterministicMNList& l) {
+        update(l, protx[3], [](auto& state) { state.attKeys.Remove(1); });
+        update(l, protx[0], [](auto& state) { state.attKeys.Remove(1); });
+    });
+    BOOST_CHECK(list.GetDepartedAttester(protx[3]) == nullptr);
+    BOOST_CHECK_EQUAL(list.GetDepartedAttestersCount(), 1U);
+    BOOST_CHECK(list.GetMN(protx[0])->pdmnState->attKeysFrozen && list.GetMN(protx[0])->pdmnState->attKeys.empty());
+    BOOST_CHECK(members(list, 3) == (std::set<uint256>{protx[1], protx[2], protx[4]}));
+    BOOST_CHECK(members(list, 4).empty());
+    // No key comes back: not the one that left, not one that was replaced
+    for (const uint8_t used : {1, 3, 4, 13}) BOOST_CHECK(list.GetUsedAttestationKey(key_of(used).GetId()));
+
+    // A list on which no key was ever registered is stored byte for byte as before.
+    {
+        DataStream stream{plain_bytes};
+        CDeterministicMNList read;
+        stream >> read;
+        BOOST_CHECK(stream.empty() && Ser(read) == plain_bytes && !read.HasAttestationKeys());
+        BOOST_CHECK_EQUAL(ReadLE32(plain_bytes.data() + 32), 2000U);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
 {
     CDeterministicMNState plain;
@@ -659,8 +829,9 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
     const CAttestationKey xmss_key{2, 900, xmss_pub};
     with_keys.attKeys.Set(xmss_key);
     const auto key_bytes{Ser(with_keys)};
-    // Without keys nothing about the stored state changes; with keys only the keys are added.
-    BOOST_CHECK_EQUAL(key_bytes.size(), plain_bytes.size() + ::GetSerializeSize(with_keys.attKeys));
+    // Without keys nothing about the stored state changes; with keys only the keys and the
+    // freeze marker are added.
+    BOOST_CHECK_EQUAL(key_bytes.size(), plain_bytes.size() + ::GetSerializeSize(with_keys.attKeys) + 1);
     {
         DataStream stream{plain_bytes};
         CDeterministicMNState read;
@@ -676,8 +847,27 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
         stream >> read;
         BOOST_CHECK(stream.empty());
         BOOST_CHECK(read.attKeys == with_keys.attKeys);
+        BOOST_CHECK(!read.attKeysFrozen);
         BOOST_CHECK_EQUAL(read.nVersion, plain.nVersion);
         BOOST_CHECK(Ser(read) == key_bytes);
+    }
+    {
+        // The marker of the freeze is state of its own: it survives the keys.
+        CDeterministicMNState frozen{with_keys};
+        frozen.attKeysFrozen = true;
+        BOOST_CHECK_EQUAL(CDeterministicMNStateDiff(with_keys, frozen).fields,
+                          static_cast<uint32_t>(CDeterministicMNStateDiff::Field_attKeysFrozen));
+        frozen.ResetOperatorAttestationKeys();
+        BOOST_CHECK(frozen.attKeys == with_keys.attKeys);
+        frozen.attKeys.Remove(2);
+        DataStream stream{Ser(frozen)};
+        CDeterministicMNState read;
+        stream >> read;
+        BOOST_CHECK(stream.empty() && read.attKeys.empty() && read.attKeysFrozen);
+
+        CDeterministicMNState open{with_keys};
+        open.ResetOperatorAttestationKeys();
+        BOOST_CHECK(open.attKeys.empty());
     }
 
     // The state diff has a field for the keys and applies it both ways.
@@ -698,7 +888,8 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
     BOOST_CHECK(applied.attKeys.empty());
     BOOST_CHECK_EQUAL(CDeterministicMNStateDiff(plain, plain).fields, 0U);
 
-    // The simplified list entry commits to the keys by id and start height, and carries them whole on the wire.
+    // The simplified list entry names each key by scheme, start height and id, in its hash and
+    // on the wire: 37 bytes a key whatever the scheme.
     CSimplifiedMNListEntry entry;
     entry.nVersion = ProTxVersion::BasicBLS;
     entry.netInfo = NetInfoInterface::MakeNetInfo(entry.nVersion);
@@ -707,12 +898,17 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
     const uint256 without{entry.CalcHash()};
     const auto network{ProtocolSerParams::Network(PROTOCOL_VERSION)};
     const auto entry_plain_bytes{Ser(network(entry))};
-    entry.attKeys.Set(xmss_key);
+    pqattest::CAttestationKeySet entry_keys;
+    entry_keys.Set(xmss_key);
+    entry_keys.Set(CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)});
+    entry.attKeys = entry_keys.Refs();
+    BOOST_CHECK_EQUAL(entry.attKeys.size(), 2U);
+    BOOST_CHECK(entry.attKeys[1].keyId == xmss_key.GetId() && entry.attKeys[1].startHeight == 900);
     const uint256 with{entry.CalcHash()};
     BOOST_CHECK(with != without);
     {
         const auto bytes{Ser(network(entry))};
-        BOOST_CHECK_EQUAL(bytes.size(), entry_plain_bytes.size() + ::GetSerializeSize(entry.attKeys));
+        BOOST_CHECK_EQUAL(bytes.size(), entry_plain_bytes.size() + 1 + 2 * 37);
         DataStream stream{bytes};
         CSimplifiedMNListEntry read;
         stream >> network(read);
@@ -721,12 +917,14 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
         BOOST_CHECK_EQUAL(read.nVersion, entry.nVersion);
         BOOST_CHECK(read.CalcHash() == with);
     }
-    entry.attKeys.Set(CAttestationKey{2, 901, xmss_pub});
+    entry_keys.Set(CAttestationKey{2, 901, xmss_pub});
+    entry.attKeys = entry_keys.Refs();
     BOOST_CHECK(entry.CalcHash() != with);
     xmss_pub[20] ^= 1;
-    entry.attKeys.Set(CAttestationKey{2, 900, xmss_pub});
+    entry_keys.Set(CAttestationKey{2, 900, xmss_pub});
+    entry.attKeys = entry_keys.Refs();
     BOOST_CHECK(entry.CalcHash() != with);
-    entry.attKeys.Clear();
+    entry.attKeys.clear();
     BOOST_CHECK(entry.CalcHash() == without);
     BOOST_CHECK(Ser(network(entry)) == entry_plain_bytes);
 }
@@ -791,8 +989,12 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     changed.vchPopSig.pop_back();
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-pop-size");
     changed = payload;
-    changed.authType = 2;
+    changed.authType = 3;
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-type");
+    changed = payload;
+    changed.nAuthExpiry = 1;
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-expiry");
+    BOOST_CHECK(::SerializeSigHash(changed) != sig_hash);
     changed = payload;
     changed.vchAuthSig.push_back(0);
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-size");
@@ -801,7 +1003,22 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     changed.vchAuthSig.clear();
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-size");
     changed.vchAuthSig.assign(MAX_SIGNATURE_SIZE, 0);
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-expiry");
+    changed.nAuthExpiry = 700;
     BOOST_CHECK_EQUAL(valid(changed), "ok");
+    // A key that leaves its slot proves nothing and is good until a height like a rotation
+    changed.authType = CProUpAttTx::AUTH_EXIT;
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-pop-size");
+    changed.vchPopSig.clear();
+    BOOST_CHECK_EQUAL(valid(changed), "ok");
+    changed.nAuthExpiry = 0;
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-expiry");
+    {
+        Authorization authorization{CProUpAttTx::AUTH_EXIT, 700, std::vector<uint8_t>(64, 1)};
+        const auto auth_bytes{Ser(authorization)};
+        BOOST_CHECK(Deserializes<Authorization>(auth_bytes));
+        BOOST_CHECK(!Deserializes<Authorization>(Span{auth_bytes}.first(auth_bytes.size() - 1)));
+    }
 
     Registration registration{payload.proTxHash, payload.key, payload.vchPopSig};
     const auto reg_bytes{Ser(registration)};
@@ -911,6 +1128,35 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
                                   "-pqclactivationheight=0", "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);
     }
+
+    // On a devnet -vbparams was never read. It is read for pqcl now, and for nothing else: what a
+    // devnet's configuration says there about other deployments, well formed or not, is still
+    // not looked at.
+    const auto devnet_with = [](const std::vector<std::string>& vbparams) {
+        ArgsManager args;
+        args.AddArg("-devnet", "", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+        args.AddArg("-vbparams", "", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+        std::vector<std::string> strings{"dashd", "-devnet=pqcltest"};
+        for (const auto& value : vbparams) strings.push_back("-vbparams=" + value);
+        std::vector<const char*> argv;
+        for (const auto& string : strings) argv.push_back(string.c_str());
+        std::string error;
+        BOOST_REQUIRE_MESSAGE(args.ParseParameters(argv.size(), argv.data(), error), error);
+        return CreateChainParams(args, ChainType::DEVNET);
+    };
+    {
+        const auto params{devnet_with({"testdummy:not-a-number:7", "nonsense", "v24:0:999999999999:0:10:8:6:5:0",
+                                       "pqcl:1:999999999999:50:10:8:6:5:0"})};
+        const auto& deployments{params->GetConsensus().vDeployments};
+        BOOST_CHECK_EQUAL(deployments[Consensus::DEPLOYMENT_PQCL].nStartTime, 1);
+        BOOST_CHECK_EQUAL(deployments[Consensus::DEPLOYMENT_PQCL].min_activation_height, 50);
+        const auto plain{devnet_with({})};
+        BOOST_CHECK_EQUAL(deployments[Consensus::DEPLOYMENT_V24].nStartTime,
+                          plain->GetConsensus().vDeployments[Consensus::DEPLOYMENT_V24].nStartTime);
+        BOOST_CHECK_EQUAL(plain->GetConsensus().vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime,
+                          Consensus::BIP9Deployment::NEVER_ACTIVE);
+    }
+    BOOST_CHECK_THROW(devnet_with({"pqcl:not-a-number:7"}), std::runtime_error);
 }
 
 BOOST_AUTO_TEST_SUITE_END()

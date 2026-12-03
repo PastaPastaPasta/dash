@@ -5,7 +5,6 @@
 #ifndef BITCOIN_PQATTEST_PROTX_CHECK_H
 #define BITCOIN_PQATTEST_PROTX_CHECK_H
 
-#include <bls/scheme.h>
 #include <evo/types.h>
 #include <uint256.h>
 
@@ -26,17 +25,15 @@ namespace pqattest {
 //! How far above the including block an XMSS key's first height may lie: one week of blocks
 inline constexpr int MAX_START_HEIGHT_AHEAD{4032};
 
-/** The masternode holding the attestation key with this id in any slot, or null. */
 /** What CheckProUpAttTx needs to know about the block the transaction would be in. */
 struct AttestationTxRules {
     //! The deployment is active
     bool active{false};
     //! Operator-key authorisation has ended
     bool frozen{false};
-    //! Scheme of the operator signature
-    BLSScheme bls_scheme{BLSScheme::Basic};
 };
 
+/** The masternode or departed attester holding the attestation key with this id in any slot, or null. */
 [[nodiscard]] CDeterministicMNCPtr FindAttestationKeyHolder(const CDeterministicMNList& mn_list, const uint256& key_id);
 
 /** Validates a ProUpAttTx for the block after pindexPrev against the masternode list of pindexPrev. */
@@ -46,7 +43,8 @@ bool CheckProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
 
 /** Applies a validated ProUpAttTx to the list being built for the block after
  *  pindexPrev. An update that an earlier transaction of the same block overtook
- *  (operator key changed, attestation keys changed, key registered) is ignored. */
+ *  (operator key changed, attestation keys changed, key registered, masternode
+ *  left the list) is ignored. */
 bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev, CDeterministicMNManager& dmnman,
                      CDeterministicMNList& new_list, bool debug_logs, BlockValidationState& state);
 

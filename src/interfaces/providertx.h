@@ -152,8 +152,11 @@ struct ProviderAttestationRequest {
     std::vector<uint8_t> pop_sig;
     //! Authorises the update until registration by operator key is frozen
     CBLSSecretKey operator_key;
-    //! Authorises the update from then on: the replaced key's signature (used when operator_key is invalid)
-    std::vector<uint8_t> rotate_sig;
+    //! Used when operator_key is invalid: authorisation by the attestation key in the slot, which
+    //! replaces itself (CProUpAttTx::AUTH_ATTESTATION_KEY) or leaves (AUTH_EXIT)
+    uint8_t auth_type{0};
+    int32_t auth_expiry{0};
+    std::vector<uint8_t> auth_sig;
     std::optional<CTxDestination> fee_source;
     bool submit{true};
 };

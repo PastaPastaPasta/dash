@@ -19,15 +19,19 @@ bool CProUpAttTx::IsTriviallyValid(TxValidationState& state) const
     if (!key.IsWellFormed()) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-key");
     }
-    if (vchPopSig.size() != key.SignatureSize()) {
-        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-pop-size");
-    }
-    if (authType != AUTH_OPERATOR && authType != AUTH_ATTESTATION_KEY) {
+    if (authType != AUTH_OPERATOR && authType != AUTH_ATTESTATION_KEY && authType != AUTH_EXIT) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-type");
+    }
+    // A key that leaves has nothing to prove possession for
+    if (vchPopSig.size() != (authType == AUTH_EXIT ? 0 : key.SignatureSize())) {
+        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-pop-size");
     }
     // The size of a rotation signature depends on the key it replaces: only its absence is known here.
     if (authType == AUTH_OPERATOR ? vchAuthSig.size() != CBLSSignature::SerSize : vchAuthSig.empty()) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-size");
+    }
+    if (authType == AUTH_OPERATOR ? nAuthExpiry != 0 : nAuthExpiry <= 0) {
+        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-expiry");
     }
     return true;
 }
@@ -46,5 +50,6 @@ UniValue CProUpAttTx::ToJson() const
     ret.pushKV("attestationKey", key.ToJson());
     ret.pushKV("inputsHash", inputsHash.ToString());
     ret.pushKV("authType", authType);
+    ret.pushKV("authExpiry", nAuthExpiry);
     return ret;
 }

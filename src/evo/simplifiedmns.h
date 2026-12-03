@@ -49,9 +49,10 @@ public:
     CScript scriptOperatorPayout; // mem-only
     uint16_t nVersion{ProTxVersion::LegacyBLS};
     MnType nType{MnType::Regular};
-    //! Post-quantum attestation keys. The entry hash commits to their ids; the network
-    //! encoding carries the keys.
-    pqattest::CAttestationKeySet attKeys;
+    //! Post-quantum attestation keys, each named by scheme, start height and id. The entry hash
+    //! and the network encoding carry the same bytes; a client that needs a key asks for it by
+    //! id (getattkeys) and checks it against the id.
+    std::vector<pqattest::CAttestationKeyRef> attKeys;
 
     //! Set in the network-encoded nVersion when attestation keys follow the other fields
     static constexpr uint16_t NET_ATTESTATION_KEYS_FLAG{0x8000};
@@ -110,28 +111,14 @@ public:
                 obj.platformNodeID);
             }
         }
-        if (network) {
-            if (net_attestation_keys) {
-                READWRITE(obj.attKeys);
-                if (obj.attKeys.empty()) {
-                    throw std::ios_base::failure("attestation key flag set without keys");
-                }
+        // An entry without keys is written and hashed as it was before attestation keys existed.
+        // On the network a bit of the version says that keys follow; the hashed form has no
+        // version field and is never read back.
+        if (network ? net_attestation_keys : !obj.attKeys.empty()) {
+            READWRITE(obj.attKeys);
+            if (obj.attKeys.empty() || obj.attKeys.size() > pqattest::CAttestationKeySet::MAX_KEYS) {
+                throw std::ios_base::failure("invalid attestation key list");
             }
-        } else {
-            // The form that is hashed into merkleRootMNList. It commits to each key by its id, so
-            // that a kilobyte-sized key is hashed once and not with every recomputation of the root.
-            // An entry without keys hashes as it did before attestation keys existed.
-            SER_WRITE(obj, obj.SerializeAttestationKeyIds(s));
-        }
-    }
-
-    template <typename Stream>
-    void SerializeAttestationKeyIds(Stream& s) const
-    {
-        if (attKeys.empty()) return;
-        WriteCompactSize(s, attKeys.size());
-        for (const auto& key : attKeys.Keys()) {
-            s << key->SchemeByte() << key->StartHeight() << key->GetId();
         }
     }
 

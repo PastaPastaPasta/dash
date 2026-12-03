@@ -60,9 +60,10 @@ using QuorumCPtr = std::shared_ptr<const Quorum>;
 /** SHA256d("DashPQCL/quorum", type, work block hash): what orders the masternodes. */
 [[nodiscard]] uint256 QuorumModifier(Consensus::LLMQType type, const uint256& work_block_hash);
 
-/** Selects a quorum from a masternode list: the `size` highest-scoring valid,
+/** Selects a quorum from a masternode list: the `size` highest-scoring
  *  confirmed masternodes that hold a key of `scheme` covering every height of
- *  the cycle. Context-free, so that tests and light clients can call it. */
+ *  the cycle and are either not banned or past the freeze, departed attesters
+ *  included. Context-free, so that tests and light clients can call it. */
 [[nodiscard]] std::vector<QuorumMember> SelectMembers(const Consensus::PQQuorumParams& params, uint8_t scheme,
                                                       const CDeterministicMNList& mn_list, const uint256& modifier,
                                                       int cycle_height);

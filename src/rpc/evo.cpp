@@ -1248,16 +1248,17 @@ static RPCHelpMan protx_pqcl_register()
     return RPCHelpMan{
         "protx pqcl_register",
         "\nCreates and sends a ProUpAttTx to the network. It registers a post-quantum attestation key for a\n"
-        "masternode, or replaces the key the masternode has for the same signature scheme. The key and its\n"
-        "proof of possession come from \"pqcl registration\" on the node that holds the key.\n"
+        "masternode, replaces the key the masternode has for the same signature scheme, or removes it. The key\n"
+        "and its proof of possession come from \"pqcl registration\" on the node that holds the key.\n"
         "Until registration is frozen the update is authorised by the masternode's operator key. From then on\n"
-        "only an existing key can be replaced, authorised by that key (\"pqcl authorize\").\n" +
+        "only an existing key can be replaced, authorised by that key (\"pqcl authorize\"). A key leaves its\n"
+        "slot with the two results of \"pqcl exit\".\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
             GetRpcArg("proTxHash"),
             {"registration", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The registration, from \"pqcl registration\"."},
             {"authorization", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
-             "The operator BLS private key, or the signature returned by \"pqcl authorize\"."},
+             "The operator BLS private key, or the authorisation returned by \"pqcl authorize\" or \"pqcl exit\"."},
             GetRpcArg("feeSourceAddress"),
             GetRpcArg("submit"),
         },
@@ -1292,7 +1293,17 @@ static RPCHelpMan protx_pqcl_register()
             if (authorization.size() == CBLSSecretKey::SerSize) {
                 typed_request.operator_key = ParseBLSSecretKey(request.params[2].get_str(), "authorization");
             } else {
-                typed_request.rotate_sig = authorization;
+                pqattest::Authorization decoded;
+                try {
+                    DataStream stream{authorization};
+                    stream >> decoded;
+                    if (!stream.empty()) throw std::ios_base::failure("trailing data");
+                } catch (const std::ios_base::failure&) {
+                    throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "authorization does not decode");
+                }
+                typed_request.auth_type = decoded.authType;
+                typed_request.auth_expiry = decoded.expiryHeight;
+                typed_request.auth_sig = std::move(decoded.vchSig);
             }
             typed_request.fee_source = ParseFeeSource(request.params[3]);
             if (!request.params[4].isNull()) {

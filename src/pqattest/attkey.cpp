@@ -117,6 +117,37 @@ void CAttestationKeySet::Set(CAttestationKey key)
     }
 }
 
+void CAttestationKeySet::Remove(uint8_t scheme)
+{
+    std::erase_if(m_keys, [&](const auto& key) { return key->SchemeByte() == scheme; });
+}
+
+bool CAttestationKeySet::HasId(const uint256& key_id) const
+{
+    return std::ranges::any_of(m_keys, [&](const auto& key) { return key->GetId() == key_id; });
+}
+
+std::vector<CAttestationKeyRef> CAttestationKeySet::Refs() const
+{
+    std::vector<CAttestationKeyRef> refs;
+    refs.reserve(m_keys.size());
+    for (const auto& key : m_keys) {
+        refs.push_back({key->SchemeByte(), key->StartHeight(), key->GetId()});
+    }
+    return refs;
+}
+
+UniValue CAttestationKeyRef::ToJson() const
+{
+    UniValue obj{UniValue::VOBJ};
+    obj.pushKV("scheme", IsValidScheme(scheme) ? std::string{SchemeName(static_cast<Scheme>(scheme))}
+                                               : strprintf("unknown-%d", scheme));
+    obj.pushKV("schemeId", scheme);
+    obj.pushKV("keyId", keyId.ToString());
+    obj.pushKV("startHeight", startHeight);
+    return obj;
+}
+
 bool operator==(const CAttestationKeySet& a, const CAttestationKeySet& b)
 {
     return std::ranges::equal(a.m_keys, b.m_keys, [](const auto& x, const auto& y) { return x == y || *x == *y; });
@@ -156,10 +187,16 @@ uint256 PopHash(const uint256& chain_id, const uint256& pro_tx_hash, const CAtte
 }
 
 uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& old_key_id,
-                   const CAttestationKey& new_key)
+                   const CAttestationKey& new_key, int32_t expiry_height)
 {
     return (HashWriter{} << std::string_view{"DashPQCL/rotate/v1"} << chain_id << pro_tx_hash << old_key_id
-                         << new_key.GetId() << new_key.StartHeight())
+                         << new_key.GetId() << new_key.StartHeight() << expiry_height)
+        .GetHash();
+}
+
+uint256 ExitHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& key_id, int32_t expiry_height)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/exit/v1"} << chain_id << pro_tx_hash << key_id << expiry_height)
         .GetHash();
 }
 

@@ -81,6 +81,10 @@ public:
 
     //! Post-quantum attestation keys, at most one per scheme (ProUpAttTx)
     pqattest::CAttestationKeySet attKeys;
+    //! Set at the freeze height of DEPLOYMENT_PQCL for a masternode that holds attestation keys.
+    //! From then on only the attestation keys themselves change this masternode's key slots, and
+    //! nothing the operator, owner or collateral key signs takes its seat in attestation quorums.
+    bool attKeysFrozen{false};
 
     //! Set in the serialized nVersion when attestation keys follow the other fields. States
     //! without attestation keys keep the encoding they had before the keys existed.
@@ -110,7 +114,7 @@ public:
     SERIALIZE_METHODS(CDeterministicMNState, obj)
     {
         int ser_version{0};
-        SER_WRITE(obj, ser_version = obj.nVersion | (obj.attKeys.empty() ? 0 : SER_ATTESTATION_KEYS_FLAG));
+        SER_WRITE(obj, ser_version = obj.nVersion | (obj.HasAttestationData() ? SER_ATTESTATION_KEYS_FLAG : 0));
         READWRITE(ser_version);
         SER_READ(obj, obj.nVersion = ser_version & ~SER_ATTESTATION_KEYS_FLAG);
         READWRITE(
@@ -143,15 +147,23 @@ public:
             obj.platformHTTPPort);
         }
         if (ser_version & SER_ATTESTATION_KEYS_FLAG) {
-            READWRITE(obj.attKeys);
-            if (obj.attKeys.empty()) {
+            READWRITE(obj.attKeys, obj.attKeysFrozen);
+            if (!obj.HasAttestationData()) {
                 throw std::ios_base::failure("attestation key flag set without keys");
             }
         } else {
             SER_READ(obj, obj.attKeys.Clear());
+            SER_READ(obj, obj.attKeysFrozen = false);
         }
     }
 
+    //! Whether the serialized state carries the attestation fields
+    [[nodiscard]] bool HasAttestationData() const { return !attKeys.empty() || attKeysFrozen; }
+    //! The operator role's attestation keys go with the operator key, until the freeze
+    void ResetOperatorAttestationKeys()
+    {
+        if (!attKeysFrozen) attKeys.Clear();
+    }
     void ResetOperatorFields()
     {
         nVersion = ProTxVersion::LegacyBLS;
@@ -230,6 +242,7 @@ public:
         Field_nEarlyPeriodBlocks = 0x200000,
         Field_nEarlyPenalty = 0x400000,
         Field_attKeys = 0x800000,
+        Field_attKeysFrozen = 0x1000000,
     };
 
 private:
@@ -251,7 +264,7 @@ private:
         DMN_STATE_MEMBER(payouts), DMN_STATE_MEMBER(shares), DMN_STATE_MEMBER(nEarlyPeriodBlocks),
         DMN_STATE_MEMBER(nEarlyPenalty), DMN_STATE_MEMBER(scriptOperatorPayout), DMN_STATE_MEMBER(nConsecutivePayments),
         DMN_STATE_MEMBER(platformNodeID), DMN_STATE_MEMBER(platformP2PPort), DMN_STATE_MEMBER(platformHTTPPort),
-        DMN_STATE_MEMBER(attKeys));
+        DMN_STATE_MEMBER(attKeys), DMN_STATE_MEMBER(attKeysFrozen));
 #undef DMN_STATE_MEMBER
 
 public:

@@ -338,7 +338,7 @@ bool CSpecialTxProcessor::CheckSpecialTxInner(const CChain* chain, const CTransa
             return CheckProUpSharedRegTx(tx, pindexPrev, m_dmnman, m_consensus_params, rules.v24, state, check_sigs);
         case TRANSACTION_PROVIDER_UPDATE_ATTESTATION:
             return pqattest::CheckProUpAttTx(tx, pindexPrev, m_dmnman, m_consensus_params,
-                                             {rules.pqcl, rules.pqcl_frozen, rules.bls_scheme}, state, check_sigs);
+                                             {rules.pqcl, rules.pqcl_frozen}, state, check_sigs);
         case TRANSACTION_COINBASE: {
             if (!tx.IsCoinBase()) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-invalid");
@@ -438,6 +438,21 @@ CDeterministicMNList CSpecialTxProcessor::BeginListForBlock(gsl::not_null<const 
 
     newList.DecreaseScores();
 
+    // The freeze of DEPLOYMENT_PQCL takes effect in the list itself: from this block on a
+    // masternode that holds attestation keys keeps them, and its seat in attestation quorums,
+    // whatever its operator, owner or collateral key signs.
+    if (newList.HasAttestationKeys() && pqattest::GetStages(pindexPrev, m_chainman).freeze == nHeight) {
+        std::vector<CDeterministicMNCPtr> holders;
+        newList.ForEachMNShared(/*onlyValid=*/false, [&](const CDeterministicMNCPtr& dmn) {
+            if (!dmn->pdmnState->attKeys.empty() && !dmn->pdmnState->attKeysFrozen) holders.push_back(dmn);
+        });
+        for (const auto& dmn : holders) {
+            auto newState = std::make_shared<CDeterministicMNState>(*dmn->pdmnState);
+            newState->attKeysFrozen = true;
+            newList.UpdateMN(dmn->proTxHash, newState);
+        }
+    }
+
     return newList;
 }
 
@@ -451,9 +466,6 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
         // only interested in special TXs
         return true;
     }
-    // Until the freeze an attestation key belongs to the operator that registered it: a new
-    // operator key or a revocation removes it. From the freeze on only the key itself can.
-    const auto attestation_frozen = [&] { return pqattest::GetStages(pindexPrev, m_chainman).Frozen(nHeight); };
 
     if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
         const auto opt_proTx = GetTxPayload<CProRegTx>(tx);
@@ -657,7 +669,7 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
         if (operator_changed) {
             // reset all operator related fields and put MN into PoSe-banned state in case the operator key changes
             newState->ResetOperatorFields();
-            if (!newState->attKeys.empty() && !attestation_frozen()) newState->attKeys.Clear();
+            newState->ResetOperatorAttestationKeys();
             newState->BanIfNotBanned(nHeight);
             newState->pubKeyOperator = opt_proTx->pubKeyOperator;
         }
@@ -704,7 +716,7 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
             target_version = std::max<uint16_t>(old_version, opt_proTx->nVersion);
         }
         newState->ResetOperatorFields();
-        if (!newState->attKeys.empty() && !attestation_frozen()) newState->attKeys.Clear();
+        newState->ResetOperatorAttestationKeys();
         if (target_version >= ProTxVersion::BasicBLS && !SetStateVersion(*newState, target_version, dmn->nType, state)) {
             return false;
         }
@@ -768,7 +780,7 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
             // Operator-key change semantics match ProUpRegTx: reset all operator related
             // fields and put the MN into PoSe-banned state until a new ProUpServTx arrives
             newState->ResetOperatorFields();
-            if (!newState->attKeys.empty() && !attestation_frozen()) newState->attKeys.Clear();
+            newState->ResetOperatorAttestationKeys();
             newState->BanIfNotBanned(nHeight);
             newState->pubKeyOperator = opt_proTx->pubKeyOperator;
         }

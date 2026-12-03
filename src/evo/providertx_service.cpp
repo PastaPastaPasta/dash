@@ -1137,7 +1137,12 @@ ProviderTxResult<ProviderTxSubmission> UpdateAttestationKey(node::NodeContext& n
 
     const ChainSnapshot chain_snapshot{SnapshotChain(node, request.pro_tx_hash, std::nullopt)};
     if (auto error{CheckWallet(wallet)}) return *error;
-    const auto& dmn{chain_snapshot.dmn};
+    // A holder of frozen keys that is no longer a masternode still changes them
+    const auto dmn{chain_snapshot.dmn ? chain_snapshot.dmn
+                                      : WITH_LOCK(::cs_main, return Assert(node.chainman)
+                                                                 ->ActiveEvo()
+                                                                 .dmnman->GetListAtChainTip()
+                                                                 .GetDepartedAttester(request.pro_tx_hash))};
     if (!dmn) {
         return Error(ProviderTxErrorCode::INVALID_PARAMETER,
                      strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
@@ -1157,12 +1162,14 @@ ProviderTxResult<ProviderTxSubmission> UpdateAttestationKey(node::NodeContext& n
         // Sized now so that the fee covers the signature added after funding
         payload.vchAuthSig.assign(CBLSSignature::SerSize, 0);
     } else {
-        if (request.rotate_sig.empty()) {
+        if (request.auth_sig.empty() ||
+            (request.auth_type != CProUpAttTx::AUTH_ATTESTATION_KEY && request.auth_type != CProUpAttTx::AUTH_EXIT)) {
             return Error(ProviderTxErrorCode::INVALID_PARAMETER,
-                         "an operator key or an authorisation by the replaced attestation key is required");
+                         "an operator key or an authorisation by the attestation key in the slot is required");
         }
-        payload.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
-        payload.vchAuthSig = request.rotate_sig;
+        payload.authType = request.auth_type;
+        payload.nAuthExpiry = request.auth_expiry;
+        payload.vchAuthSig = request.auth_sig;
     }
 
     CTxDestination fund_destination;

@@ -26,8 +26,8 @@ namespace pqattest {
 [[nodiscard]] RPCResult AttestationKeyJsonHelp(const std::string& key);
 } // namespace pqattest
 
-/** Registers or replaces a masternode's attestation key of one scheme
- *  (special transaction type 13). */
+/** Registers or replaces a masternode's attestation key of one scheme, or
+ *  empties the slot (special transaction type 13). */
 class CProUpAttTx
 {
 public:
@@ -39,7 +39,12 @@ public:
         AUTH_OPERATOR = 0,
         //! Signed by the attestation key currently in the slot. Valid from the freeze on.
         AUTH_ATTESTATION_KEY = 1,
+        //! The key in the slot gives the slot up: `key` is that key, and it signs pqattest::ExitHash.
+        AUTH_EXIT = 2,
     };
+
+    //! How far ahead an authorisation by an attestation key may be good for: one week of blocks
+    static constexpr int MAX_AUTH_VALIDITY{4032};
 
     uint16_t nVersion{CURRENT_VERSION};
     uint256 proTxHash;
@@ -48,8 +53,13 @@ public:
     //! Proof of possession: `key` signs pqattest::PopHash
     std::vector<uint8_t> vchPopSig;
     uint8_t authType{AUTH_OPERATOR};
+    //! Last block height an authorisation by an attestation key is good for. Such an
+    //! authorisation is not bound to the inputs that pay for the transaction, so it is bound to
+    //! time. 0 for AUTH_OPERATOR, whose signature covers the inputs.
+    int32_t nAuthExpiry{0};
     //! AUTH_OPERATOR: basic-scheme BLS signature over SerializeSigHash(*this).
     //! AUTH_ATTESTATION_KEY: signature by the replaced key over pqattest::RotateHash.
+    //! AUTH_EXIT: signature by the key over pqattest::ExitHash.
     std::vector<uint8_t> vchAuthSig;
 
     SERIALIZE_METHODS(CProUpAttTx, obj)
@@ -61,7 +71,7 @@ public:
         }
         READWRITE(obj.proTxHash, obj.key, obj.inputsHash);
         ReadWriteSig(s, obj.vchPopSig);
-        READWRITE(obj.authType);
+        READWRITE(obj.authType, obj.nAuthExpiry);
         if (!std::is_same_v<Stream, SigHashWriter>) {
             ReadWriteSig(s, obj.vchAuthSig);
         }

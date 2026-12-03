@@ -56,6 +56,8 @@ const std::map<std::string, RPCResult> RPCRESULT_MAP{{
       "attestationKeys",
       "Post-quantum attestation keys, one per signature scheme",
       {pqattest::AttestationKeyJsonHelp("")}}},
+    RESULT_MAP_ENTRY("attestationKeysFrozen", RPCResult::Type::BOOL,
+                     "The attestation keys are past the freeze: only they can change the key slots"),
     RESULT_MAP_ENTRY("collateralAddress", RPCResult::Type::STR, "Dash address used for collateral"),
     RESULT_MAP_ENTRY("collateralHash", RPCResult::Type::STR_HEX, "Collateral transaction hash"),
     RESULT_MAP_ENTRY("collateralIndex", RPCResult::Type::NUM, "Collateral transaction output index"),
@@ -241,6 +243,7 @@ RPCResult CDeterministicMNState::GetJsonHelp(const std::string& key, bool option
                 GetRpcResult("pubKeyOperator"),
                 GetRpcResult("operatorPayoutAddress", /*optional=*/true),
                 GetRpcResult("attestationKeys", /*optional=*/true),
+                GetRpcResult("attestationKeysFrozen", /*optional=*/true),
             }};
 }
 
@@ -365,7 +368,10 @@ RPCResult CProUpAttTx::GetJsonHelp(const std::string& key, bool optional)
                 pqattest::AttestationKeyJsonHelp("attestationKey"),
                 GetRpcResult("inputsHash"),
                 {RPCResult::Type::NUM, "authType",
-                 "How the update is authorised: 0 by the operator key, 1 by the attestation key it replaces"},
+                 "How the update is authorised: 0 by the operator key, 1 by the attestation key it replaces, "
+                 "2 by the attestation key that leaves its slot"},
+                {RPCResult::Type::NUM, "authExpiry",
+                 "Last block height an authorisation by an attestation key is good for (0 for the operator key)"},
             }};
 }
 
@@ -382,7 +388,8 @@ RPCResult AttestationKeyJsonHelp(const std::string& key)
                 {RPCResult::Type::NUM, "startHeight", "First block height the key attests (0 for stateless schemes)"},
                 {RPCResult::Type::NUM, "xmssHeight", /*optional=*/true, "XMSS tree height"},
                 {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last block height an XMSS key can attest"},
-                {RPCResult::Type::STR_HEX, "pubKey", "The public key"},
+                {RPCResult::Type::STR_HEX, "pubKey", /*optional=*/true,
+                 "The public key. Not in simplified list entries, which name a key by its id"},
             }};
 }
 } // namespace pqattest
