@@ -664,12 +664,21 @@ static RPCHelpMan quorum_platformsign()
             {"submit", RPCArg::Type::BOOL, RPCArg::Default{true}, "Submits the signature share to the network if this is true. "
                                                                 "Returns an object containing the signature share if this is false.",
              RPCArgOptions{.skip_type_check = true}},
+            {"scheme", RPCArg::Type::STR, RPCArg::Default{"bls"}, "\"bls\" for the BLS platform quorums, \"p384tvrf\" for the P-384 platform quorums."},
         },
         quorum_sign_result,
         RPCExamples{""},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
 {
-    const Consensus::LLMQType llmqType{Params().GetConsensus().llmqTypePlatform};
+    const auto& consensus{Params().GetConsensus()};
+    const std::string scheme{request.params[4].isNull() ? "bls" : request.params[4].get_str()};
+    if (scheme != "bls" && scheme != "p384tvrf") {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "scheme must be \"bls\" or \"p384tvrf\"");
+    }
+    const Consensus::LLMQType llmqType{scheme == "bls" ? consensus.llmqTypePlatform : consensus.llmqTypePlatformP384};
+    if (llmqType == Consensus::LLMQType::LLMQ_NONE) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, "this network has no platform quorum type of that scheme");
+    }
     return quorum_sign_helper(request, llmqType);
 },
     };

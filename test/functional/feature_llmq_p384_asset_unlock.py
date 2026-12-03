@@ -17,7 +17,7 @@ from test_framework.asset_locks import AssetLocksMixin, tiny_amount
 from test_framework.messages import COIN, CTransaction, CTxOut, hash256, ser_compact_size, ser_uint256
 from test_framework.script_util import key_to_p2pk_script
 from test_framework.test_framework import DashTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import assert_equal, assert_raises_rpc_error
 from test_framework.wallet_util import generate_keypair
 
 V24_HEIGHT = 200
@@ -124,6 +124,18 @@ class LLMQP384AssetUnlockTest(AssetLocksMixin, DashTestFramework):
                          expected_contributions=2, expected_commitments=2, llmq_type=LLMQ_P384_PLATFORM)
         assert node.getblockcount() >= ACTIVATION_HEIGHT + SIGNING_DELAY
         assert node.getblockcount() < EXCLUSIVE_HEIGHT - 20
+
+        self.log.info("'quorum platformsign' reaches the P-384 Platform quorums through its scheme argument")
+        [p384_quorum] = node.quorum('list')['llmq_p384_platform']
+        members = [m['proTxHash'] for m in node.quorum('info', LLMQ_P384_PLATFORM, p384_quorum)['members']]
+        member = next(mn for mn in self.mninfo if mn.proTxHash in members).get_node(self)
+        request_id, msg_hash = "%064x" % 0x122, "%064x" % 0x1220
+        share = member.quorum("platformsign", request_id, msg_hash, p384_quorum, False, "p384tvrf")
+        assert_equal(share['llmqType'], LLMQ_P384_PLATFORM)
+        assert_equal(len(share['signature']) // 2, 113)
+        assert_equal(member.quorum("platformsign", request_id, msg_hash, "", False)['llmqType'], LLMQ_TEST_PLATFORM)
+        assert_equal(member.quorum("platformsign", request_id, msg_hash, "", False, "bls")['llmqType'], LLMQ_TEST_PLATFORM)
+        assert_raises_rpc_error(-8, 'scheme must be', member.quorum, "platformsign", request_id, msg_hash, "", False, "p384")
 
         self.log.info("In the shadow stage a withdrawal is valid with a BLS signature or with a P-384 certificate")
         bls_v2 = self.create_assetunlock(302, COIN, pubkey, version=2)
