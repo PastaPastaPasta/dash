@@ -195,6 +195,32 @@ Uint256HashMap<InstantSendLockPtr> CInstantSendDb::RemoveConfirmedInstantSendLoc
     return ret;
 }
 
+std::vector<uint256> CInstantSendDb::RemoveBLSInstantSendLocks()
+{
+    LOCK(cs_db);
+    auto it = std::unique_ptr<CDBIterator>(db->NewIterator());
+    auto firstKey = std::make_tuple(std::string{DB_ISLOCK_BY_HASH}, uint256());
+    it->Seek(firstKey);
+
+    CDBBatch batch(*db);
+    std::vector<uint256> txids;
+    while (it->Valid()) {
+        decltype(firstKey) curKey;
+        if (!it->GetKey(curKey) || std::get<0>(curKey) != DB_ISLOCK_BY_HASH) {
+            break;
+        }
+        if (InstantSendLock islock; it->GetValue(islock) && !islock.IsP384()) {
+            RemoveInstantSendLock(batch, std::get<1>(curKey), islock, /*keep_cache=*/false);
+            txids.push_back(islock.txid);
+        }
+        it->Next();
+    }
+    if (!txids.empty()) {
+        db->WriteBatch(batch);
+    }
+    return txids;
+}
+
 void CInstantSendDb::RemoveArchivedInstantSendLocks(int nUntilHeight)
 {
     LOCK(cs_db);

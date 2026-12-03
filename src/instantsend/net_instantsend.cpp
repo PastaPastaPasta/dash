@@ -40,6 +40,11 @@ constexpr int INVALID_ISLOCK_MISBEHAVIOR_SCORE{100};
 constexpr int UNKNOWN_CYCLE_HASH_MISBEHAVIOR_SCORE{1};
 constexpr int OLD_ACTIVE_SET_FAILURE_MISBEHAVIOR_SCORE{20};
 constexpr auto WORK_THREAD_SLEEP_INTERVAL{std::chrono::milliseconds{100}};
+//! P-384 locks are kept for the start of the exclusive stage when it is at most this many blocks ahead, and at most this many of them
+constexpr int EARLY_P384_LOCK_BLOCKS{2};
+constexpr size_t MAX_EARLY_P384_LOCKS{1000};
+//! How many blocks without a ChainLock below the one that starts the exclusive stage get their transactions locked again
+constexpr int RELOCK_UNLOCKED_BLOCKS{6};
 } // namespace
 
 static std::optional<int> GetBlockHeight(llmq::CInstantSendManager& is_manager, const Chainstate& chainstate,
@@ -340,6 +345,14 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
                                                                   : instantsend::InstantSendLock::CURRENT_VERSION)) {
         // Not scored: peers that predate this check accept and relay such locks, and a lock made
         // just before the switch can arrive just after it.
+        if (islock->IsP384() && ExclusiveStageIsNear()) {
+            // A node that is a block behind when the P-384 quorums start must not lose their
+            // first locks: a lock is announced once. Kept unverified until the tip is there.
+            LOCK(m_early_locks_mutex);
+            if (m_early_p384_locks.size() < MAX_EARLY_P384_LOCKS) {
+                m_early_p384_locks.emplace_back(from, hash, std::move(islock));
+            }
+        }
         return;
     }
     if (islock->IsP384() && (m_is_manager.IsLocked(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid))) {
@@ -422,7 +435,8 @@ void NetInstantSend::ProcessPendingISLocks(std::vector<instantsend::PendingISLoc
     // that was received before the tip reached the last block before the exclusive stage and
     // is still waiting here, for its verification or for its transaction: a BLS lock that was
     // not installed by then is not installed. (Otherwise whoever can forge BLS signatures
-    // could go on locking transactions by naming a quorum of before the switch.)
+    // could go on locking transactions by naming a quorum of before the switch.) The ones that
+    // were installed are removed with that tip, see CInstantSendManager::RetireBLSLocks.
     {
         const bool p384_signs{Consensus::IsLLMQTypeP384(WITH_LOCK(::cs_main, return llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman)))};
         std::erase_if(locks_to_process, [&](const auto& pending) { return pending.islock->IsP384() != p384_signs; });
@@ -647,6 +661,69 @@ void NetInstantSend::TransactionRemovedFromMempool(const CTransactionRef& tx, Me
     m_is_manager.TransactionIsRemoved(tx);
 }
 
+bool NetInstantSend::StartsExclusiveStage(const CBlockIndex* pindex) const
+{
+    if (!llmq::IsP384DeploymentPossible(m_chainman.GetConsensus()) || pindex->pprev == nullptr) return false;
+    LOCK(::cs_main);
+    return llmq::GetP384Stage(pindex, m_chainman) >= llmq::P384Stage::EXCLUSIVE &&
+           llmq::GetP384Stage(pindex->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE;
+}
+
+bool NetInstantSend::ExclusiveStageIsNear() const
+{
+    LOCK(::cs_main);
+    const CBlockIndex* const tip{m_chainman.ActiveTip()};
+    if (tip == nullptr) return false;
+    const auto exclusive_height{llmq::GetP384ExclusiveHeight(tip, m_chainman)};
+    return exclusive_height && tip->nHeight + 1 < *exclusive_height && tip->nHeight + 1 + EARLY_P384_LOCK_BLOCKS >= *exclusive_height;
+}
+
+// With the tip that `pindex` became, every BLS lock was removed from this node (see
+// CInstantSendManager::RetireBLSLocks). A transaction that is not under a ChainLock is without a
+// lock again: the ones in this block are handled by the caller as in any block, and here follow
+// the ones in the mempool and in the blocks before this one that no ChainLock holds yet. A
+// masternode signs for them with its P-384 quorum; every node tracks them as not locked.
+void NetInstantSend::RelockForExclusiveStage(const CBlockIndex* pindex)
+{
+    std::vector<std::pair<CTransactionRef, const CBlockIndex*>> unlocked;
+    int depth{0};
+    for (const CBlockIndex* ancestor{pindex->pprev};
+         ancestor != nullptr && depth < RELOCK_UNLOCKED_BLOCKS && !m_chainlocks.HasChainLock(ancestor->nHeight, ancestor->GetBlockHash());
+         ancestor = ancestor->pprev, ++depth) {
+        CBlock block;
+        if (!m_chainman.m_blockman.ReadBlockFromDisk(block, *ancestor)) break;
+        for (const auto& tx : block.vtx) {
+            if (instantsend::HasLockInputs(*tx)) unlocked.emplace_back(tx, ancestor);
+        }
+    }
+    // parents before children: a transaction is signed for once its inputs are locked or confirmed
+    std::reverse(unlocked.begin(), unlocked.end());
+    {
+        LOCK(m_mempool.cs);
+        for (const auto& entry : m_mempool.mapTx.get<entry_time>()) {
+            if (instantsend::HasLockInputs(entry.GetTx())) unlocked.emplace_back(entry.GetSharedTx(), nullptr);
+        }
+    }
+    for (const auto& [tx, mined_in] : unlocked) {
+        if (m_is_manager.IsLocked(tx->GetHash())) continue;
+        LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s: without a lock again, mined=%d\n", __func__,
+                 tx->GetHash().ToString(), mined_in != nullptr);
+        if (m_signer && !tx->vin.empty()) {
+            m_signer->ProcessTx(*tx, /*fRetroactive=*/mined_in != nullptr, Params().GetConsensus());
+        }
+        m_is_manager.AddNonLockedTx(tx, mined_in);
+    }
+    LogPrintf("NetInstantSend::%s -- the exclusive stage of p384tvrf starts after block %d: %d transactions without a lock again\n",
+              __func__, pindex->nHeight, unlocked.size());
+
+    // P-384 locks that came before this node's tip was here
+    decltype(m_early_p384_locks) early;
+    WITH_LOCK(m_early_locks_mutex, early.swap(m_early_p384_locks));
+    for (auto& [from, hash, islock] : early) {
+        m_is_manager.EnqueueInstantSendLock(from, hash, std::move(islock));
+    }
+}
+
 void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)
 {
     if (!m_is_manager.IsInstantSendEnabled()) {
@@ -654,6 +731,12 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
     }
 
     m_is_manager.CacheTipHeight(pindex);
+
+    const bool exclusive_stage_starts{m_mn_sync.IsBlockchainSynced() && StartsExclusiveStage(pindex)};
+    if (!exclusive_stage_starts && WITH_LOCK(m_early_locks_mutex, return !m_early_p384_locks.empty()) && !ExclusiveStageIsNear()) {
+        // the height that was named has been withdrawn, or the stage has started without this node noticing in time
+        WITH_LOCK(m_early_locks_mutex, m_early_p384_locks.clear());
+    }
 
     if (m_mn_sync.IsBlockchainSynced()) {
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
@@ -679,6 +762,9 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
         // The new tip may have moved a pending withdrawal into its height window or freed
         // enough of the credit pool limit for every pending withdrawal to fit
         m_is_manager.RetryUnminedAssetUnlocks();
+    }
+    if (exclusive_stage_starts) {
+        RelockForExclusiveStage(pindex);
     }
     m_is_manager.WriteBlockISLocks(pblock, pindex);
 }

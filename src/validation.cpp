@@ -3618,12 +3618,19 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     if (this == &m_chainman.ActiveChainstate()) {
         m_special_tx.ResetPlatformBans(blockConnecting, *pindexNew);
     }
-    if (m_mempool && llmq::IsP384DeploymentPossible(m_chainman.GetConsensus()) &&
-        llmq::GetP384Stage(pindexNew, m_chainman) >= llmq::P384Stage::EXCLUSIVE &&
-        llmq::GetP384Stage(pindexNew->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE) {
-        // The next block is the first of the exclusive stage. A special transaction that was
-        // valid until now and is not any more (authorised or signed with BLS) must not reach a
-        // block template.
+    const bool exclusive_stage_starts{llmq::IsP384DeploymentPossible(m_chainman.GetConsensus()) &&
+                                      llmq::GetP384Stage(pindexNew, m_chainman) >= llmq::P384Stage::EXCLUSIVE &&
+                                      llmq::GetP384Stage(pindexNew->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE};
+    if (exclusive_stage_starts && m_isman != nullptr && this == &m_chainman.ActiveChainstate()) {
+        // The next block is the first of the exclusive stage, and BLS quorums lock nothing from
+        // here on. Done with the tip and not after it: the next block is validated against the
+        // locks this node holds.
+        const size_t retired{m_isman->RetireBLSLocks()};
+        LogPrintf("%s: the exclusive stage of p384tvrf starts with the next block, %d BLS InstantSend locks removed\n", __func__, retired);
+    }
+    if (m_mempool && exclusive_stage_starts) {
+        // A special transaction that was valid until now and is not any more (authorised or
+        // signed with BLS) must not reach a block template.
         const SpecialTxRules rules{GetSpecialTxRules(pindexNew, m_chainman)};
         std::vector<CTransactionRef> retired;
         for (const auto& entry : m_mempool->mapTx) {

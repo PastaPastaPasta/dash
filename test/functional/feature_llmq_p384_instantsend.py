@@ -10,7 +10,6 @@ locked by the P-384 quorums, with a version 2 lock that carries a certificate.
 """
 
 import random
-import time
 
 from test_framework.messages import hash256, msg_generic, ser_compact_size, ser_string, ser_uint256, tx_from_hex
 from test_framework.p2p import P2PInterface
@@ -29,8 +28,8 @@ LLMQ_P384_INSTANTSEND = 121
 
 class LLMQP384InstantSendTest(DashTestFramework):
     def set_test_params(self):
-        # node 0 has the wallet, node 1 is a plain node that the test peers talk to, nodes 2-5 are masternodes
-        self.set_dash_test_params(6, 4)
+        # node 0 has the wallet, nodes 1-3 are plain nodes that the test peers talk to, nodes 4-7 are masternodes
+        self.set_dash_test_params(8, 4)
         self.p384_keys = True
         for args in self.extra_args:
             args.append(f"-vbparams=p384tvrf:0:999999999999:{ACTIVATION_HEIGHT}:10:8:6:5:0")
@@ -86,7 +85,7 @@ class LLMQP384InstantSendTest(DashTestFramework):
         self.wait_for_sporks_same()
         self.bump_mocktime(10 * 60 + 1)
         self.generate(node, EXCLUSIVE_HEIGHT - 2 - node.getblockcount())
-        self.test_bls_lock_in_flight_at_the_switch()
+        self.test_locks_across_the_switch()
 
         self.log.info("From the exclusive stage a transaction gets a P-384 lock")
         assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 1)
@@ -131,38 +130,109 @@ class LLMQP384InstantSendTest(DashTestFramework):
         self.wait_for_chainlocked_block_all_nodes(node.getbestblockhash())
         assert_equal(node.getbestchainlock()['deciding'], 'p384tvrf')
 
-    def test_bls_lock_in_flight_at_the_switch(self):
-        """Two blocks before the exclusive stage the BLS quorums lock. A node that holds a BLS lock and not
-        yet its transaction when the last block before the stage arrives does not install the lock; a node
-        that installed it before keeps it."""
-        node, target = self.nodes[0], self.nodes[1]
-        connected = [n for i, n in enumerate(self.nodes) if i != 1]
-        self.log.info("A BLS lock that still waits for its transaction when the switch comes is not installed")
+    def test_locks_across_the_switch(self):
+        """A transaction is sent just before the last block before the exclusive stage, and the BLS
+        quorum locks it. Four nodes meet that lock differently: one installs it, one holds it without
+        the transaction, one has the transaction and no lock, one has neither. The block comes
+        without the transaction, and a second transaction spends the same input.
+
+        From that block no node holds a BLS lock. The P-384 quorum locks the transaction again,
+        every node takes that lock, and every node gives the same answer to the conflicting
+        transaction and to a block that contains it."""
+        node = self.nodes[0]
+        with_lock, without_tx, without_lock, without_both = self.nodes[0], self.nodes[1], self.nodes[2], self.nodes[3]
+        apart = [without_tx, without_lock, without_both]
+        connected = [n for i, n in enumerate(self.nodes) if i not in (1, 2, 3)]
+        self.log.info("A BLS lock of the last moment before the switch leaves no node with another answer than the others")
         assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 2)
-        self.isolate_node(1)
-        target.setnetworkactive(True)
-        peer = target.add_p2p_connection(P2PInterface())
+        peers = []
+        for i in (1, 2, 3):
+            self.isolate_node(i)
+            self.nodes[i].setnetworkactive(True)
+            peers.append(self.nodes[i].add_p2p_connection(P2PInterface()))
+
         txid = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_instantlock(txid, nodes=connected)
         [lock] = node.getislocks([txid])
         assert 'scheme' not in lock
-        raw_lock = bytes.fromhex(lock['hex'])
+        bls_lock = bytes.fromhex(lock['hex'])
+        raw_tx = node.getrawtransaction(txid)
         request_id = self.lock_request(txid)[0][::-1].hex()
-        peer.send_message(msg_generic(b"isdlock", raw_lock))
-        # verified and kept: the target has the BLS quorum's signature for the request, and no transaction
-        self.wait_until(lambda: target.quorum('hasrecsig', LLMQ_TEST_DIP0024, request_id, txid), timeout=20)
-        assert txid not in target.getrawmempool()
-        # the last block before the stage brings the transaction
-        last = self.generate(node, 1, sync_fun=lambda: self.sync_blocks(connected))[0]
-        assert txid in node.getblock(last)['tx']
-        with target.assert_debug_log([f"AttachISLockToTx -- txid={txid}"], timeout=20):
-            assert_equal(target.submitblock(node.getblock(last, 0)), None)
-        # more than the lock worker needs for the lock that was just put back in its queue
-        time.sleep(1)
-        assert_equal(target.getislocks([txid]), ["None"])
-        assert_equal(node.getislocks([txid])[0]['hex'], raw_lock.hex())
-        target.disconnect_p2ps()
-        self.reconnect_isolated_node(1, 0)
+
+        # the same input spent again, for whoever will take it (without a fee: generateblock pays the
+        # masternode from a template that does not know the transaction)
+        spent = node.getrawtransaction(txid, True)['vin']
+        value = sum(node.getrawtransaction(vin['txid'], True)['vout'][vin['vout']]['value'] for vin in spent)
+        conflicting = node.createrawtransaction([{'txid': vin['txid'], 'vout': vin['vout']} for vin in spent],
+                                                {node.getnewaddress(): value})
+        conflicting = node.signrawtransactionwithwallet(conflicting)['hex']
+        conflicting_txid = node.decoderawtransaction(conflicting)['txid']
+
+        # one node holds the lock and no transaction, one the transaction and no lock, one neither
+        peers[0].send_message(msg_generic(b"isdlock", bls_lock))
+        self.wait_until(lambda: without_tx.quorum('hasrecsig', LLMQ_TEST_DIP0024, request_id, txid), timeout=20)
+        without_lock.sendrawtransaction(raw_tx)
+        assert_equal([n.getislocks([txid]) for n in apart], [["None"]] * 3)
+        assert_equal(node.getislocks([txid])[0]['hex'], bls_lock.hex())
+
+        # the last block before the stage, without the transaction
+        last = self.generateblock(node, node.getnewaddress(), [], sync_fun=lambda: self.sync_blocks(connected))['hash']
+        assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 1)
+        assert txid in node.getrawmempool()
+
+        self.log.info("  the BLS lock is gone from the nodes that had installed it, and the P-384 quorum locks the transaction")
+
+        def p384_lock(n):
+            [held] = n.getislocks([txid])
+            return held['hex'] if held != "None" and held.get('scheme') == 'p384tvrf' else None
+
+        def all_hold_a_p384_lock(nodes):
+            self.bump_mocktime(1)
+            return all(p384_lock(n) is not None for n in nodes)
+        self.wait_until(lambda: all_hold_a_p384_lock(connected), timeout=30)
+        # (any threshold of members makes a certificate, so the lock's bytes can differ from node to node)
+        p384_lock_hex = p384_lock(node)
+        with open(with_lock.debug_log_path, encoding='utf8') as log:
+            assert "1 BLS InstantSend locks removed" in log.read()
+
+        # A node that is a block behind when the first P-384 lock reaches it keeps it for its tip
+        peers[2].send_message(msg_generic(b"isdlock", bytes.fromhex(p384_lock_hex)))
+        peers[2].sync_with_ping()
+        assert_equal(without_both.getislocks([txid]), ["None"])
+        for n in apart:
+            assert_equal(n.submitblock(node.getblock(last, 0)), None)
+        self.wait_until(lambda: without_both.quorum('hasrecsig', LLMQ_P384_INSTANTSEND, request_id, txid), timeout=20)
+
+        self.log.info("  a node without the lock takes the conflicting transaction into a block; the lock undoes it")
+        assert_equal(without_tx.getislocks([txid]), ["None"])
+        conflicting_block = self.generateblock(without_tx, node.getnewaddress(), [conflicting], sync_fun=self.no_op)['hash']
+        assert_equal(without_tx.getbestblockhash(), conflicting_block)
+        conflicting_block_hex = without_tx.getblock(conflicting_block, 0)
+
+        # every node is offered both locks and the transaction, whatever it holds already
+        for n, peer in zip(apart, peers):
+            peer.send_message(msg_generic(b"isdlock", bls_lock))
+            peer.send_message(msg_generic(b"isdlock", bytes.fromhex(p384_lock_hex)))
+            peer.sync_with_ping()
+            if txid not in n.getrawmempool():
+                self.wait_until(lambda: n.getbestblockhash() == last, timeout=20)
+                n.sendrawtransaction(raw_tx)
+            self.wait_until(lambda: p384_lock(n) == p384_lock_hex, timeout=20)
+
+        self.log.info("  every node holds the same lock and refuses the conflicting transaction and its block")
+        for n in self.nodes:
+            assert p384_lock(n) is not None
+            assert_equal(n.getbestblockhash(), last)
+            assert_equal(n.testmempoolaccept([conflicting])[0]['allowed'], False)
+            assert conflicting_txid not in n.getrawmempool()
+            # (the answer is the lock's reject reason, or that the block is known already)
+            assert n.submitblock(conflicting_block_hex) in ('conflict-tx-lock', 'duplicate', 'duplicate-invalid')
+            assert_equal(n.getbestblockhash(), last)
+            [status] = [tip['status'] for tip in n.getchaintips() if tip['hash'] == conflicting_block]
+            assert status != 'active', status
+        for i in (1, 2, 3):
+            self.nodes[i].disconnect_p2ps()
+            self.reconnect_isolated_node(i, 0)
         self.sync_blocks()
 
     def test_locks_from_a_peer(self):

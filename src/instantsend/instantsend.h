@@ -142,6 +142,13 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! Whether a verified P-384 lock of this transaction is waiting for the transaction to arrive
     bool HasWaitingP384Lock(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    /**
+     * From the first tip of the exclusive stage of the P-384 deployment no lock of a BLS quorum
+     * has any effect on this node: every one it holds, installed or waiting, is removed. Which
+     * BLS locks a node held at that moment depends on what reached it in time, and what a node
+     * holds must not differ between nodes for good, so none is kept. Returns how many were removed.
+     */
+    size_t RetireBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 
     bool PreVerifyIsLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from) const;
 

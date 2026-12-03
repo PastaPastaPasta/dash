@@ -58,7 +58,8 @@ public:
     {
         workInterrupt.reset();
     }
-    void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override;
+    void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_early_locks_mutex);
 
     void Start() override;
     void Stop() override;
@@ -74,7 +75,8 @@ protected:
     void TransactionAddedToMempool(const CTransactionRef&, int64_t, uint64_t mempool_sequence) override;
     void TransactionRemovedFromMempool(const CTransactionRef& ptx, MemPoolRemovalReason reason,
                                        uint64_t mempool_sequence) override;
-    void BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex) override;
+    void BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_early_locks_mutex);
     void BlockDisconnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexDisconnected) override;
     void NotifyChainLock(const CBlockIndex* pindex, const std::shared_ptr<const chainlock::ChainLockSig>& clsig) override;
 
@@ -107,6 +109,12 @@ private:
     void TruncateRecoveredSigsForInputs(const instantsend::InstantSendLock& islock);
 
     void HandleFullyConfirmedBlock(const CBlockIndex* pindex);
+    //! Whether `pindex` is the block before the first block of the exclusive stage of the P-384 deployment.
+    bool StartsExclusiveStage(const CBlockIndex* pindex) const;
+    //! What follows the removal of the BLS locks at that block: see the definition.
+    void RelockForExclusiveStage(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(!m_early_locks_mutex);
+    //! Whether the P-384 quorums take over InstantSend within a block or two of this node's tip.
+    bool ExclusiveStageIsNear() const;
     void ClearConflicting(const Uint256HashMap<CTransactionRef>& to_delete);
 
     llmq::CInstantSendManager& m_is_manager;
@@ -117,6 +125,11 @@ private:
     const ChainstateManager& m_chainman;
     CTxMemPool& m_mempool;
     const CMasternodeSync& m_mn_sync;
+
+    //! P-384 locks that arrived a block or two before this node's tip reached the exclusive
+    //! stage, by their hash. They are looked at when it does.
+    mutable Mutex m_early_locks_mutex;
+    std::vector<std::tuple<NodeId, uint256, instantsend::InstantSendLockPtr>> m_early_p384_locks GUARDED_BY(m_early_locks_mutex);
 
     std::thread workThread;
     CThreadInterrupt workInterrupt;

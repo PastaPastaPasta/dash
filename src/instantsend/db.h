@@ -107,6 +107,11 @@ public:
      */
     Uint256HashMap<InstantSendLockPtr> RemoveConfirmedInstantSendLocks(int nUntilHeight) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /**
+     * Removes every lock that was signed by a BLS quorum, mined or not, and returns the ids of
+     * their transactions. For the start of the exclusive stage of the P-384 deployment.
+     */
+    std::vector<uint256> RemoveBLSInstantSendLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    /**
      * Removes IS Locks from the archive if the tx was confirmed 100 blocks before nUntilHeight
      * @param nUntilHeight the height from which to base the remove of archive IS Locks
      */

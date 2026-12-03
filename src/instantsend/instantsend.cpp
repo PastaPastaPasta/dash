@@ -150,6 +150,15 @@ bool CInstantSendManager::HasWaitingP384Lock(const uint256& txid) const
     });
 }
 
+size_t CInstantSendManager::RetireBLSLocks()
+{
+    size_t removed{db.RemoveBLSInstantSendLocks().size()};
+    LOCK(cs_pendingLocks);
+    removed += std::erase_if(pendingInstantSendLocks, [](const auto& entry) { return !entry.second.islock->IsP384(); });
+    removed += std::erase_if(pendingNoTxInstantSendLocks, [](const auto& entry) { return !entry.second.islock->IsP384(); });
+    return removed;
+}
+
 void CInstantSendManager::TransactionIsRemoved(const CTransactionRef& tx)
 {
     if (!instantsend::HasLockInputs(*tx)) {
