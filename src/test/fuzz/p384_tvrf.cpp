@@ -275,9 +275,22 @@ FUZZ_TARGET(p384_commitment, .init = initialize_p384_chain_params)
 FUZZ_TARGET(p384_signed_objects, .init = initialize_p384_chain_params)
 {
     FuzzedDataProvider provider{buffer.data(), buffer.size()};
-    const uint8_t which{provider.ConsumeIntegralInRange<uint8_t>(0, 8)};
+    const uint8_t which{provider.ConsumeIntegralInRange<uint8_t>(0, 10)};
     const auto bytes{provider.ConsumeRemainingBytes<uint8_t>()};
     switch (which) {
+    case 9:
+        // A service update in either form: authorised by the BLS or by the P-384 operator key
+        if (const auto payload{Parse<CProUpServTx>(bytes)}) {
+            (void)::SerializeSigHash(*payload);
+            (void)Ser(*payload);
+        }
+        break;
+    case 10:
+        if (const auto payload{Parse<CProUpRevTx>(bytes)}) {
+            (void)::SerializeSigHash(*payload);
+            if (payload->fP384Auth) assert(Ser(*payload) == bytes);
+        }
+        break;
     case 0:
         if (const auto share{Parse<llmq::CSigShare>(bytes)}; share && share->p384Share) {
             assert(Ser(*share) == bytes);

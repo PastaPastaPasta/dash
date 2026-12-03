@@ -32,10 +32,18 @@ P384SwitchCheck EvaluateP384Switch(const CDeterministicMNList& mn_list, const CB
         const auto llmq_params{type == Consensus::LLMQType::LLMQ_NONE ? std::nullopt : Params().GetLLMQ(type)};
         if (!llmq_params) continue;
         if (std::ranges::any_of(check.quorums, [&](const auto& seen) { return seen.type == type; })) continue;
-        // A rotated type counts the newest quorum of each quorum index, which is what signing selects from
-        const size_t mined{llmq_params->useRotation
-                               ? quorum_block_processor.GetLastMinedCommitmentsPerQuorumIndexUntilBlock(type, pindex, 0).size()
-                               : quorum_block_processor.GetMinedCommitmentsUntilBlock(type, pindex, llmq_params->signingActiveQuorumCount).size()};
+        size_t mined{0};
+        if (llmq_params->useRotation) {
+            // A request is signed by the quorum of the index its id selects, and an index whose last
+            // DKG failed may have no working quorum. So every index must have a quorum from the
+            // newest cycle whose mining window has closed (or from a newer one).
+            const int cycle_base{pindex->nHeight - pindex->nHeight % llmq_params->dkgInterval};
+            const int complete_base{pindex->nHeight > cycle_base + llmq_params->dkgMiningWindowEnd ? cycle_base : cycle_base - llmq_params->dkgInterval};
+            const auto newest_per_index{quorum_block_processor.GetLastMinedCommitmentsPerQuorumIndexUntilBlock(type, pindex, 0)};
+            mined = std::ranges::count_if(newest_per_index, [&](const CBlockIndex* base) { return base->nHeight >= complete_base; });
+        } else {
+            mined = quorum_block_processor.GetMinedCommitmentsUntilBlock(type, pindex, llmq_params->signingActiveQuorumCount).size();
+        }
         check.quorums.push_back({type, static_cast<int>(mined), llmq_params->signingActiveQuorumCount});
         if (params.fP384SwitchNeedsQuorums && static_cast<int>(mined) < llmq_params->signingActiveQuorumCount) check.passed = false;
     }
