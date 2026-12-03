@@ -722,7 +722,7 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
         }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
         auto proTx = *Assert(GetTxPayload<CProUpAttTx>(tx));
-        m_att_updates.emplace(proTx.proTxHash, tx_hash);
+        m_att_updates.emplace(std::make_pair(proTx.proTxHash, proTx.key.SchemeByte()), tx_hash);
         if (proTx.authType != CProUpAttTx::AUTH_EXIT) m_att_key_ids.emplace(proTx.key.GetId(), tx_hash);
         // An update the operator authorised goes when the operator key changes or the masternode
         // does. One that an attestation key authorised names nothing but the key in its slot:
@@ -733,7 +733,6 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
                 newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
             }
         }
-        if (proTx.nAuthExpiry > 0) m_att_update_expiry.emplace(tx_hash, proTx.nAuthExpiry);
     }
 }
 
@@ -868,13 +867,13 @@ void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
         auto proTx = *Assert(GetTxPayload<CProUpAttTx>(tx));
         if (proTx.authType == CProUpAttTx::AUTH_OPERATOR) eraseProTxRef(proTx.proTxHash, tx_hash);
-        if (const auto it{m_att_updates.find(proTx.proTxHash)}; it != m_att_updates.end() && it->second == tx_hash) {
+        if (const auto it{m_att_updates.find({proTx.proTxHash, proTx.key.SchemeByte()})};
+            it != m_att_updates.end() && it->second == tx_hash) {
             m_att_updates.erase(it);
         }
         if (const auto it{m_att_key_ids.find(proTx.key.GetId())}; it != m_att_key_ids.end() && it->second == tx_hash) {
             m_att_key_ids.erase(it);
         }
-        m_att_update_expiry.erase(tx_hash);
     }
 }
 
@@ -1367,11 +1366,11 @@ void CTxMemPool::removeProTxConflicts(const CTransaction& tx, const CDeterminist
             LogPrint(BCLog::MEMPOOL, "%s: ERROR: Invalid transaction payload, tx: %s\n", __func__, tx_hash.ToString());
             return;
         }
-        // Another pending attestation key update of this masternode was authorised against
-        // the state this one just changed, and another that registers the same key registers
-        // a key that is now taken
+        // Another pending update of this slot was authorised against the state this one just
+        // changed, and another that registers the same key registers a key that is now taken
         std::set<uint256> conflicting;
-        if (const auto it{m_att_updates.find(opt_proTx->proTxHash)}; it != m_att_updates.end() && it->second != tx_hash) {
+        if (const auto it{m_att_updates.find({opt_proTx->proTxHash, opt_proTx->key.SchemeByte()})};
+            it != m_att_updates.end() && it->second != tx_hash) {
             conflicting.emplace(it->second);
         }
         if (const auto it{m_att_key_ids.find(opt_proTx->key.GetId())};
@@ -1456,14 +1455,14 @@ void CTxMemPool::removeExpiredAssetUnlock(int nBlockHeight)
     }
 }
 
-void CTxMemPool::removeExpiredAttestationUpdates(int nBlockHeight)
+void CTxMemPool::removeAttestationUpdatesIf(const std::function<bool(const CTransaction&)>& stale)
 {
     AssertLockHeld(cs);
-    std::vector<CTransactionRef> expired;
-    for (const auto& [tx_hash, expiry_height] : m_att_update_expiry) {
-        if (expiry_height <= nBlockHeight) expired.push_back(get(tx_hash));
+    std::vector<CTransactionRef> gone;
+    for (const auto& [_, tx_hash] : m_att_updates) {
+        if (const auto tx{get(tx_hash)}; tx && stale(*tx)) gone.push_back(tx);
     }
-    for (const auto& tx : expired) {
+    for (const auto& tx : gone) {
         removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);
     }
 }
@@ -2008,9 +2007,10 @@ bool CTxMemPool::existsProviderTxConflict(const CTransaction &tx) const {
             LogPrint(BCLog::MEMPOOL, "%s: ERROR: Invalid transaction payload, tx: %s\n", __func__, tx_hash.ToString());
             return true; // i.e. can't decode payload == conflict
         }
-        // One pending attestation key update per masternode, and one per key: a second one
-        // would be ignored by whichever block mines both
-        if (const auto it{m_att_updates.find(opt_proTx->proTxHash)}; it != m_att_updates.end() && it->second != tx_hash) {
+        // One pending attestation key update per slot, and one per key: a second one would be
+        // ignored by whichever block mines both
+        if (const auto it{m_att_updates.find({opt_proTx->proTxHash, opt_proTx->key.SchemeByte()})};
+            it != m_att_updates.end() && it->second != tx_hash) {
             return true;
         }
         if (const auto it{m_att_key_ids.find(opt_proTx->key.GetId())};

@@ -3598,7 +3598,13 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     if (m_mempool) {
         m_mempool->removeForBlock(blockConnecting.vtx, pindexNew->nHeight, pindexNew->pprev);
         m_mempool->removeExpiredAssetUnlock(pindexNew->nHeight);
-        m_mempool->removeExpiredAttestationUpdates(pindexNew->nHeight);
+        // A pending attestation key update that no block on this tip can include any more would
+        // keep its slot in the mempool to itself. Signatures do not change with the tip.
+        m_mempool->removeAttestationUpdatesIf([&](const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+            TxValidationState tx_state;
+            return !m_special_tx.CheckSpecialTx(tx, pindexNew, GetSpecialTxRules(pindexNew, m_chainman), CoinsTip(),
+                                                /*check_sigs=*/false, tx_state);
+        });
         disconnectpool.removeForBlock(blockConnecting.vtx);
     }
     // Update m_chain & related variables.
