@@ -1699,9 +1699,9 @@ const std::vector<RPCResult> RPCHelpForDeployment{
         {RPCResult::Type::OBJ, "exclusive_rule", /*optional=*/true, "the rule by which the chain decides the start of the exclusive stage (absent: the stage never starts)",
         {
             {RPCResult::Type::NUM, "earliest_height", "the stage does not start below this height"},
-            {RPCResult::Type::NUM, "period", "the chain is checked every this many blocks, and the stage starts this many blocks after the first check that passes"},
+            {RPCResult::Type::NUM, "period", "the chain is checked every this many blocks; a check that passes names the height this many blocks and one after it, and the stage starts there if the next check passes too"},
             {RPCResult::Type::NUM, "key_percent", "percentage of the valid masternodes that must hold a registered P-384 operator key"},
-            {RPCResult::Type::BOOL, "needs_quorums", "whether every P-384 quorum type must have its full set of mined quorums"},
+            {RPCResult::Type::BOOL, "needs_quorums", "whether every P-384 quorum type must have fresh quorums: its full number, from the newest finished DKG cycle and not much older"},
             {RPCResult::Type::NUM, "next_check_after_height", /*optional=*/true, "the block after which the chain is checked next (absent once the start of the stage is final)"},
             {RPCResult::Type::BOOL, "v24_active", /*optional=*/true, "whether v24 is active for this block, which the rule requires"},
             {RPCResult::Type::NUM, "valid_masternodes", /*optional=*/true, "valid masternodes at this block (only for the chain tip)"},

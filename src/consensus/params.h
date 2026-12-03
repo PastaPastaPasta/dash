@@ -225,10 +225,11 @@ struct Params {
      * means never.
      *
      * The exclusive stage does not start at a height alone. The chain is checked every
-     * nP384SwitchPeriod blocks, the first time nP384SwitchPeriod blocks before the delay: at least
-     * nP384SwitchKeyPercent of the valid masternodes hold a registered P-384 operator key, and
-     * (fP384SwitchNeedsQuorums) every P-384 quorum type has its full set of mined quorums. The
-     * stage starts nP384SwitchPeriod blocks after the first check that passes, and is never left.
+     * nP384SwitchPeriod blocks, the first time a period and a block before the delay (and not
+     * before the deployment is active): v24 is active, at least nP384SwitchKeyPercent of the valid
+     * masternodes hold a registered P-384 operator key, and (fP384SwitchNeedsQuorums) every P-384
+     * quorum type has fresh quorums. A check that passes names the height a period and a block
+     * after it; the stage starts there if the next check passes too, and is never left.
      */
     /** Devnet only: when positive, DEPLOYMENT_P384TVRF is active for every block at or above this
      *  height, whatever its version bits state. A devnet fixes its forks by startup parameters. */
