@@ -377,6 +377,8 @@ class LLMQP384Test(DashTestFramework):
         # never an older one, and never none after one
         assert_equal(offer(repeat_diff + 1, repeated_output, None), "bad-cbtx-p384-older-clsig")
         assert_equal(offer(0, bytes(49), None), "bad-cbtx-p384-null-clsig")
+        # and never one for a height that does not exist
+        assert_equal(offer(parent_height + 1, repeated_output, None), "bad-cbtx-p384-cldiff")
         assert_equal(node.getblockcount(), parent_height)
 
         # the miner could as well have taken either of the two newest
