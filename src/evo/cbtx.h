@@ -45,6 +45,11 @@ public:
         P384_CHAINLOCK = 5,
         UNKNOWN,
     };
+    //! A coinbase that carries a P-384 ChainLock for the first time carries one of the block
+    //! before it or of the one before that (height difference 0 or 1); otherwise it repeats the
+    //! previous coinbase's.
+    static constexpr uint32_t MAX_NEW_P384_CHAINLOCK_HEIGHT_DIFF{1};
+
 
     static constexpr auto SPECIALTX_TYPE = TRANSACTION_COINBASE;
     Version nVersion{Version::MERKLE_ROOT_QUORUMS};

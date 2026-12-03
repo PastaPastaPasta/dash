@@ -185,7 +185,8 @@ static void CalcCbTxBestP384Chainlock(const chainlock::Chainlocks& chainlocks, c
 
     const auto [best, best_index] = chainlocks.GetBestP384Chainlock();
     if (!best.IsNull() && best_index != nullptr && pindexPrev->GetAncestor(best.getHeight()) == best_index &&
-        best.getHeight() >= (has_previous ? previous_height + interval : 0)) {
+        best.getHeight() >= (has_previous ? previous_height + interval : 0) &&
+        pindexPrev->nHeight - best.getHeight() <= static_cast<int>(CCbTx::MAX_NEW_P384_CHAINLOCK_HEIGHT_DIFF)) {
         if (const auto output{tvrf::Combine(best.getP384Cert())}) {
             cbTx.p384BestCLHeightDiff = pindexPrev->nHeight - best.getHeight();
             cbTx.p384BestCLOutput = output->ToCompressed();

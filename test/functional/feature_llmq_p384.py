@@ -10,10 +10,11 @@ produce verifies with the independent Python implementation of the scheme.
 """
 
 import struct
+from io import BytesIO
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.blocktools import TIME_GENESIS_BLOCK
-from test_framework.messages import CMnEhf, CTransaction, hash256, ser_compact_size, ser_string, ser_uint256
+from test_framework.messages import CBlock, CMnEhf, CTransaction, hash256, ser_compact_size, ser_string, ser_uint256
 from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error, softfork_active
 from test_framework import p384, tvrf
@@ -80,6 +81,7 @@ class LLMQP384Test(DashTestFramework):
         quorum_hash = self.test_quorum_formation()
         self.test_signing(quorum_hash)
         self.test_shadow_chainlocks(quorum_hash)
+        self.test_coinbase_rules()
         self.test_exclusive_chainlocks(quorum_hash)
         self.test_exclusive_ehf(quorum_hash)
         self.test_last_bls_chainlock_after_restart()
@@ -316,6 +318,81 @@ class LLMQP384Test(DashTestFramework):
         assert not node.verifychainlock(best['p384']['blockhash'], bad_proof)
         assert_raises_rpc_error(-8, "invalid signature", node.submitchainlock, best['p384']['blockhash'], bad_proof, best['p384']['height'] + 1)
         assert_equal(node.submitchainlock(best['p384']['blockhash'], proof, best['p384']['height']), best['p384']['height'])
+
+    def test_coinbase_rules(self):
+        node = self.nodes[0]
+        self.log.info("The rules for the P-384 ChainLock in the coinbase are enforced")
+        # A miner that never refreshes the ChainLock in its coinbases, so that newer ChainLocks pile up
+        miner_mn = self.mninfo[0]
+        self.restart_masternodes(mns=[miner_mn], extra_args=['-p384clcoinbaseinterval=100'])
+        miner = miner_mn.get_node(self)
+        self.mine_without_dkg(1)
+        self.wait_for_mnauth(miner, 2)
+        proofs = {}
+        for _ in range(4):
+            self.bump_mocktime(1)
+            tip = self.generate(miner, 1)[0]
+            self.wait_for_p384_chainlock(tip)
+            best = node.getbestchainlock()['p384']
+            proofs[best['height']] = (bytes.fromhex(best['proof']), bytes.fromhex(best['vrfoutput']))
+        parent_height = node.getblockcount()
+        parent_cbtx = node.getblock(tip, 2)['tx'][0]['cbTx']
+        assert not parent_cbtx['p384BestCLCertificate']
+        assert parent_cbtx['p384BestCLHeightDiff'] >= 4
+
+        # The next block of that miner, as node 0 has not seen it, is changed and offered to node 0
+        self.isolate_node(0)
+        self.bump_mocktime(1)
+        tip = self.generate(miner, 1, sync_fun=self.no_op)[0]
+        block = CBlock()
+        block.deserialize(BytesIO(bytes.fromhex(miner.getblock(tip, 0))))
+        payload = block.vtx[0].vExtraPayload
+        # version 5: everything up to the asset unlock root, then height difference, output, certificate
+        head_size = 2 + 4 + 32 + 32 + 1 + 96 + 8 + 32
+        repeat_diff = parent_cbtx['p384BestCLHeightDiff'] + 1
+        repeated_output = bytes.fromhex(parent_cbtx['p384BestCLOutput'])
+        assert_equal(payload[head_size:], ser_compact_size(repeat_diff) + repeated_output + b'\x00')
+
+        def offer(diff, output, cert):
+            block.vtx[0].vExtraPayload = payload[:head_size] + ser_compact_size(diff) + output + (cert or b'\x00')
+            block.vtx[0].rehash()
+            block.hashMerkleRoot = block.calc_merkle_root()
+            block.solve()
+            return node.submitblock(block.serialize().hex())
+
+        def proof(diff):
+            return proofs[parent_height - diff]
+
+        # a ChainLock the chain has not carried: the block before (difference 0) or the one before that (1)
+        assert_equal(offer(2, proof(2)[1], proof(2)[0]), "bad-cbtx-p384-stale-clsig")
+        assert_equal(offer(3, proof(3)[1], proof(3)[0]), "bad-cbtx-p384-stale-clsig")
+        # its certificate must be for that block, be there, and combine to the output
+        assert_equal(offer(0, proof(1)[1], proof(1)[0]), "bad-cbtx-p384-invalid-clsig")
+        assert_equal(offer(0, proof(0)[1], proof(0)[0][:-1] + bytes([proof(0)[0][-1] ^ 1])), "bad-cbtx-p384-invalid-clsig")
+        assert_equal(offer(0, proof(1)[1], proof(0)[0]), "bad-cbtx-p384-output")
+        assert_equal(offer(0, proof(0)[1], None), "bad-cbtx-p384-no-cert")
+        # the previous one again: the same output, no certificate
+        assert_equal(offer(repeat_diff, proof(0)[1], None), "bad-cbtx-p384-repeat")
+        assert_equal(offer(repeat_diff, repeated_output, proof(0)[0]), "bad-cbtx-p384-repeat")
+        # never an older one, and never none after one
+        assert_equal(offer(repeat_diff + 1, repeated_output, None), "bad-cbtx-p384-older-clsig")
+        assert_equal(offer(0, bytes(49), None), "bad-cbtx-p384-null-clsig")
+        assert_equal(node.getblockcount(), parent_height)
+
+        # the miner could as well have taken either of the two newest
+        assert_equal(offer(1, proof(1)[1], proof(1)[0]), None)
+        assert_equal(node.getblockcount(), parent_height + 1)
+        node.invalidateblock(node.getbestblockhash())
+        assert_equal(offer(0, proof(0)[1], proof(0)[0]), None)
+        node.invalidateblock(node.getbestblockhash())
+        assert_equal(node.getblockcount(), parent_height)
+
+        self.reconnect_isolated_node(0, 1)
+        for i in range(2, self.num_nodes):
+            self.connect_nodes(i, 0)
+        self.sync_blocks()
+        assert_equal(node.getbestblockhash(), tip)
+        self.wait_for_p384_chainlock(tip)
 
     def test_exclusive_chainlocks(self, quorum_hash):
         node = self.nodes[0]

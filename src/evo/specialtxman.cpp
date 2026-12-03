@@ -359,7 +359,12 @@ bool CSpecialTxProcessor::CheckCbTxBestP384Chainlock(const CCbTx& cbTx, const CB
         return true;
     }
 
-    // A ChainLock this chain has not carried yet
+    // A ChainLock this chain has not carried yet. It must be for one of the last blocks: the output
+    // seeds the selection of P-384 quorums, and a miner free to pick any ChainLock since the one
+    // in the previous coinbase would have that many values to choose from.
+    if (cbTx.p384BestCLHeightDiff > CCbTx::MAX_NEW_P384_CHAINLOCK_HEIGHT_DIFF) {
+        return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-stale-clsig");
+    }
     const int signed_height{pindex->nHeight - static_cast<int>(cbTx.p384BestCLHeightDiff) - 1};
     const CBlockIndex* signed_block{pindex->GetAncestor(signed_height)};
     if (signed_block == nullptr || signed_block->pprev == nullptr ||
