@@ -90,6 +90,11 @@ bool ActiveDKGSessionHandler::InitNewQuorum(gsl::not_null<const CBlockIndex*> pQ
     if (!DeploymentActiveAfter(pQuorumBaseBlockIndex, Params().GetConsensus(), Consensus::DEPLOYMENT_V19)) {
         return false;
     }
+    if (Consensus::IsLLMQTypeP384(params.type) &&
+        !m_chainman.IsQuorumTypeEnabled(params.type, pQuorumBaseBlockIndex->pprev)) {
+        // Before its stage a P-384 type has no DKG: nothing to try, and nothing to log
+        return false;
+    }
 
     auto next_session = std::make_shared<ActiveDKGSession>(m_bls_worker, m_dmnman, m_dkgdbgman, m_qdkgsman,
                                                            m_mn_metaman, m_qblockman, m_qsnapman, m_mn_activeman, m_chainman,
