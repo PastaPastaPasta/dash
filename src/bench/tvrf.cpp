@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <optional>
 #include <string_view>
 #include <vector>
 
@@ -181,6 +182,77 @@ static void TVRF_VerifyShare(benchmark::Bench& bench, size_t threshold, size_t m
     });
 }
 
+namespace {
+//! A DKG contribution of a P-384 quorum as it travels: what the dealer signed, and the two signatures
+struct WireContribution {
+    DataStream bytes{};
+    p384::Scalar recipient_key;
+    p384::Point recipient_pubkey;
+    p384::Point sender_pubkey;
+    uint256 context{GetRandHash()};
+    uint256 sign_hash{GetRandHash()};
+    static constexpr size_t RECIPIENT{1};
+
+    WireContribution(size_t threshold, size_t members)
+    {
+        const tvrf::Dealing dealing{tvrf::Deal(threshold, members)};
+        recipient_key = dealing.shares[0]; // any scalar serves as a key
+        recipient_pubkey = p384::Point::MulGen(recipient_key);
+        const p384::Scalar sender_key{dealing.shares[1]};
+        sender_pubkey = p384::Point::MulGen(sender_key);
+        const std::vector<std::optional<p384::Point>> recipients(members, recipient_pubkey);
+        bytes << dealing.vvec << tvrf::SignEcdsa(dealing.secret, sign_hash)
+              << tvrf::EncryptShares(recipients, dealing.shares, context) << tvrf::SignEcdsa(sender_key, sign_hash);
+    }
+};
+
+struct DecodedContribution {
+    std::vector<p384::Point> vvec;
+    tvrf::EcdsaSig pop;
+    tvrf::EncryptedShares shares;
+    tvrf::EcdsaSig sig;
+};
+
+DecodedContribution Decode(const WireContribution& wire)
+{
+    DataStream in{wire.bytes};
+    DecodedContribution decoded;
+    in >> decoded.vvec >> decoded.pop >> decoded.shares >> decoded.sig;
+    return decoded;
+}
+} // namespace
+
+/**
+ * What a contribution costs the node that receives it before it knows who sent it: reading
+ * the message decompresses the points of the verification vector and the ephemeral key.
+ */
+static void TVRF_DKGDecodeContribution(benchmark::Bench& bench, size_t threshold, size_t members)
+{
+    if (!bench.output()) threshold = 2, members = 3;
+    const WireContribution wire{threshold, members};
+    bench.run([&] { ankerl::nanobench::doNotOptimizeAway(Decode(wire)); });
+}
+
+/**
+ * What a member does with each contribution it receives, from the bytes to an accepted share:
+ * read it, check the dealer's signature and its proof of possession, decrypt the share meant
+ * for this member and check it against the verification vector.
+ */
+static void TVRF_DKGReceiveContribution(benchmark::Bench& bench, size_t threshold, size_t members)
+{
+    if (!bench.output()) threshold = 2, members = 3;
+    const WireContribution wire{threshold, members};
+    bench.run([&] {
+        const DecodedContribution decoded{Decode(wire)};
+        bool valid{tvrf::VerifyEcdsa(wire.sender_pubkey, wire.sign_hash, decoded.sig) &&
+                   tvrf::VerifyEcdsa(decoded.vvec[0], wire.sign_hash, decoded.pop)};
+        const auto share{tvrf::DecryptShare(decoded.shares, WireContribution::RECIPIENT, wire.recipient_key,
+                                            wire.recipient_pubkey, wire.context)};
+        valid = valid && share && tvrf::VerifyShare(decoded.vvec, WireContribution::RECIPIENT, *share);
+        assert(valid);
+    });
+}
+
 /**
  * Not what the node does: the cost of checking a certificate in one batch if every partial
  * evaluation carried its commitments (R1, R2) in place of the challenge, which is 82 bytes
@@ -282,6 +354,12 @@ static void TVRF_Deal_45_60(benchmark::Bench& bench) { TVRF_Deal(bench, 45, 60);
 static void TVRF_Deal_240_400(benchmark::Bench& bench) { TVRF_Deal(bench, 240, 400); }
 static void TVRF_VerifyShare_45_60(benchmark::Bench& bench) { TVRF_VerifyShare(bench, 45, 60); }
 static void TVRF_VerifyShare_240_400(benchmark::Bench& bench) { TVRF_VerifyShare(bench, 240, 400); }
+static void TVRF_DKGDecodeContribution_45_60(benchmark::Bench& bench) { TVRF_DKGDecodeContribution(bench, 45, 60); }
+static void TVRF_DKGDecodeContribution_67_100(benchmark::Bench& bench) { TVRF_DKGDecodeContribution(bench, 67, 100); }
+static void TVRF_DKGDecodeContribution_240_400(benchmark::Bench& bench) { TVRF_DKGDecodeContribution(bench, 240, 400); }
+static void TVRF_DKGReceiveContribution_45_60(benchmark::Bench& bench) { TVRF_DKGReceiveContribution(bench, 45, 60); }
+static void TVRF_DKGReceiveContribution_67_100(benchmark::Bench& bench) { TVRF_DKGReceiveContribution(bench, 67, 100); }
+static void TVRF_DKGReceiveContribution_240_400(benchmark::Bench& bench) { TVRF_DKGReceiveContribution(bench, 240, 400); }
 
 BENCHMARK(P384_MulGen, benchmark::PriorityLevel::HIGH)
 BENCHMARK(P384_Mul, benchmark::PriorityLevel::HIGH)
@@ -311,3 +389,9 @@ BENCHMARK(TVRF_Deal_45_60, benchmark::PriorityLevel::HIGH)
 BENCHMARK(TVRF_Deal_240_400, benchmark::PriorityLevel::HIGH)
 BENCHMARK(TVRF_VerifyShare_45_60, benchmark::PriorityLevel::HIGH)
 BENCHMARK(TVRF_VerifyShare_240_400, benchmark::PriorityLevel::HIGH)
+BENCHMARK(TVRF_DKGDecodeContribution_45_60, benchmark::PriorityLevel::HIGH)
+BENCHMARK(TVRF_DKGDecodeContribution_67_100, benchmark::PriorityLevel::HIGH)
+BENCHMARK(TVRF_DKGDecodeContribution_240_400, benchmark::PriorityLevel::HIGH)
+BENCHMARK(TVRF_DKGReceiveContribution_45_60, benchmark::PriorityLevel::HIGH)
+BENCHMARK(TVRF_DKGReceiveContribution_67_100, benchmark::PriorityLevel::HIGH)
+BENCHMARK(TVRF_DKGReceiveContribution_240_400, benchmark::PriorityLevel::HIGH)
