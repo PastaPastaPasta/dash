@@ -165,8 +165,8 @@ void Manager::CheckReplacedLock(const CBlockIndex* best_index)
     const CBlockIndex* const below{best_index->GetAncestor(m_replaced_lock->nHeight)};
     if (below == nullptr || below->GetBlockHash() != m_replaced_lock->blockHash) {
         ++m_displaced_locks;
-        LogPrintf("pqattest::Manager::%s -- CONFLICTING CERTIFICATES: %s is locked and %s is not its ancestor\n", __func__,
-                  m_best_cert->ToString(), m_replaced_lock->ToString());
+        LogPrintf("pqattest::Manager::%s -- CONFLICTING CERTIFICATES: %s is locked and %s is not its ancestor\n",
+                  __func__, m_best_cert->ToString(), m_replaced_lock->ToString());
     }
     m_replaced_lock = nullptr;
 }
@@ -589,7 +589,8 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::RetryPending()
         std::deque<Pending> arrived;
         arrived.swap(m_pending);
         m_pending = std::move(waiting);
-        for (auto& pending : arrived) AddPending(std::move(pending));
+        for (auto& pending : arrived)
+            AddPending(std::move(pending));
     }
     for (const auto& pending : ready) {
         results.emplace_back(pending.from, pending.attestation ? ProcessAttestation(pending.from, *pending.attestation)

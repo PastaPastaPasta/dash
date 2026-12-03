@@ -87,8 +87,7 @@ public:
     [[nodiscard]] bool CanBuildOn(const CBlockIndex& tip) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     bool UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex,
-                             bool certificate = false)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs);
+                             bool certificate = false) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     /** A certificate can lock a block on a branch that the lock before it ruled out. Until the
      *  block's header is here, the headers on the way to it cannot be told from others, so none

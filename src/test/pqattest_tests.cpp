@@ -693,7 +693,8 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     const auto members = [&](const CDeterministicMNList& l, int size) {
         const Consensus::PQQuorumParams params{Consensus::LLMQType::LLMQ_PQ_TEST, "test", size, size, 24, 4, false};
         std::set<uint256> out;
-        for (const auto& member : SelectMembers(params, 1, l, TestHash(40), CYCLE)) out.insert(member.dmn->proTxHash);
+        for (const auto& member : SelectMembers(params, 1, l, TestHash(40), CYCLE))
+            out.insert(member.dmn->proTxHash);
         return out;
     };
     // The step from one block's list to the next, as the list manager stores and replays it
@@ -725,7 +726,8 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
 
     // Five of the six register a key. Every id is on record with its start height from then on.
     list = next_block(list, [&](CDeterministicMNList& l) {
-        for (int i = 0; i < 5; ++i) update(l, protx[i], [&](auto& state) { state.attKeys.Set(key_of(i + 1)); });
+        for (int i = 0; i < 5; ++i)
+            update(l, protx[i], [&](auto& state) { state.attKeys.Set(key_of(i + 1)); });
     });
     BOOST_CHECK(list.HasAttestationKeys());
     BOOST_CHECK(list.GetUsedAttestationKey(key_of(1).GetId()) == 0);
@@ -766,7 +768,8 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     // A holder that leaves in the block of the freeze is frozen first
     {
         const auto left{next_block(list, [&](CDeterministicMNList& l) {
-            for (int i = 0; i < 5; ++i) update(l, protx[i], [](auto& state) { state.attKeysFrozen = true; });
+            for (int i = 0; i < 5; ++i)
+                update(l, protx[i], [](auto& state) { state.attKeysFrozen = true; });
             l.RemoveMN(protx[2]);
         })};
         BOOST_CHECK(left.GetDepartedAttester(protx[2]) != nullptr);
@@ -775,7 +778,8 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
 
     // The freeze: one state change per key holder.
     list = next_block(list, [&](CDeterministicMNList& l) {
-        for (int i = 0; i < 5; ++i) update(l, protx[i], [](auto& state) { state.attKeysFrozen = true; });
+        for (int i = 0; i < 5; ++i)
+            update(l, protx[i], [](auto& state) { state.attKeysFrozen = true; });
     });
     const auto sml_before{list.to_sml()->CalcMerkleRoot()};
 
@@ -842,7 +846,8 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     BOOST_CHECK(members(list, 3) == (std::set<uint256>{protx[1], protx[2], protx[4]}));
     BOOST_CHECK(members(list, 4).empty());
     // No key comes back: not the one that left, not one that was replaced
-    for (const uint8_t used : {1, 3, 4, 13}) BOOST_CHECK(list.GetUsedAttestationKey(key_of(used).GetId()));
+    for (const uint8_t used : {1, 3, 4, 13})
+        BOOST_CHECK(list.GetUsedAttestationKey(key_of(used).GetId()));
 
     // A list on which no key was ever registered is stored byte for byte as before.
     {
@@ -1176,9 +1181,11 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         args.AddArg("-devnet", "", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
         args.AddArg("-vbparams", "", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
         std::vector<std::string> strings{"dashd", "-devnet=pqcltest"};
-        for (const auto& value : vbparams) strings.push_back("-vbparams=" + value);
+        for (const auto& value : vbparams)
+            strings.push_back("-vbparams=" + value);
         std::vector<const char*> argv;
-        for (const auto& string : strings) argv.push_back(string.c_str());
+        for (const auto& string : strings)
+            argv.push_back(string.c_str());
         std::string error;
         BOOST_REQUIRE_MESSAGE(args.ParseParameters(argv.size(), argv.data(), error), error);
         return CreateChainParams(args, ChainType::DEVNET);

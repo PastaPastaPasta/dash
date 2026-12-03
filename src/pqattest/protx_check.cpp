@@ -160,7 +160,8 @@ bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
         return ignored("overtaken within its block");
     }
     const bool is_exit{opt_ptx->authType == CProUpAttTx::AUTH_EXIT};
-    if (!is_exit && new_list.GetUsedAttestationKey(opt_ptx->key.GetId())) return ignored("registers a key that is taken");
+    if (!is_exit && new_list.GetUsedAttestationKey(opt_ptx->key.GetId()))
+        return ignored("registers a key that is taken");
 
     auto new_state{std::make_shared<CDeterministicMNState>(*dmn->pdmnState)};
     if (is_exit) {

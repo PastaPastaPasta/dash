@@ -297,14 +297,17 @@ public:
 
         // In one order whatever the history of the maps
         std::vector<CDeterministicMNCPtr> departed;
-        for (const auto& [_, dmn] : m_departed_attesters) departed.push_back(dmn);
+        for (const auto& [_, dmn] : m_departed_attesters)
+            departed.push_back(dmn);
         std::sort(departed.begin(), departed.end(),
                   [](const auto& a, const auto& b) { return a->proTxHash < b->proTxHash; });
         WriteCompactSize(s, departed.size());
-        for (const auto& dmn : departed) s << *dmn;
+        for (const auto& dmn : departed)
+            s << *dmn;
 
         std::vector<std::pair<uint256, int32_t>> used;
-        for (const auto& entry : m_used_att_keys) used.emplace_back(entry.first, entry.second);
+        for (const auto& entry : m_used_att_keys)
+            used.emplace_back(entry.first, entry.second);
         std::sort(used.begin(), used.end());
         s << used;
     }
@@ -332,7 +335,8 @@ public:
         }
         std::vector<std::pair<uint256, int32_t>> used;
         s >> used;
-        for (const auto& [key_id, start_height] : used) m_used_att_keys = m_used_att_keys.set(key_id, start_height);
+        for (const auto& [key_id, start_height] : used)
+            m_used_att_keys = m_used_att_keys.set(key_id, start_height);
     }
 
     void Clear() EXCLUSIVE_LOCKS_REQUIRED(!m_cached_sml_mutex)
@@ -368,7 +372,8 @@ public:
     template <typename Callback>
     void ForEachDepartedAttester(Callback&& cb) const
     {
-        for (const auto& p : m_departed_attesters) cb(p.second);
+        for (const auto& p : m_departed_attesters)
+            cb(p.second);
     }
     //! What the simplified list shows: the masternodes and the departed attesters
     [[nodiscard]] CDeterministicMNCPtr GetListedMN(const uint256& proTxHash) const
@@ -379,8 +384,10 @@ public:
     template <typename Callback>
     void ForEachListedMN(Callback&& cb) const
     {
-        for (const auto& p : mnMap) cb(*p.second);
-        for (const auto& p : m_departed_attesters) cb(*p.second);
+        for (const auto& p : mnMap)
+            cb(*p.second);
+        for (const auto& p : m_departed_attesters)
+            cb(*p.second);
     }
     //! Changes the attestation keys of a departed attester; without keys it is forgotten
     void UpdateDepartedAttester(const uint256& proTxHash, const std::shared_ptr<const CDeterministicMNState>& pdmnState)
@@ -792,14 +799,10 @@ private:
 
     friend bool operator==(const CDeterministicMNList& a, const CDeterministicMNList& b)
     {
-        return  a.blockHash == b.blockHash &&
-                a.nHeight == b.nHeight &&
-                a.nTotalRegisteredCount == b.nTotalRegisteredCount &&
-                a.mnMap == b.mnMap &&
-                a.mnInternalIdMap == b.mnInternalIdMap &&
-                a.mnUniquePropertyMap == b.mnUniquePropertyMap &&
-                a.m_departed_attesters == b.m_departed_attesters &&
-                a.m_used_att_keys == b.m_used_att_keys;
+        return a.blockHash == b.blockHash && a.nHeight == b.nHeight &&
+               a.nTotalRegisteredCount == b.nTotalRegisteredCount && a.mnMap == b.mnMap &&
+               a.mnInternalIdMap == b.mnInternalIdMap && a.mnUniquePropertyMap == b.mnUniquePropertyMap &&
+               a.m_departed_attesters == b.m_departed_attesters && a.m_used_att_keys == b.m_used_att_keys;
     }
 };
 

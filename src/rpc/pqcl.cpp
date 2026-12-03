@@ -841,8 +841,8 @@ std::optional<pqattest::CChainLockCert> ResolveProof(const NodeContext& node, co
 }
 
 const CRPCCommand COMMANDS[]{
-    {"evo", &pqcl_help},         {"evo", &pqcl_status},     {"evo", &pqcl_keygen}, {"evo", &pqcl_listkeys},
-    {"evo", &pqcl_registration}, {"evo", &pqcl_authorize},  {"evo", &pqcl_exit},   {"evo", &pqcl_quorum},
+    {"evo", &pqcl_help},         {"evo", &pqcl_status},     {"evo", &pqcl_keygen},     {"evo", &pqcl_listkeys},
+    {"evo", &pqcl_registration}, {"evo", &pqcl_authorize},  {"evo", &pqcl_exit},       {"evo", &pqcl_quorum},
     {"evo", &pqcl_getcert},      {"evo", &pqcl_verifycert}, {"evo", &pqcl_submitcert}, {"evo", &pqcl_sign},
     {"evo", &pqcl_verifysig},
 };

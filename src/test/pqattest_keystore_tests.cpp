@@ -398,11 +398,11 @@ BOOST_AUTO_TEST_CASE(one_block_per_height_across_the_keys_of_a_node)
     BOOST_REQUIRE_MESSAGE(old_key, error);
     const auto new_key{store.Generate(Scheme::XMSS, HEIGHT, 2, error)};
     BOOST_REQUIRE_MESSAGE(new_key, error);
-    for (const auto& key : {old_key, new_key}) key->SetFloor(0);
+    for (const auto& key : {old_key, new_key})
+        key->SetFloor(0);
     const auto sign = [&](const std::shared_ptr<SigningKey>& key, int32_t height, uint32_t block) {
         std::vector<uint8_t> sig;
-        const SignError result{
-            store.SignAttestation(*key, Registered(*key), CHAIN_ID, height, BlockHash(block), sig)};
+        const SignError result{store.SignAttestation(*key, Registered(*key), CHAIN_ID, height, BlockHash(block), sig)};
         BOOST_CHECK_EQUAL(sig.empty(), result != SignError::OK);
         return SignErrorString(result);
     };

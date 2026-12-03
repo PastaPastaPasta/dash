@@ -7,7 +7,6 @@
 #include <evo/dmnstate.h>
 #include <evo/simplifiedmns.h>
 #include <node/protocol_version.h>
-#include <protocol_ser_params.h>
 #include <pqattest/attkey.h>
 #include <pqattest/certificate.h>
 #include <pqattest/keystore.h>
@@ -15,6 +14,7 @@
 #include <pqattest/protx.h>
 #include <pqattest/quorum.h>
 #include <pqattest/registration.h>
+#include <protocol_ser_params.h>
 #include <streams.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>

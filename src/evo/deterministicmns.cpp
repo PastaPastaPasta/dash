@@ -378,21 +378,22 @@ CDeterministicMNListDiff CDeterministicMNList::BuildStoredDiff(const CDeterminis
     auto diffRet{BuildDiff(to)};
 
     immer::diff(m_departed_attesters, to.m_departed_attesters,
-                immer::make_differ([&](const auto& added) { diffRet.departedAttesters.push_back(added.second); },
-                                   [&](const auto& removed) { diffRet.goneAttesters.push_back(removed.first); },
-                                   [&](const auto& from, const auto& to_entry) {
-                                       if (CDeterministicMNStateDiff(*from.second->pdmnState, *to_entry.second->pdmnState).fields) {
-                                           diffRet.departedAttesters.push_back(to_entry.second);
-                                       }
-                                   }));
+                immer::make_differ(
+                    [&](const auto& added) { diffRet.departedAttesters.push_back(added.second); },
+                    [&](const auto& removed) { diffRet.goneAttesters.push_back(removed.first); },
+                    [&](const auto& from, const auto& to_entry) {
+                        if (CDeterministicMNStateDiff(*from.second->pdmnState, *to_entry.second->pdmnState).fields) {
+                            diffRet.departedAttesters.push_back(to_entry.second);
+                        }
+                    }));
     const auto not_forgotten = [](const auto& entry) {
-        throw std::runtime_error(strprintf("BuildStoredDiff: the record of attestation key %s changed",
-                                           entry.first.ToString()));
+        throw std::runtime_error(
+            strprintf("BuildStoredDiff: the record of attestation key %s changed", entry.first.ToString()));
     };
-    immer::diff(m_used_att_keys, to.m_used_att_keys,
-                immer::make_differ([&](const auto& added) { diffRet.usedAttKeys.emplace_back(added.first, added.second); },
-                                   not_forgotten,
-                                   [&](const auto& from, const auto&) { not_forgotten(from); }));
+    immer::diff(
+        m_used_att_keys, to.m_used_att_keys,
+        immer::make_differ([&](const auto& added) { diffRet.usedAttKeys.emplace_back(added.first, added.second); },
+                           not_forgotten, [&](const auto& from, const auto&) { not_forgotten(from); }));
 
     std::sort(diffRet.departedAttesters.begin(), diffRet.departedAttesters.end(),
               [](const auto& a, const auto& b) { return a->proTxHash < b->proTxHash; });
@@ -427,21 +428,23 @@ void CDeterministicMNList::ApplyDiff(gsl::not_null<const CBlockIndex*> pindex, c
 
     for (const auto& proTxHash : diff.goneAttesters) {
         if (m_departed_attesters.find(proTxHash) == nullptr) {
-            throw std::runtime_error(strprintf("%s: can't find a departed attester, proTxHash=%s", __func__, proTxHash.ToString()));
+            throw std::runtime_error(
+                strprintf("%s: can't find a departed attester, proTxHash=%s", __func__, proTxHash.ToString()));
         }
         m_departed_attesters = m_departed_attesters.erase(proTxHash);
     }
     for (const auto& dmn : diff.departedAttesters) {
         if (mnMap.find(dmn->proTxHash) != nullptr || dmn->pdmnState->attKeys.empty()) {
-            throw std::runtime_error(strprintf("%s: %s cannot be a departed attester", __func__, dmn->proTxHash.ToString()));
+            throw std::runtime_error(
+                strprintf("%s: %s cannot be a departed attester", __func__, dmn->proTxHash.ToString()));
         }
         m_departed_attesters = m_departed_attesters.set(dmn->proTxHash, dmn);
     }
     for (const auto& [key_id, start_height] : diff.usedAttKeys) {
         const auto* on_record{m_used_att_keys.find(key_id)};
         if (on_record != nullptr && *on_record != start_height) {
-            throw std::runtime_error(strprintf("%s: attestation key %s is on record with another start height", __func__,
-                                               key_id.ToString()));
+            throw std::runtime_error(strprintf("%s: attestation key %s is on record with another start height",
+                                               __func__, key_id.ToString()));
         }
         m_used_att_keys = m_used_att_keys.set(key_id, start_height);
     }
@@ -510,8 +513,8 @@ void CDeterministicMNList::NoteAttestationKeys(const pqattest::CAttestationKeySe
     for (const auto& key : after.Keys()) {
         if (before.HasId(key->GetId())) continue;
         if (m_used_att_keys.find(key->GetId())) {
-            throw std::runtime_error(strprintf("%s: attestation key %s is registered a second time", __func__,
-                                               key->GetId().ToString()));
+            throw std::runtime_error(
+                strprintf("%s: attestation key %s is registered a second time", __func__, key->GetId().ToString()));
         }
         m_used_att_keys = m_used_att_keys.set(key->GetId(), key->StartHeight());
     }

@@ -196,8 +196,7 @@ uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const ui
 
 uint256 ExitHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& key_id, int32_t expiry_height)
 {
-    return (HashWriter{} << std::string_view{"DashPQCL/exit/v1"} << chain_id << pro_tx_hash << key_id << expiry_height)
-        .GetHash();
+    return (HashWriter{} << std::string_view{"DashPQCL/exit/v1"} << chain_id << pro_tx_hash << key_id << expiry_height).GetHash();
 }
 
 uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const uint256& request_id, const uint256& msg_hash)

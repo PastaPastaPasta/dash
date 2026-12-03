@@ -254,9 +254,8 @@ public:
      *  key of this store signs a block at a height at which another of them signed a different
      *  one. A masternode whose key was replaced on one of two branches would otherwise attest
      *  both branches, each key seeing a clean journal. */
-    SignError SignAttestation(SigningKey& key, const CAttestationKey& registered, const uint256& chain_id,
-                              int32_t height, const uint256& block_hash, std::vector<uint8_t>& sig)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    SignError SignAttestation(SigningKey& key, const CAttestationKey& registered, const uint256& chain_id, int32_t height,
+                              const uint256& block_hash, std::vector<uint8_t>& sig) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] std::vector<std::shared_ptr<SigningKey>> All() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] const fs::path& Directory() const { return m_dir; }
 };

@@ -556,7 +556,8 @@ UniValue CSimplifiedMNListEntry::ToJson(bool extended) const
     }
     if (!attKeys.empty()) {
         UniValue keys{UniValue::VARR};
-        for (const auto& ref : attKeys) keys.push_back(ref.ToJson());
+        for (const auto& ref : attKeys)
+            keys.push_back(ref.ToJson());
         obj.pushKV("attestationKeys", keys);
     }
     return obj;

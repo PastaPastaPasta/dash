@@ -129,8 +129,8 @@ bool Chainlocks::AwaitsCertifiedBlock() const
     return m_awaits_certified_block;
 }
 
-bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex,
-                                     bool certificate)
+bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig,
+                                     const CBlockIndex* pindex, bool certificate)
 {
     LOCK(cs);
 

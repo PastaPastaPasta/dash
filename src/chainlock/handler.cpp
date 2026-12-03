@@ -330,15 +330,16 @@ void ChainlockHandler::EnforceBestChainLock()
         LOCK(::cs_main);
         const CChain& chain{m_chainman.ActiveChain()};
         bool conflicting{false};
-        for (const CBlockIndex* walk{currentBestChainLockBlockIndex}; walk != nullptr && !chain.Contains(walk); walk = walk->pprev) {
+        for (const CBlockIndex* walk{currentBestChainLockBlockIndex}; walk != nullptr && !chain.Contains(walk);
+             walk = walk->pprev) {
             conflicting = conflicting || (walk->nStatus & BLOCK_CONFLICT_CHAINLOCK) != 0;
         }
         if (conflicting) {
             LogPrintf("ChainlockHandler::%s -- %s is on a branch that an earlier lock ruled out, reconsidering it\n",
                       __func__, clsig.ToString());
-            m_chainman.ActiveChainstate().ResetBlockFailureFlags(
-                m_chainman.m_blockman.LookupBlockIndex(currentBestChainLockBlockIndex->GetBlockHash()),
-                /*ignore_chainlocks=*/true);
+            m_chainman.ActiveChainstate().ResetBlockFailureFlags(m_chainman.m_blockman.LookupBlockIndex(
+                                                                     currentBestChainLockBlockIndex->GetBlockHash()),
+                                                                 /*ignore_chainlocks=*/true);
         }
     }
     m_chainman.ActiveChainstate().EnforceBlock(dummy_state, currentBestChainLockBlockIndex);
