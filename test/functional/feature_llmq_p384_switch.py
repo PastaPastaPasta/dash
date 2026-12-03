@@ -213,7 +213,10 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert_equal((stages['exclusive_rule']['period'], stages['exclusive_rule']['next_check_after_height']),
                      (LONG_PERIOD, first_long_check + LONG_PERIOD))
 
+        self.log.info("Nor is a chain state that was built with the deployment used without it")
         self.stop_node(0)
+        without = [a for a in args if "p384tvrf" not in a]
+        node.assert_start_raises_init_error(without, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
         node.assert_start_raises_init_error(args, "built under other parameters of the p384tvrf deployment", match=ErrorMatch.PARTIAL_REGEX)
         self.start_node(0, args + ["-reindex-chainstate"])
         self.connect_to_controller()

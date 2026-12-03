@@ -32,6 +32,7 @@ from test_framework.messages import (
     ser_compact_size,
     ser_uint256,
     hash256,
+    uint256_from_str,
 )
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
@@ -79,13 +80,18 @@ class P384DormantTest(DashTestFramework):
         tx.vExtraPayload = payload
         return tx.serialize().hex()
 
-    def in_block(self, node, tx_hex=None, coinbase_payload=None):
-        """What the node says to the next block of the chain with a transaction added or its coinbase payload replaced"""
+    def in_block(self, node, tx_hex=None, coinbase_payload=None, hashed_payload_bytes=None):
+        """What the node says to the next block of the chain with a transaction added or its coinbase payload replaced.
+        With `hashed_payload_bytes` the transaction's id covers only that much of its payload."""
         block = copy.deepcopy(self.template)
         if tx_hex is not None:
             tx = CTransaction()
             tx.deserialize(BytesIO(bytes.fromhex(tx_hex)))
             tx.rehash()
+            if hashed_payload_bytes is not None:
+                stable = copy.deepcopy(tx)
+                stable.vExtraPayload = tx.vExtraPayload[:hashed_payload_bytes]
+                tx.sha256 = uint256_from_str(hash256(stable.serialize()))
             block.vtx.append(tx)
         if coinbase_payload is not None:
             block.vtx[0].vExtraPayload = coinbase_payload
@@ -208,8 +214,8 @@ class P384DormantTest(DashTestFramework):
             "commitment of type 120, as a BLS one": "bad-qc-commitment-type",
             # the commitment in the form of the type, which the rules on commitment counts let through
             "commitment of type 120": "bad-qc-commitment-type",
-            # hashed here as the node hashes a version 2 payload, which is not how this network hashes version 3
-            "asset unlock version 3": "bad-txnmrklroot",
+            # known to the parser, with an id that covers its payload up to the fee, and too early
+            "asset unlock version 3": "bad-assetunlocktx-version",
             "ProUpServTx with the P-384 flag": "bad-protx-payload",
             # parsed, the masternode found, and refused for the stage
             "ProUpRevTx with the P-384 flag": "bad-protx-payload",
@@ -218,7 +224,9 @@ class P384DormantTest(DashTestFramework):
         }
         refused = {}
         for name, (tx, _, _) in forms.items():
-            refused[name] = self.in_block(scheduled, tx, coinbase_payload=coinbase_forms.get(name))
+            # version, index and fee: what the id of an asset unlock covers where version 3 is known
+            hashed = 1 + 8 + 4 if name == "asset unlock version 3" else None
+            refused[name] = self.in_block(scheduled, tx, coinbase_payload=coinbase_forms.get(name), hashed_payload_bytes=hashed)
             self.log.info(f"  {name}: block {refused[name]}")
         assert_equal(refused, expected)
 
