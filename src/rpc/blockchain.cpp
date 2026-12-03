@@ -1694,14 +1694,16 @@ const std::vector<RPCResult> RPCHelpForDeployment{
         {RPCResult::Type::NUM, "keys_height", "first block at which masternodes can register P-384 operator keys"},
         {RPCResult::Type::NUM, "dkg_height", "first block at which the P-384 quorum types run their DKG"},
         {RPCResult::Type::NUM, "signing_height", "first block at which P-384 quorums sign next to the BLS quorums"},
-        {RPCResult::Type::NUM, "exclusive_height", /*optional=*/true, "first block at which only P-384 signatures are accepted (absent: never, or not decided by the chain yet)"},
+        {RPCResult::Type::NUM, "exclusive_height", /*optional=*/true, "first block at which only P-384 signatures are accepted (absent: never, or no check of the chain has named one)"},
+        {RPCResult::Type::BOOL, "exclusive_height_final", /*optional=*/true, "false while the check after the block before that height has not passed"},
         {RPCResult::Type::OBJ, "exclusive_rule", /*optional=*/true, "the rule by which the chain decides the start of the exclusive stage (absent: the stage never starts)",
         {
             {RPCResult::Type::NUM, "earliest_height", "the stage does not start below this height"},
             {RPCResult::Type::NUM, "period", "the chain is checked every this many blocks, and the stage starts this many blocks after the first check that passes"},
             {RPCResult::Type::NUM, "key_percent", "percentage of the valid masternodes that must hold a registered P-384 operator key"},
             {RPCResult::Type::BOOL, "needs_quorums", "whether every P-384 quorum type must have its full set of mined quorums"},
-            {RPCResult::Type::NUM, "next_check_after_height", /*optional=*/true, "the block after which the chain is checked next (absent once decided)"},
+            {RPCResult::Type::NUM, "next_check_after_height", /*optional=*/true, "the block after which the chain is checked next (absent once the start of the stage is final)"},
+            {RPCResult::Type::BOOL, "v24_active", /*optional=*/true, "whether v24 is active for this block, which the rule requires"},
             {RPCResult::Type::NUM, "valid_masternodes", /*optional=*/true, "valid masternodes at this block (only for the chain tip)"},
             {RPCResult::Type::NUM, "masternodes_with_key", /*optional=*/true, "of those, with a registered P-384 operator key"},
             {RPCResult::Type::OBJ_DYN, "quorums", /*optional=*/true, "mined/needed quorums of each P-384 quorum type",
@@ -1740,6 +1742,8 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
                              Consensus::DEPLOYMENT_EVO_SHARES,
                              Consensus::DEPLOYMENT_P384TVRF,
                              Consensus::DEPLOYMENT_TESTDUMMY }) {
+        // Where the P-384 deployment cannot activate it is not reported either
+        if (ehf_deploy == Consensus::DEPLOYMENT_P384TVRF && !llmq::IsP384DeploymentPossible(chainman.GetConsensus())) continue;
         SoftForkDescPushBack(blockindex, ehf_signals, softforks, chainman, ehf_deploy);
     }
     const std::string p384_name{DeploymentName(Consensus::DEPLOYMENT_P384TVRF)};
@@ -1768,21 +1772,28 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
             rule.pushKV("key_percent", consensus.nP384SwitchKeyPercent);
             rule.pushKV("needs_quorums", consensus.fP384SwitchNeedsQuorums);
             if (exclusive_height) {
+                // Named by a check; final once the check after the block before it has passed too
                 stages.pushKV("exclusive_height", *exclusive_height);
-            } else if (const auto next{llmq::GetP384NextSwitchCheckHeight(blockindex, chainman)}) {
+                stages.pushKV("exclusive_height_final", llmq::IsP384ExclusiveHeightFinal(*exclusive_height, blockindex, chainman));
+            }
+            if (const auto next{llmq::GetP384NextSwitchCheckHeight(blockindex, chainman)}) {
                 rule.pushKV("next_check_after_height", *next);
             }
             if (const EvoChainState* const evo{chainman.ActiveEvoIfLoaded()};
                 evo != nullptr && blockindex == WITH_LOCK(::cs_main, return chainman.ActiveChain().Tip())) {
                 // What a check would find now
                 const auto check{llmq::EvaluateP384Switch(evo->dmnman->GetListAtChainTip(), blockindex,
-                                                          *evo->quorum_block_processor, consensus)};
+                                                          *evo->quorum_block_processor, consensus,
+                                                          blockindex->pprev != nullptr &&
+                                                              DeploymentActiveAfter(blockindex->pprev, chainman, Consensus::DEPLOYMENT_V24))};
+                rule.pushKV("v24_active", check.v24_active);
                 rule.pushKV("valid_masternodes", check.valid_masternodes);
                 rule.pushKV("masternodes_with_key", check.keyed_masternodes);
                 UniValue quorums(UniValue::VOBJ);
                 for (const auto& entry : check.quorums) {
                     if (const auto llmq_params{Params().GetLLMQ(entry.type)}) {
-                        quorums.pushKV(std::string{llmq_params->name}, strprintf("%d/%d", entry.mined, entry.needed));
+                        quorums.pushKV(std::string{llmq_params->name},
+                                       strprintf("%d/%d%s", entry.mined, entry.needed, entry.newest_cycle ? "" : " (none from the newest cycle)"));
                     }
                 }
                 rule.pushKV("quorums", quorums);

@@ -5,10 +5,15 @@
 #include <llmq/p384_stage.h>
 
 #include <chain.h>
+#include <chainparams.h>
 #include <consensus/params.h>
 #include <deploymentstatus.h>
 #include <evo/evodb.h>
+#include <hash.h>
+#include <serialize.h>
 #include <sync.h>
+#include <tinyformat.h>
+#include <util/translation.h>
 #include <validation.h>
 
 #include <algorithm>
@@ -71,21 +76,31 @@ std::optional<int> GetP384ActivationHeight(const CBlockIndex* pindexPrev, const 
 }
 
 namespace {
-const std::string DB_P384_SWITCH{"p384_switch"};
+//! A switch check: block hash -> (rule id, decided height). The first version of the record
+//! ("p384_switch") held the height alone and is not read.
+const std::string DB_P384_SWITCH{"p384_sw2"};
+//! The parameters the chain state was built under
+const std::string DB_P384_RULE{"p384_rule"};
+
+struct SwitchRecord {
+    uint256 rule_id;
+    int32_t decided{0};
+    SERIALIZE_METHODS(SwitchRecord, obj) { READWRITE(obj.rule_id, obj.decided); }
+};
 
 GlobalMutex g_switch_mutex;
 //! A block the chain is checked after, with the rule it was checked by
-using SwitchCheckId = std::tuple<uint256, int, int, int, bool>;
-//! The first exclusive height that the check or an earlier one decided, or 0. A function of the
-//! chain up to that block and of the rule, so shared by all chains.
+using SwitchCheckId = std::pair<uint256, uint256>;
+//! What ReadP384SwitchDecision returns. A function of the chain up to that block and of the
+//! rule, so shared by all chains.
 std::map<SwitchCheckId, int> g_switch_decisions GUARDED_BY(g_switch_mutex);
+//! The static rule id that is known to be stored with the chain state
+std::optional<uint256> g_recorded_rule GUARDED_BY(g_switch_mutex);
 
-SwitchCheckId MakeSwitchCheckId(const CBlockIndex* pindex, const Consensus::Params& params)
+std::string RebuildAdvice()
 {
-    return {pindex->GetBlockHash(), params.nP384ExclusiveDelay, params.nP384SwitchPeriod, params.nP384SwitchKeyPercent,
-            params.fP384SwitchNeedsQuorums};
+    return "The chain state has to be rebuilt: restart with -reindex-chainstate.";
 }
-
 } // namespace
 
 int64_t FirstP384SwitchCheckHeight(int activation_height, const Consensus::Params& params)
@@ -93,50 +108,152 @@ int64_t FirstP384SwitchCheckHeight(int activation_height, const Consensus::Param
     return std::max<int64_t>(int64_t{activation_height} + params.nP384ExclusiveDelay - params.nP384SwitchPeriod - 1, 0);
 }
 
-std::optional<int> ReadP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params)
+uint256 P384StaticRuleId(const CChainParams& chainparams)
 {
-    const SwitchCheckId id{MakeSwitchCheckId(pindex, params)};
+    const auto& params{chainparams.GetConsensus()};
+    HashWriter hw{};
+    hw << std::string{"p384tvrf-rule-2"};
+    const auto& deployment{params.vDeployments[Consensus::DEPLOYMENT_P384TVRF]};
+    hw << params.nP384ActivationHeight << deployment.bit << deployment.nStartTime << deployment.nTimeout
+       << deployment.min_activation_height << deployment.nWindowSize << deployment.nThresholdStart
+       << deployment.nThresholdMin << deployment.nFalloffCoeff << deployment.useEHF;
+    hw << params.nP384DkgDelay << params.nP384SigningDelay << params.nP384ExclusiveDelay << params.nP384SwitchPeriod
+       << params.nP384SwitchKeyPercent << params.fP384SwitchNeedsQuorums;
+    for (const auto type : {params.llmqTypeChainLocksP384, params.llmqTypeInstantSendP384, params.llmqTypePlatformP384,
+                            params.llmqTypeMnhfP384}) {
+        hw << static_cast<uint8_t>(type);
+        if (const auto llmq_params{type == Consensus::LLMQType::LLMQ_NONE ? std::nullopt : chainparams.GetLLMQ(type)}) {
+            hw << llmq_params->size << llmq_params->minSize << llmq_params->threshold << llmq_params->useRotation
+               << llmq_params->dkgInterval << llmq_params->dkgMiningWindowStart << llmq_params->dkgMiningWindowEnd
+               << llmq_params->signingActiveQuorumCount;
+        }
+    }
+    return hw.GetHash();
+}
+
+uint256 P384SwitchRuleId(const CChainParams& chainparams, int activation_height)
+{
+    HashWriter hw{};
+    hw << P384StaticRuleId(chainparams) << activation_height;
+    return hw.GetHash();
+}
+
+std::optional<int> ReadP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uint256& rule_id)
+{
+    const SwitchCheckId id{pindex->GetBlockHash(), rule_id};
     {
         LOCK(g_switch_mutex);
         if (const auto it{g_switch_decisions.find(id)}; it != g_switch_decisions.end()) return it->second;
     }
-    int decided{0};
-    if (!evodb.Read(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), decided)) return std::nullopt;
+    SwitchRecord record;
+    if (!evodb.Read(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), record) || record.rule_id != rule_id) {
+        return std::nullopt;
+    }
     LOCK(g_switch_mutex);
-    g_switch_decisions.emplace(id, decided);
-    return decided;
+    g_switch_decisions.emplace(id, record.decided);
+    return record.decided;
 }
 
-void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params, int decided)
+void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uint256& rule_id, int decided)
 {
-    evodb.Write(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), decided);
+    evodb.Write(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), SwitchRecord{rule_id, decided});
     LOCK(g_switch_mutex);
-    g_switch_decisions.insert_or_assign(MakeSwitchCheckId(pindex, params), decided);
+    g_switch_decisions.insert_or_assign(SwitchCheckId{pindex->GetBlockHash(), rule_id}, decided);
 }
 
-std::optional<int> GetP384ExclusiveHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman)
+void EnsureP384RuleRecorded(CEvoDB& evodb, const CChainParams& chainparams)
 {
-    const auto& params{chainman.GetConsensus()};
-    if (pindexTip == nullptr || params.nP384ExclusiveDelay < 0) return std::nullopt;
-    const auto activation_height{GetP384ActivationHeight(pindexTip, chainman)};
-    if (!activation_height) return std::nullopt;
-    CEvoDB* const evodb{chainman.ActiveEvoDbIfLoaded()};
-    if (evodb == nullptr) return std::nullopt;
+    const uint256 rule_id{P384StaticRuleId(chainparams)};
+    if (WITH_LOCK(g_switch_mutex, return g_recorded_rule == rule_id)) return;
+    uint256 stored;
+    if (!evodb.Read(DB_P384_RULE, stored)) {
+        evodb.Write(DB_P384_RULE, rule_id);
+    } else if (stored != rule_id) {
+        throw P384SwitchRecordError("p384tvrf: the chain state was built under other parameters of the deployment. " + RebuildAdvice());
+    }
+    // Not remembered in memory here: the write belongs to a block that can still be rolled back.
+    // Only a value that was read back is known to be stored.
+    if (stored == rule_id) WITH_LOCK(g_switch_mutex, g_recorded_rule = rule_id);
+}
 
+namespace {
+//! The block at or below `pindexTip` that carries the decision for the block after the tip, if
+//! the chain has been checked at all by then
+const CBlockIndex* SwitchCheckBlock(const CBlockIndex* pindexTip, int activation_height, const Consensus::Params& params)
+{
     const int period{std::max(1, params.nP384SwitchPeriod)};
-    const int64_t first{FirstP384SwitchCheckHeight(*activation_height, params)};
-    if (pindexTip->nHeight < first) return std::nullopt;
-    // The newest block at or below the tip that the chain is checked after carries the decision
-    // of every check up to it. A block that was never connected has none, and decides nothing.
-    const CBlockIndex* const checked{pindexTip->GetAncestor(pindexTip->nHeight - static_cast<int>((pindexTip->nHeight - first) % period))};
-    const auto decided{ReadP384SwitchDecision(checked, *evodb, params)};
-    return !decided || *decided == 0 ? std::nullopt : decided;
+    const int64_t first{FirstP384SwitchCheckHeight(activation_height, params)};
+    if (pindexTip->nHeight < first) return nullptr;
+    return pindexTip->GetAncestor(pindexTip->nHeight - static_cast<int>((pindexTip->nHeight - first) % period));
+}
+
+//! Outer nullopt: the record is not available
+std::optional<std::optional<int>> LookupExclusiveHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman,
+                                                         CEvoDB* evodb)
+{
+    using Known = std::optional<int>;
+    const auto& params{chainman.GetConsensus()};
+    if (pindexTip == nullptr || params.nP384ExclusiveDelay < 0) return Known{};
+    const auto activation_height{GetP384ActivationHeight(pindexTip, chainman)};
+    if (!activation_height) return Known{};
+    const CBlockIndex* const checked{SwitchCheckBlock(pindexTip, *activation_height, params)};
+    if (checked == nullptr) return Known{};
+    if (evodb == nullptr) evodb = chainman.ActiveEvoDbIfLoaded();
+    if (evodb == nullptr) return std::nullopt;
+    const auto decided{ReadP384SwitchDecision(checked, *evodb, P384SwitchRuleId(chainman.GetParams(), *activation_height))};
+    if (!decided) return std::nullopt;
+    return *decided == 0 ? Known{} : Known{*decided};
+}
+
+[[noreturn]] void ThrowNoRecord(const CBlockIndex* pindexTip)
+{
+    throw P384SwitchRecordError(strprintf("p384tvrf: no record under the current parameters of the switch check that the "
+                                          "chain of block %s at height %d has passed. %s",
+                                          pindexTip->GetBlockHash().ToString(), pindexTip->nHeight, RebuildAdvice()));
+}
+} // namespace
+
+std::optional<int> GetP384ExclusiveHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman, CEvoDB* evodb)
+{
+    const auto known{LookupExclusiveHeight(pindexTip, chainman, evodb)};
+    if (!known) ThrowNoRecord(pindexTip);
+    return *known;
+}
+
+bool IsP384ExclusiveHeightFinal(int exclusive_height, const CBlockIndex* pindexTip, const ChainstateManager& chainman)
+{
+    // A height named by the newest check is confirmed by the check after the block before it,
+    // and that block is at or below the tip exactly if the height is at most one above the tip
+    return pindexTip != nullptr && exclusive_height <= pindexTip->nHeight + 1;
+}
+
+std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& chainman, CEvoDB& evodb, const CBlockIndex* tip)
+{
+    if (!IsP384DeploymentPossible(chainman.GetConsensus())) return std::nullopt;
+    const auto advice{Untranslated(RebuildAdvice())};
+    if (uint256 stored; evodb.Read(DB_P384_RULE, stored)) {
+        if (stored != P384StaticRuleId(chainman.GetParams())) {
+            return Untranslated("The chain state was built under other parameters of the p384tvrf deployment than "
+                                "this node was started with. ") + advice;
+        }
+        WITH_LOCK(g_switch_mutex, g_recorded_rule = stored);
+    }
+    if (tip != nullptr && !LookupExclusiveHeight(tip, chainman, &evodb)) {
+        return Untranslated("The chain state has no record under the current parameters of the p384tvrf switch "
+                            "check that the chain has passed. ") + advice;
+    }
+    return std::nullopt;
 }
 
 std::optional<int> GetP384NextSwitchCheckHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman)
 {
     const auto& params{chainman.GetConsensus()};
-    if (pindexTip == nullptr || params.nP384ExclusiveDelay < 0 || GetP384ExclusiveHeight(pindexTip, chainman)) return std::nullopt;
+    if (pindexTip == nullptr || params.nP384ExclusiveDelay < 0) return std::nullopt;
+    // While a height is named but not final, the check that confirms it is the next one
+    if (const auto named{GetP384ExclusiveHeight(pindexTip, chainman)};
+        named && IsP384ExclusiveHeightFinal(*named, pindexTip, chainman)) {
+        return std::nullopt;
+    }
     const auto activation_height{GetP384ActivationHeight(pindexTip, chainman)};
     if (!activation_height) return std::nullopt;
     const int period{std::max(1, params.nP384SwitchPeriod)};
@@ -145,14 +262,28 @@ std::optional<int> GetP384NextSwitchCheckHeight(const CBlockIndex* pindexTip, co
     return static_cast<int>(pindexTip->nHeight + period - (pindexTip->nHeight - first) % period);
 }
 
-P384Stage GetP384Stage(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
+P384Stage GetP384Stage(const CBlockIndex* pindexPrev, const ChainstateManager& chainman, CEvoDB* evodb)
 {
     const auto activation_height{GetP384ActivationHeight(pindexPrev, chainman)};
     if (!activation_height) return P384Stage::INACTIVE;
     const int height{pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1};
     const auto stage{P384StageForHeight(height, *activation_height, chainman.GetConsensus(), std::nullopt)};
     if (stage != P384Stage::SHADOW) return stage;
-    return P384StageForHeight(height, *activation_height, chainman.GetConsensus(), GetP384ExclusiveHeight(pindexPrev, chainman));
+    // A height the newest check named is above `height` while it is not final, so it does not
+    // make this block one of the exclusive stage
+    return P384StageForHeight(height, *activation_height, chainman.GetConsensus(), GetP384ExclusiveHeight(pindexPrev, chainman, evodb));
+}
+
+std::optional<P384Stage> TryGetP384Stage(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
+{
+    const auto activation_height{GetP384ActivationHeight(pindexPrev, chainman)};
+    if (!activation_height) return P384Stage::INACTIVE;
+    const int height{pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1};
+    const auto stage{P384StageForHeight(height, *activation_height, chainman.GetConsensus(), std::nullopt)};
+    if (stage != P384Stage::SHADOW) return stage;
+    const auto known{LookupExclusiveHeight(pindexPrev, chainman, nullptr)};
+    if (!known) return std::nullopt;
+    return P384StageForHeight(height, *activation_height, chainman.GetConsensus(), *known);
 }
 
 P384Stage GetP384BaseStage(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
@@ -167,9 +298,12 @@ P384Stage GetP384StageAtHeight(int height, const CBlockIndex* pindexTip, const C
 {
     if (pindexTip == nullptr || height <= 0) return P384Stage::INACTIVE;
     if (height <= pindexTip->nHeight) return GetP384Stage(pindexTip->GetAncestor(height - 1), chainman);
+    if (height == pindexTip->nHeight + 1) return GetP384Stage(pindexTip, chainman);
     const auto activation_height{GetP384ActivationHeight(pindexTip, chainman)};
     if (!activation_height) return P384Stage::INACTIVE;
-    return P384StageForHeight(height, *activation_height, chainman.GetConsensus(), GetP384ExclusiveHeight(pindexTip, chainman));
+    auto exclusive_height{GetP384ExclusiveHeight(pindexTip, chainman)};
+    if (exclusive_height && !IsP384ExclusiveHeightFinal(*exclusive_height, pindexTip, chainman)) exclusive_height.reset();
+    return P384StageForHeight(height, *activation_height, chainman.GetConsensus(), exclusive_height);
 }
 
 Consensus::LLMQType GetInstantSendLLMQType(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)

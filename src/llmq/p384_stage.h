@@ -5,15 +5,19 @@
 #ifndef BITCOIN_LLMQ_P384_STAGE_H
 #define BITCOIN_LLMQ_P384_STAGE_H
 
+#include <evo/snapshot_types.h>
 #include <llmq/params.h>
+#include <uint256.h>
 
 #include <cstdint>
 #include <optional>
 #include <string_view>
 
 class CBlockIndex;
+class CChainParams;
 class CEvoDB;
 class ChainstateManager;
+struct bilingual_str;
 namespace Consensus {
 struct Params;
 } // namespace Consensus
@@ -54,21 +58,71 @@ bool IsP384DeploymentPossible(const Consensus::Params& params);
 int64_t FirstP384SwitchCheckHeight(int activation_height, const Consensus::Params& params);
 
 /**
- * The outcome recorded for `pindex`, a block the chain was checked after: the first height of
- * the exclusive stage that its check or an earlier one decided, 0 if none did. nullopt if
- * nothing was recorded, which is the case for a block that was never connected.
+ * This node has no record of a switch check that the chain it is asked about has passed
+ * through, or the record was made under other parameters. The chain is not at fault: the
+ * node's own state cannot answer, and the answer must not be guessed. Validation stops the
+ * node on it; the chain state has to be rebuilt.
  */
-std::optional<int> ReadP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params);
-void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params, int decided);
+class P384SwitchRecordError : public evo::LocalStateError
+{
+public:
+    using evo::LocalStateError::LocalStateError;
+};
+
+/**
+ * What identifies the rule a switch check was made by on a chain where the deployment activated
+ * at `activation_height`: the stage delays, the rule's parameters and the shapes of the P-384
+ * quorum types. A record is bound to it, so a record made under other parameters is not found.
+ */
+uint256 P384SwitchRuleId(const CChainParams& chainparams, int activation_height);
+
+/** The part of the above that does not depend on the chain: what the node was started with. */
+uint256 P384StaticRuleId(const CChainParams& chainparams);
+
+/**
+ * The outcome recorded for `pindex`, a block the chain was checked after, under the rule
+ * `rule_id`: the first height of the exclusive stage as far as the checks up to this one have
+ * decided it, 0 if they have not. A height of `pindex->nHeight + 1` or below is final. A height
+ * above that was decided by the check after this block and holds only if the next check, after
+ * the block before that height, passes as well.
+ * nullopt if there is no record under that rule: the block was never connected on this node, or
+ * its record was made under other parameters.
+ */
+std::optional<int> ReadP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uint256& rule_id);
+void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uint256& rule_id, int decided);
+
+/**
+ * Called once per connected block for which the deployment is active: the parameters the chain
+ * state is being built under are stored with it the first time, and compared from then on.
+ * @throws P384SwitchRecordError if the chain state was built under other parameters.
+ */
+void EnsureP384RuleRecorded(CEvoDB& evodb, const CChainParams& chainparams);
+
+/**
+ * At startup: whether the chain state holds what the stage of the next block is decided from,
+ * made under the parameters the node was started with. An error names what the operator must do.
+ */
+std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& chainman, CEvoDB& evodb, const CBlockIndex* tip);
 
 /**
  * The height of the first block of the exclusive stage, as far as the chain that ends in
  * `pindexTip` has decided it. The chain is checked after the blocks at heights
- * `activation + nP384ExclusiveDelay - nP384SwitchPeriod - 1 + k * nP384SwitchPeriod`; the stage
- * starts nP384SwitchPeriod blocks after the first check that passes. The returned height can be
- * above the tip, by at most nP384SwitchPeriod.
+ * `activation + nP384ExclusiveDelay - nP384SwitchPeriod - 1 + k * nP384SwitchPeriod`. A check
+ * that passes names the block nP384SwitchPeriod + 1 after it; the check after the block before
+ * that one must pass as well, or the stage does not start and a later check begins again. The
+ * returned height can therefore be above the tip, and is then not final (see
+ * IsP384ExclusiveHeightFinal).
+ *
+ * The outcome of a check is a function of the chain up to the checked block, recorded when
+ * that block is connected. `evodb` is the database of the chainstate that is validating; the
+ * active one if null.
+ * @throws P384SwitchRecordError if the record of the check is not available on this node.
  */
-std::optional<int> GetP384ExclusiveHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman);
+std::optional<int> GetP384ExclusiveHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman,
+                                          CEvoDB* evodb = nullptr);
+
+/** Whether a height returned by GetP384ExclusiveHeight for `pindexTip` can still be withdrawn. */
+bool IsP384ExclusiveHeightFinal(int exclusive_height, const CBlockIndex* pindexTip, const ChainstateManager& chainman);
 
 /** The height after whose block the chain is checked next, if the exclusive stage is possible and not decided yet. */
 std::optional<int> GetP384NextSwitchCheckHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman);
@@ -79,8 +133,17 @@ bool IsP384DeploymentActive(const CBlockIndex* pindexPrev, const ChainstateManag
 /** The height of the first block the deployment is active for, if it is active for the block after `pindexPrev`. */
 std::optional<int> GetP384ActivationHeight(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 
-/** The stage whose rules apply to the block after `pindexPrev`. */
-P384Stage GetP384Stage(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
+/**
+ * The stage whose rules apply to the block after `pindexPrev`.
+ * @throws P384SwitchRecordError as GetP384ExclusiveHeight does.
+ */
+P384Stage GetP384Stage(const CBlockIndex* pindexPrev, const ChainstateManager& chainman, CEvoDB* evodb = nullptr);
+
+/**
+ * The same for a block that need not be on a chain this node has connected, as a peer can name
+ * one: nullopt where GetP384Stage would throw.
+ */
+std::optional<P384Stage> TryGetP384Stage(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 
 /**
  * The same without the exclusive stage: what follows from the activation height alone. For
@@ -92,8 +155,9 @@ P384Stage GetP384BaseStage(const CBlockIndex* pindexPrev, const ChainstateManage
 /**
  * The stage for a block at `height` on the chain that ends in `pindexTip` or extends it.
  * A height above the tip gets the stage it will have as far as the chain up to the tip has
- * decided it: INACTIVE if the deployment is not active at the tip, and not EXCLUSIVE unless a
- * check at or below the tip has passed.
+ * decided it: INACTIVE if the deployment is not active at the tip, and EXCLUSIVE only for the
+ * next block or once the start of that stage is final.
+ * @throws P384SwitchRecordError as GetP384ExclusiveHeight does.
  */
 P384Stage GetP384StageAtHeight(int height, const CBlockIndex* pindexTip, const ChainstateManager& chainman);
 

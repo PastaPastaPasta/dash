@@ -309,7 +309,7 @@ bool CSpecialTxProcessor::CheckCbTxBestP384Chainlock(const CCbTx& cbTx, const CB
     if (cbTx.bestCLSignature.Get().IsValid() && cbTx.bestCLHeightDiff < static_cast<uint32_t>(pindex->nHeight)) {
         const CBlockIndex* bls_signed{pindex->GetAncestor(pindex->nHeight - static_cast<int>(cbTx.bestCLHeightDiff) - 1)};
         if (bls_signed != nullptr && bls_signed->pprev != nullptr &&
-            llmq::GetP384Stage(bls_signed->pprev, m_chainman) >= llmq::P384Stage::EXCLUSIVE) {
+            llmq::GetP384Stage(bls_signed->pprev, m_chainman, &m_evodb) >= llmq::P384Stage::EXCLUSIVE) {
             return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-bls-clsig-exclusive");
         }
     }
@@ -369,7 +369,7 @@ bool CSpecialTxProcessor::CheckCbTxBestP384Chainlock(const CCbTx& cbTx, const CB
     const int signed_height{pindex->nHeight - static_cast<int>(cbTx.p384BestCLHeightDiff) - 1};
     const CBlockIndex* signed_block{pindex->GetAncestor(signed_height)};
     if (signed_block == nullptr || signed_block->pprev == nullptr ||
-        llmq::GetP384Stage(signed_block->pprev, m_chainman) < llmq::P384Stage::SHADOW) {
+        llmq::GetP384Stage(signed_block->pprev, m_chainman, &m_evodb) < llmq::P384Stage::SHADOW) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-early-clsig");
     }
     if (cbTx.p384BestCLCert.IsNull()) {
@@ -1198,8 +1198,12 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
         }
         if (!fJustCheck) {
             // The deployment is active for the next block if it is for this one, which is all a check needs
-            llmq::RecordP384SwitchCheck(pindex, mn_list, m_qblockman, m_evodb, m_consensus_params,
-                                        llmq::GetP384ActivationHeight(pindex, m_chainman));
+            if (const auto activation_height{llmq::GetP384ActivationHeight(pindex, m_chainman)}) {
+                llmq::EnsureP384RuleRecorded(m_evodb, Params());
+                // v24 must be active for the checked block itself
+                llmq::RecordP384SwitchCheck(pindex, mn_list, m_qblockman, m_evodb, m_consensus_params, activation_height,
+                                            llmq::P384SwitchRuleId(Params(), *activation_height), rules.v24);
+            }
         }
 
         const auto nTime6{SteadyClock::now()};

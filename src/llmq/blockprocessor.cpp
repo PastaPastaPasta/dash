@@ -242,7 +242,7 @@ bool CQuorumBlockProcessor::ProcessBlock(Chainstate& chainstate, const CBlock& b
     // get its commitment mined in that stage: nothing BLS-signed may change the masternode list.
     if (IsP384DeploymentPossible(m_chainman.GetConsensus()) &&
         std::ranges::any_of(qcs, [](const auto& entry) { return !Consensus::IsLLMQTypeP384(entry.first); }) &&
-        GetP384Stage(pindex->pprev, m_chainman) >= P384Stage::EXCLUSIVE) {
+        GetP384Stage(pindex->pprev, m_chainman, &m_evoDb) >= P384Stage::EXCLUSIVE) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-qc-retired");
     }
 

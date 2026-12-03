@@ -10,6 +10,7 @@
 #include <chainparamsbase.h>
 #include <consensus/params.h>
 #include <logging.h>
+#include <llmq/p384_stage.h>
 #include <node/blockstorage.h>
 #include <node/caches.h>
 #include <node/utxo_snapshot.h>
@@ -234,6 +235,15 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
                 DeploymentActiveAt(tip, chainman.GetConsensus(), Consensus::DEPLOYMENT_DIP0003) &&
                 !chainstate->Evo().evodb->VerifyBestBlock(tip.GetBlockHash())) {
                 return {ChainstateLoadStatus::FAILURE, _("Snapshot chainstate Evo state does not match its coins. Reindex is required.")};
+            }
+            if (chainstate->m_from_snapshot_blockhash && llmq::IsP384DeploymentPossible(chainman.GetConsensus())) {
+                const CBlockIndex* const base{chainstate->SnapshotBase()};
+                if (base == nullptr || llmq::IsP384DeploymentActive(base, chainman)) {
+                    return {ChainstateLoadStatus::FAILURE, Untranslated("The p384tvrf deployment is active at the base of the loaded snapshot. Reindex is required.")};
+                }
+            }
+            if (const auto error{llmq::CheckP384SwitchRecords(chainman, *chainstate->Evo().evodb, &tip)}) {
+                return {ChainstateLoadStatus::FAILURE, *error};
             }
         }
     }

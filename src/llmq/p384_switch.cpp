@@ -11,6 +11,7 @@
 #include <llmq/blockprocessor.h>
 #include <llmq/p384_stage.h>
 #include <logging.h>
+#include <tinyformat.h>
 
 #include <algorithm>
 #include <optional>
@@ -18,56 +19,89 @@
 namespace llmq {
 
 P384SwitchCheck EvaluateP384Switch(const CDeterministicMNList& mn_list, const CBlockIndex* pindex,
-                                   const CQuorumBlockProcessor& quorum_block_processor, const Consensus::Params& params)
+                                   const CQuorumBlockProcessor& quorum_block_processor, const Consensus::Params& params,
+                                   bool v24_active)
 {
     P384SwitchCheck check;
+    check.v24_active = v24_active;
     mn_list.ForEachMN(/*onlyValid=*/true, [&](const CDeterministicMN& dmn) {
         ++check.valid_masternodes;
         if (!dmn.pdmnState->pubKeyOperatorP384.IsNull()) ++check.keyed_masternodes;
     });
-    check.passed = int64_t{check.keyed_masternodes} * 100 >= int64_t{check.valid_masternodes} * params.nP384SwitchKeyPercent;
+    check.passed = v24_active &&
+                   int64_t{check.keyed_masternodes} * 100 >= int64_t{check.valid_masternodes} * params.nP384SwitchKeyPercent;
 
     for (const auto type : {params.llmqTypeChainLocksP384, params.llmqTypeInstantSendP384, params.llmqTypePlatformP384,
                             params.llmqTypeMnhfP384}) {
         const auto llmq_params{type == Consensus::LLMQType::LLMQ_NONE ? std::nullopt : Params().GetLLMQ(type)};
         if (!llmq_params) continue;
         if (std::ranges::any_of(check.quorums, [&](const auto& seen) { return seen.type == type; })) continue;
+        // The newest DKG cycle whose mining window is over once `pindex` is connected. The last
+        // block of the window is part of it.
+        const int cycle_base{pindex->nHeight - pindex->nHeight % llmq_params->dkgInterval};
+        const int complete_base{pindex->nHeight >= cycle_base + llmq_params->dkgMiningWindowEnd ? cycle_base : cycle_base - llmq_params->dkgInterval};
+        const int needed{llmq_params->signingActiveQuorumCount};
         size_t mined{0};
+        bool newest_cycle{false};
         if (llmq_params->useRotation) {
             // A request is signed by the quorum of the index its id selects, and an index whose last
             // DKG failed may have no working quorum. So every index must have a quorum from the
-            // newest cycle whose mining window has closed (or from a newer one).
-            const int cycle_base{pindex->nHeight - pindex->nHeight % llmq_params->dkgInterval};
-            const int complete_base{pindex->nHeight > cycle_base + llmq_params->dkgMiningWindowEnd ? cycle_base : cycle_base - llmq_params->dkgInterval};
+            // newest cycle that is over (or from a newer one).
             const auto newest_per_index{quorum_block_processor.GetLastMinedCommitmentsPerQuorumIndexUntilBlock(type, pindex, 0)};
             mined = std::ranges::count_if(newest_per_index, [&](const CBlockIndex* base) { return base->nHeight >= complete_base; });
+            newest_cycle = static_cast<int>(mined) >= needed;
         } else {
-            mined = quorum_block_processor.GetMinedCommitmentsUntilBlock(type, pindex, llmq_params->signingActiveQuorumCount).size();
+            // The quorums that would sign are the newest `needed` ones. Quorums of a time when
+            // DKGs still worked say nothing about now: the newest cycle that is over must have
+            // produced one, and none of them may be older than twice as many cycles.
+            const auto newest{quorum_block_processor.GetMinedCommitmentsUntilBlock(type, pindex, needed)};
+            const int64_t oldest_base{int64_t{complete_base} - (int64_t{2} * needed - 1) * llmq_params->dkgInterval};
+            mined = std::ranges::count_if(newest, [&](const CBlockIndex* base) { return base->nHeight >= oldest_base; });
+            newest_cycle = std::ranges::any_of(newest, [&](const CBlockIndex* base) { return base->nHeight >= complete_base; });
         }
-        check.quorums.push_back({type, static_cast<int>(mined), llmq_params->signingActiveQuorumCount});
-        if (params.fP384SwitchNeedsQuorums && static_cast<int>(mined) < llmq_params->signingActiveQuorumCount) check.passed = false;
+        check.quorums.push_back({type, static_cast<int>(mined), needed, newest_cycle});
+        if (params.fP384SwitchNeedsQuorums && (static_cast<int>(mined) < needed || !newest_cycle)) check.passed = false;
     }
     return check;
 }
 
 void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList& mn_list,
                            const CQuorumBlockProcessor& quorum_block_processor, CEvoDB& evodb,
-                           const Consensus::Params& params, std::optional<int> activation_height)
+                           const Consensus::Params& params, std::optional<int> activation_height,
+                           const uint256& rule_id, bool v24_active)
 {
     if (params.nP384ExclusiveDelay < 0 || !activation_height) return;
     const int period{std::max(1, params.nP384SwitchPeriod)};
     const int64_t first{FirstP384SwitchCheckHeight(*activation_height, params)};
     if (pindex->nHeight < first || (pindex->nHeight - first) % period != 0) return;
 
-    int decided{0};
+    int before{0};
     if (pindex->nHeight - period >= first) {
-        decided = ReadP384SwitchDecision(pindex->GetAncestor(pindex->nHeight - period), evodb, params).value_or(0);
+        const auto record{ReadP384SwitchDecision(pindex->GetAncestor(pindex->nHeight - period), evodb, rule_id)};
+        if (!record) {
+            // Without it this check cannot tell whether the stage has started. Not an answer of "no".
+            throw P384SwitchRecordError(strprintf("p384tvrf: no record under the current parameters of the switch check "
+                                                  "after block %d. The chain state has to be rebuilt: restart with "
+                                                  "-reindex-chainstate.", pindex->nHeight - period));
+        }
+        before = *record;
     }
-    if (decided == 0 && EvaluateP384Switch(mn_list, pindex, quorum_block_processor, params).passed) {
-        decided = pindex->nHeight + 1 + period;
-        LogPrintf("p384tvrf: the check after block %d passed, the exclusive stage starts at height %d\n", pindex->nHeight, decided);
+    int decided{before};
+    if (before == 0 || before > pindex->nHeight) {
+        // Not started: either nothing is named yet, or the next block is named and this is the
+        // check that lets it stand
+        const bool passed{EvaluateP384Switch(mn_list, pindex, quorum_block_processor, params, v24_active).passed};
+        if (before == 0) {
+            decided = passed ? pindex->nHeight + 1 + period : 0;
+            if (passed) LogPrintf("p384tvrf: the check after block %d passed; the exclusive stage starts at height %d if the next check passes\n", pindex->nHeight, decided);
+        } else if (passed) {
+            LogPrintf("p384tvrf: the check after block %d passed as well; the exclusive stage starts at height %d\n", pindex->nHeight, decided);
+        } else {
+            decided = 0;
+            LogPrintf("p384tvrf: the check after block %d failed; the exclusive stage does not start at height %d\n", pindex->nHeight, before);
+        }
     }
-    WriteP384SwitchDecision(pindex, evodb, params, decided);
+    WriteP384SwitchDecision(pindex, evodb, rule_id, decided);
 }
 
 } // namespace llmq

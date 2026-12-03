@@ -3382,6 +3382,10 @@ static bool LocalEvoStateError(ChainstateManager& chainman, const evo::LocalStat
     if (dynamic_cast<const BlockDataReadError*>(&e)) {
         return FatalError(chainman.GetNotifications(), state, strprintf("Failed to read block: %s", e.what()));
     }
+    if (dynamic_cast<const llmq::P384SwitchRecordError*>(&e)) {
+        // Waiting does not bring the record: the chain state has to be rebuilt
+        return FatalError(chainman.GetNotifications(), state, e.what());
+    }
     return state.LocalEvoStateError(LocalEvoStateResult::UNAVAILABLE, "evo-local-unavailable");
 }
 
@@ -6316,6 +6320,16 @@ bool ChainstateManager::ActivateSnapshot(
     if (this->SnapshotBlockhash()) {
         LogPrintf("[snapshot] can't activate a snapshot-based chainstate more than once\n");
         return false;
+    }
+    if (llmq::IsP384DeploymentPossible(GetConsensus())) {
+        // A chainstate that starts at a snapshot has not connected the blocks below its base, so
+        // it has neither the switch checks they passed nor a masternode state that was built
+        // with the P-384 rules. A snapshot is taken only from before the deployment is active.
+        const CBlockIndex* const base{WITH_LOCK(::cs_main, return m_blockman.LookupBlockIndex(base_blockhash))};
+        if (base == nullptr || llmq::IsP384DeploymentActive(base, *this)) {
+            LogPrintf("[snapshot] refused: the p384tvrf deployment is active at the base of the snapshot, or the base is not known\n");
+            return false;
+        }
     }
 
     int64_t current_coinsdb_cache_size{0};
