@@ -366,8 +366,8 @@ BOOST_AUTO_TEST_CASE(key_store_directory)
         BOOST_CHECK(mldsa_id != xmss_id);
         BOOST_CHECK(store.Get(mldsa_id) == mldsa);
         BOOST_CHECK_EQUAL(store.All().size(), 2U);
-        // A key that has been through a restart of its files has no floor: its user sets one.
-        BOOST_CHECK(!mldsa->Floor());
+        // A key made in this process cannot have signed anything in an earlier one
+        BOOST_CHECK_EQUAL(*mldsa->Floor(), 0);
         BOOST_CHECK(fs::is_directory(dir / fs::u8path(xmss_id.ToString())));
         BOOST_CHECK(store.Generate(Scheme::XMSS, 12, 2, error) == nullptr);
         // An interrupted generation leaves nothing behind that would load.
@@ -382,8 +382,88 @@ BOOST_AUTO_TEST_CASE(key_store_directory)
     BOOST_CHECK_EQUAL(errors.size(), 2U);
     BOOST_CHECK_EQUAL(store.All().size(), 2U);
     BOOST_REQUIRE(store.Get(xmss_id));
+    // A key that has been through a restart has no floor: its user sets one.
+    BOOST_CHECK(!store.Get(xmss_id)->Floor());
     BOOST_CHECK_EQUAL(*store.Get(xmss_id)->XmssHeight(), HEIGHT);
     BOOST_CHECK(store.Get(BlockHash(1)) == nullptr);
+}
+
+BOOST_AUTO_TEST_CASE(one_block_per_height_across_the_keys_of_a_node)
+{
+    // A masternode's key is replaced on one of two branches. Each key's journal is clean for a
+    // height the other key attested: the rule is kept by the store they are both in.
+    KeyStore store{m_args.GetDataDirBase() / "pqcl" / "two-keys"};
+    std::string error;
+    const auto old_key{store.Generate(Scheme::MLDSA65, 0, 2, error)};
+    BOOST_REQUIRE_MESSAGE(old_key, error);
+    const auto new_key{store.Generate(Scheme::XMSS, HEIGHT, 2, error)};
+    BOOST_REQUIRE_MESSAGE(new_key, error);
+    for (const auto& key : {old_key, new_key}) key->SetFloor(0);
+    const auto sign = [&](const std::shared_ptr<SigningKey>& key, int32_t height, uint32_t block) {
+        std::vector<uint8_t> sig;
+        const SignError result{
+            store.SignAttestation(*key, Registered(*key), CHAIN_ID, height, BlockHash(block), sig)};
+        BOOST_CHECK_EQUAL(sig.empty(), result != SignError::OK);
+        return SignErrorString(result);
+    };
+    BOOST_CHECK_EQUAL(sign(old_key, START + 5, 1), "ok");
+    BOOST_CHECK_EQUAL(sign(new_key, START + 5, 2), "already signed a different message");
+    BOOST_CHECK(!new_key->AttestedMessage(START + 5));
+    // The same block with the other key is the same vote, and other heights are free
+    BOOST_CHECK_EQUAL(sign(new_key, START + 5, 1), "ok");
+    BOOST_CHECK_EQUAL(sign(new_key, START + 6, 2), "ok");
+    BOOST_CHECK_EQUAL(sign(old_key, START + 6, 3), "already signed a different message");
+    BOOST_CHECK_EQUAL(sign(old_key, START + 6, 2), "ok");
+}
+
+BOOST_AUTO_TEST_CASE(a_damaged_tree_file_costs_no_leaf)
+{
+    const fs::path dir{m_args.GetDataDirBase() / "damaged-tree"};
+    uint256 id;
+    {
+        const auto key{NewKey(dir, Scheme::XMSS)};
+        id = key->GetId();
+    }
+    const auto flip = [&](long offset) {
+        std::FILE* file{fsbridge::fopen(dir / "tree.dat", "rb+")};
+        BOOST_REQUIRE(file != nullptr);
+        BOOST_REQUIRE_EQUAL(std::fseek(file, offset, SEEK_SET), 0);
+        const int byte{std::fgetc(file)};
+        BOOST_REQUIRE_EQUAL(std::fseek(file, offset, SEEK_SET), 0);
+        std::fputc(byte ^ 0x01, file);
+        std::fclose(file);
+    };
+    // A leaf, and an inner node on no path that the root check sees: both are found when the
+    // key is loaded, before any leaf is put on record for a signature that cannot be made.
+    const long leaves{long{1} << HEIGHT};
+    for (const long node : {long{5}, leaves + 3, 2 * leaves - 4}) {
+        flip(node * 32 + 7);
+        auto key{LoadKey(dir)};
+        BOOST_CHECK(key->GetId() == id);
+        key->SetFloor(0);
+        const CAttestationKey registered{Registered(*key)};
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + static_cast<int32_t>(node % 64), 1), "ok");
+        std::vector<uint8_t> sig;
+        BOOST_CHECK(key->SignManagement(BlockHash(900), sig) == SignError::OK);
+        BOOST_CHECK(VerifyManagement(registered, BlockHash(900), sig));
+        BOOST_CHECK_EQUAL(key->GetInfo().management_leaves_used, 1U);
+    }
+    // Damage while the key is in use: the signature fails its self-check, the tree is computed
+    // again and the same leaf signs the same message.
+    {
+        auto key{LoadKey(dir)};
+        key->SetFloor(0);
+        const CAttestationKey registered{Registered(*key)};
+        flip((leaves + 40) * 32);
+        flip(80 * 32);
+        flip(81 * 32);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 80 - 16, 7), "ok");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, START + 81 - 16, 7), "ok");
+        std::vector<uint8_t> sig;
+        BOOST_CHECK(key->SignManagement(BlockHash(901), sig) == SignError::OK);
+        BOOST_CHECK(VerifyManagement(registered, BlockHash(901), sig));
+        BOOST_CHECK_EQUAL(key->GetInfo().management_leaves_used, 2U);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

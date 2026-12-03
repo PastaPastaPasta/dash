@@ -20,9 +20,9 @@ namespace pqattest {
 class KeyStore;
 class Manager;
 
-/** The masternode's side of ChainLock certificates: attests the blocks the
- *  ChainLock signer found safe, if this masternode is a member of the block's
- *  attestation quorum and holds the key the masternode list names for it. */
+/** The signer's side of ChainLock certificates: attests the blocks the
+ *  ChainLock signer found safe, for every seat of the block's attestation
+ *  quorum whose registered key is in this node's keystore. */
 class Signer
 {
     const ChainstateManager& m_chainman;
@@ -37,6 +37,9 @@ class Signer
     uint256 m_last_hash GUARDED_BY(m_mutex);
     std::string m_last_status GUARDED_BY(m_mutex){"idle"};
 
+    //! The first height a key attests that this process has not used before
+    [[nodiscard]] int RestartFloor(const CBlockIndex& tip) const;
+
 public:
     Signer(const ChainstateManager& chainman, const CActiveMasternodeManager& nodeman, Manager& manager,
            KeyStore& keystore) :
@@ -50,8 +53,8 @@ public:
     void SetRelay(std::function<void(MessageProcessingResult&&)> relay) { m_relay = std::move(relay); }
 
     /** Attests `tip`. The caller has established that the block is safe to
-     *  lock. Does nothing if this masternode is not in the quorum, has no key
-     *  for it, or already attested this block. */
+     *  lock. Does nothing if no key of this node is in the quorum or the block
+     *  is attested already. */
     void Attest(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /** Why the last attestation attempt ended as it did, for RPC. */

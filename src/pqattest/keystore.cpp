@@ -332,6 +332,11 @@ bool SigningKey::BuildTreeFile(int threads, std::string& error, const std::funct
 bool SigningKey::OpenTreeFile(std::string& error)
 {
     LOCK(m_mutex);
+    return OpenTreeFileLocked(error);
+}
+
+bool SigningKey::OpenTreeFileLocked(std::string& error)
+{
     if (m_tree != nullptr) {
         std::fclose(m_tree);
         m_tree = nullptr;
@@ -343,19 +348,22 @@ bool SigningKey::OpenTreeFile(std::string& error)
         error = "XMSS tree cache missing or of the wrong size";
         return false;
     }
+    if (!m_pubkey.empty()) {
+        // A node that is wrong anywhere in the file would make every signature whose path runs
+        // through it fail after its leaf was already put on record. The root is the public
+        // key's and every node hashes to its parent, or the file is computed again.
+        std::vector<uint8_t> nodes;
+        if (!ReadWholeFile(path, size, nodes) || nodes.size() != size ||
+            !std::equal(nodes.end() - xmss::HASH_SIZE, nodes.end(), m_pubkey.begin() + xmss::OID_SIZE) ||
+            !xmss::CheckTree(m_xmss_height, Span<const uint8_t>{m_pubkey}.subspan(xmss::OID_SIZE + xmss::HASH_SIZE), nodes)) {
+            error = "XMSS tree cache is damaged or does not belong to this key";
+            return false;
+        }
+    }
     m_tree = fsbridge::fopen(path, "rb");
     if (m_tree == nullptr) {
         error = "cannot open XMSS tree cache";
         return false;
-    }
-    if (!m_pubkey.empty()) {
-        std::array<uint8_t, xmss::HASH_SIZE> root;
-        if (!ReadNode(m_xmss_height, 0, root) || !std::equal(root.begin(), root.end(), m_pubkey.begin() + xmss::OID_SIZE)) {
-            std::fclose(m_tree);
-            m_tree = nullptr;
-            error = "XMSS tree cache does not belong to this key";
-            return false;
-        }
     }
     return true;
 }
@@ -517,7 +525,7 @@ std::optional<int> SigningKey::Floor() const
     return m_floor;
 }
 
-SignError SigningKey::SignRaw(std::optional<uint32_t> leaf, const uint256& msg, std::vector<uint8_t>& sig) const
+SignError SigningKey::SignRaw(std::optional<uint32_t> leaf, const uint256& msg, std::vector<uint8_t>& sig)
 {
     bool ok{false};
     switch (m_scheme) {
@@ -532,8 +540,24 @@ SignError SigningKey::SignRaw(std::optional<uint32_t> leaf, const uint256& msg, 
         if (!leaf) return SignError::UNSUPPORTED;
         const xmss::NodeReader reader{[this](int level, uint32_t index, Span<uint8_t> out)
                                           EXCLUSIVE_LOCKS_REQUIRED(m_mutex) { return ReadNode(level, index, out); }};
-        ok = xmss::Sign(m_xmss_height, m_seed, reader, *leaf, HashBytes(msg), sig) && xmss::LeafIndex(sig) == *leaf &&
-             xmss::Verify(m_pubkey, HashBytes(msg), sig);
+        const auto sign = [&]() EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
+            return xmss::Sign(m_xmss_height, m_seed, reader, *leaf, HashBytes(msg), sig) &&
+                   xmss::LeafIndex(sig) == *leaf && xmss::Verify(m_pubkey, HashBytes(msg), sig);
+        };
+        ok = sign();
+        if (!ok) {
+            // The leaf is on record for this message and stays so. What went wrong since the
+            // file was checked at load is the file: compute it again and sign the same message
+            // with the same leaf.
+            LogPrintf("pqattest: signature of key %s failed its self-check; recomputing the XMSS tree\n", m_id.ToString());
+            std::string error;
+            if (m_tree != nullptr) {
+                std::fclose(m_tree);
+                m_tree = nullptr;
+            }
+            ok = BuildTreeFile(DefaultKeyThreads(), error, {}) && OpenTreeFileLocked(error) && sign();
+            if (!ok) LogPrintf("pqattest: key %s still cannot sign: %s\n", m_id.ToString(), error);
+        }
         break;
     }
     }
@@ -570,6 +594,13 @@ SignError SigningKey::SignAttestation(const CAttestationKey& registered, const u
         if (!AppendRecord(RECORD_ATTESTATION, leaf.value_or(NO_LEAF), height, msg)) return SignError::IO_ERROR;
     }
     return SignRaw(leaf, msg, sig);
+}
+
+std::optional<uint256> SigningKey::AttestedMessage(int32_t height) const
+{
+    LOCK(m_mutex);
+    const auto it{m_height_msgs.find(height)};
+    return it == m_height_msgs.end() ? std::nullopt : std::make_optional(it->second);
 }
 
 std::optional<int32_t> SigningKey::BoundStartHeight() const
@@ -704,9 +735,26 @@ std::shared_ptr<SigningKey> KeyStore::Generate(Scheme scheme, int xmss_height, i
     DirectoryCommit(m_dir);
     std::shared_ptr<SigningKey> key{SigningKey::Load(final_dir, threads, error)};
     if (!key) return nullptr;
+    // Made in this process: there is no earlier life in which it could have signed anything.
+    key->SetFloor(0);
     LOCK(m_mutex);
     m_keys.emplace(id, key);
     return key;
+}
+
+SignError KeyStore::SignAttestation(SigningKey& key, const CAttestationKey& registered, const uint256& chain_id,
+                                    int32_t height, const uint256& block_hash, std::vector<uint8_t>& sig)
+{
+    const uint256 msg{AttestationHash(chain_id, height, block_hash)};
+    // Held across the signature, so that two keys cannot pass each other
+    LOCK(m_mutex);
+    for (const auto& [_, other] : m_keys) {
+        if (const auto attested{other->AttestedMessage(height)}; attested && *attested != msg) {
+            sig.clear();
+            return SignError::CONFLICT;
+        }
+    }
+    return key.SignAttestation(registered, chain_id, height, block_hash, sig);
 }
 
 std::shared_ptr<SigningKey> KeyStore::Get(const uint256& key_id) const

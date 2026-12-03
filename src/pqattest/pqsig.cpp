@@ -235,6 +235,30 @@ bool BuildTree(int height, Span<const uint8_t> seed, int threads, std::vector<ui
     return true;
 }
 
+bool CheckTree(int height, Span<const uint8_t> pub_seed, Span<const uint8_t> nodes)
+{
+    xmss_params params;
+    if (pub_seed.size() != HASH_SIZE || !GetParams(height, params) || nodes.size() != NodeCount(height) * HASH_SIZE) {
+        return false;
+    }
+    const uint32_t leaves{LeafCount(height)};
+    uint32_t node_addr[8] = {0};
+    set_type(node_addr, XMSS_ADDR_TYPE_HASHTREE);
+    std::array<uint8_t, HASH_SIZE> parent;
+    for (int level = 0; level < height; ++level) {
+        const uint32_t parents{leaves >> (level + 1)};
+        const uint8_t* children{nodes.data() + NodeOffset(height, level, 0) * HASH_SIZE};
+        const uint8_t* expected{nodes.data() + NodeOffset(height, level + 1, 0) * HASH_SIZE};
+        set_tree_height(node_addr, level);
+        for (uint32_t i = 0; i < parents; ++i) {
+            set_tree_index(node_addr, i);
+            thash_h(&params, parent.data(), children + size_t{2} * i * HASH_SIZE, pub_seed.data(), node_addr);
+            if (!std::equal(parent.begin(), parent.end(), expected + size_t{i} * HASH_SIZE)) return false;
+        }
+    }
+    return true;
+}
+
 std::vector<uint8_t> MakePubKey(int height, Span<const uint8_t> seed, Span<const uint8_t> root)
 {
     const auto oid{OidForHeight(height)};

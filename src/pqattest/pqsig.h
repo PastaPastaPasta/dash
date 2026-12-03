@@ -102,6 +102,11 @@ inline constexpr size_t WOTS_LEN{67};
 [[nodiscard]] std::vector<uint8_t> MakePubKey(int height, Span<const uint8_t> seed, Span<const uint8_t> root);
 
 /** Reads node `index` of `level` into `out` (32 bytes). */
+/** Whether every inner node of a stored tree is the hash of its two children. With the root
+ *  equal to the public key's, every node is then the one BuildTree computed: 2^h - 1 hashes
+ *  instead of the 2^h one-time keys a rebuild costs. */
+[[nodiscard]] bool CheckTree(int height, Span<const uint8_t> pub_seed, Span<const uint8_t> nodes);
+
 using NodeReader = std::function<bool(int level, uint32_t index, Span<uint8_t> out)>;
 
 /** RFC 8391 XMSS_sign for a chosen leaf, with the authentication path read

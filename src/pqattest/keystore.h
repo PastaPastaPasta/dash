@@ -116,6 +116,9 @@ public:
     [[nodiscard]] SignError SignDomain(const uint256& sign_hash, std::vector<uint8_t>& sig)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
+    /** The message this key attested at a height, if any */
+    [[nodiscard]] std::optional<uint256> AttestedMessage(int32_t height) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
     struct Info {
         size_t attested_heights{0};
         std::optional<int> highest_attested_height;
@@ -149,13 +152,14 @@ private:
     bool WriteKeyFile(std::string& error) const;
     bool BuildTreeFile(int threads, std::string& error, const std::function<bool()>& interrupt) const;
     bool OpenTreeFile(std::string& error) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    bool OpenTreeFileLocked(std::string& error) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool CreateJournal(bool lost, std::string& error) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool ReplayJournal(bool& usable, std::string& error) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool AppendRecord(RecordType type, uint32_t leaf, int32_t height, const uint256& msg)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void ApplyRecord(RecordType type, uint32_t leaf, int32_t height, const uint256& msg) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     bool ReadNode(int level, uint32_t index, Span<uint8_t> out) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    SignError SignRaw(std::optional<uint32_t> leaf, const uint256& msg, std::vector<uint8_t>& sig) const
+    SignError SignRaw(std::optional<uint32_t> leaf, const uint256& msg, std::vector<uint8_t>& sig)
         EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     SignError BindStartHeightLocked(int32_t start_height) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
 
@@ -246,6 +250,13 @@ public:
     std::shared_ptr<SigningKey> Generate(Scheme scheme, int xmss_height, int threads, std::string& error,
                                          const std::function<bool()>& interrupt = {}) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] std::shared_ptr<SigningKey> Get(const uint256& key_id) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** Attests a block with one of this store's keys. The rule is the node's, not the key's: no
+     *  key of this store signs a block at a height at which another of them signed a different
+     *  one. A masternode whose key was replaced on one of two branches would otherwise attest
+     *  both branches, each key seeing a clean journal. */
+    SignError SignAttestation(SigningKey& key, const CAttestationKey& registered, const uint256& chain_id,
+                              int32_t height, const uint256& block_hash, std::vector<uint8_t>& sig)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] std::vector<std::shared_ptr<SigningKey>> All() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     [[nodiscard]] const fs::path& Directory() const { return m_dir; }
 };
