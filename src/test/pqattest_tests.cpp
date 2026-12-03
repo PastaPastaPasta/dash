@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chain.h>
 #include <chainlock/clsig.h>
 #include <chainparams.h>
 #include <consensus/amount.h>
@@ -9,6 +10,7 @@
 #include <evo/cbtx.h>
 #include <evo/deterministicmns.h>
 #include <evo/dmnstate.h>
+#include <evo/evochainstate.h>
 #include <evo/netinfo.h>
 #include <evo/simplifiedmns.h>
 #include <evo/smldiff.h>
@@ -27,6 +29,7 @@
 #include <test/util/setup_common.h>
 #include <util/chaintype.h>
 #include <util/fs.h>
+#include <validation.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -651,6 +654,32 @@ BOOST_AUTO_TEST_CASE(quorum_member_selection)
     BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2400), 2400);
     BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2423), 2400);
     BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2424), 2424);
+}
+
+// A block that counts as validated and whose masternode list this node does not hold (a stale
+// branch after -reindex-chainstate): the list manager would answer with an empty list, and a
+// certificate would be judged by a quorum without members.
+BOOST_FIXTURE_TEST_CASE(no_quorum_from_a_block_without_a_list, TestChainV19Setup)
+{
+    constexpr int WORK_HEIGHT{104};
+    const Consensus::PQQuorumParams params{Consensus::LLMQType::LLMQ_PQ_TEST, "test", 4, 3, 8, 4, false};
+    auto& dmnman{*Assert(m_node.chainman)->ActiveEvo().dmnman};
+    const QuorumManager quorums{dmnman};
+    const CBlockIndex* const work_block{WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain()[WORK_HEIGHT])};
+    BOOST_REQUIRE(work_block != nullptr);
+
+    BOOST_CHECK(dmnman.HasListDataForBlock(work_block));
+    const auto quorum{quorums.GetQuorum(params, 1, work_block, WORK_HEIGHT + WORK_DEPTH)};
+    BOOST_REQUIRE(quorum != nullptr);
+    BOOST_CHECK(quorum->workBlock == work_block && !quorum->IsValid());
+
+    const uint256 unknown_hash{TestHash(104)};
+    CBlockIndex unknown;
+    unknown.phashBlock = &unknown_hash;
+    unknown.nHeight = WORK_HEIGHT;
+    unknown.pprev = const_cast<CBlockIndex*>(work_block->pprev);
+    BOOST_CHECK(!dmnman.HasListDataForBlock(&unknown));
+    BOOST_CHECK(quorums.GetQuorum(params, 1, &unknown, WORK_HEIGHT + WORK_DEPTH) == nullptr);
 }
 
 BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
