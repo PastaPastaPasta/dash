@@ -166,10 +166,35 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
 {
     CheckActiveState();
 
-    // Which scheme decides at the height this ChainLock signs. BLS decides until the P-384
+    // Which scheme decides for the block this ChainLock signs. BLS decides until the P-384
     // deployment reaches its exclusive stage; from its shadow stage on, P-384 ChainLocks exist
-    // next to the BLS ones without deciding anything.
-    const llmq::P384Stage stage{WITH_LOCK(::cs_main, return llmq::GetP384StageAtHeight(clsig.getHeight(), m_chainman.ActiveTip(), m_chainman))};
+    // next to the BLS ones without deciding anything. The stage is that of the signed block on
+    // its own chain: two chains can start the exclusive stage at different heights. A block
+    // this node does not have yet is taken to extend the active chain, and its header, when it
+    // comes, must agree (AcceptedBlockHeader).
+    const CBlockIndex* pindex{nullptr};
+    std::optional<llmq::P384Stage> known_stage;
+    {
+        LOCK(::cs_main);
+        pindex = m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash());
+        if (pindex != nullptr && pindex->nHeight == clsig.getHeight()) {
+            known_stage = llmq::TryGetP384Stage(pindex->pprev, m_chainman);
+        } else {
+            try {
+                known_stage = llmq::GetP384StageAtHeight(clsig.getHeight(), m_chainman.ActiveTip(), m_chainman);
+            } catch (const llmq::P384SwitchRecordError&) {
+            }
+        }
+    }
+    if (!known_stage) {
+        // The chain of the signed block has passed a switch check that this node has not made
+        // (it never connected that chain). Nothing is concluded from the ChainLock, and nothing
+        // about the peer; it is not remembered, so it is looked at again when it comes again.
+        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- CLSIG (%s) for a block on a chain whose stage is not known here, peer=%d\n",
+                 __func__, clsig.ToString(), from);
+        return {};
+    }
+    const llmq::P384Stage stage{*known_stage};
     const bool decides{clsig.IsP384() == (stage >= llmq::P384Stage::EXCLUSIVE)};
     if (clsig.IsP384() ? stage < llmq::P384Stage::SHADOW : !decides) {
         LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- CLSIG (%s) of a scheme that does not sign at its height, stage=%s peer=%d\n",
@@ -218,7 +243,15 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
         seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
     }
 
-    const CBlockIndex* pindex = WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash()));
+    if (pindex == nullptr) {
+        // The block may have arrived meanwhile, and then no header notification follows
+        LOCK(::cs_main);
+        pindex = m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash());
+        if (pindex != nullptr && pindex->nHeight == clsig.getHeight() &&
+            llmq::TryGetP384Stage(pindex->pprev, m_chainman) != known_stage) {
+            return {};
+        }
+    }
 
     if (!decides) {
         if (!m_chainlocks.UpdateShadowP384Chainlock(clsig, pindex)) return {};
@@ -295,6 +328,25 @@ void ChainlockHandler::TransactionAddedToMempool(const CTransactionRef& tx, int6
 
 void ChainlockHandler::AcceptedBlockHeader(const CBlockIndex* pindexNew)
 {
+    if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+        // A ChainLock that came before its block was given its role as if the block extended the
+        // active chain. It is attached to the block only if the block's own chain gives it the
+        // same role.
+        const uint256 hash{pindexNew->GetBlockHash()};
+        const auto best{m_chainlocks.GetBestChainLock()};
+        const auto shadow{m_chainlocks.GetBestP384Chainlock().first};
+        const bool is_best{!best.IsNull() && best.getBlockHash() == hash};
+        const bool is_shadow{!shadow.IsNull() && shadow.getBlockHash() == hash && !(is_best && best.IsP384())};
+        if (is_best || is_shadow) {
+            const auto stage{llmq::TryGetP384Stage(pindexNew->pprev, m_chainman)};
+            if (!stage || (is_best && best.IsP384() != (*stage >= llmq::P384Stage::EXCLUSIVE)) ||
+                (is_shadow && *stage != llmq::P384Stage::SHADOW)) {
+                LogPrintf("ChainlockHandler::%s -- the ChainLock held for block %s does not have that role on the block's own chain, not attached\n",
+                          __func__, hash.ToString());
+                return;
+            }
+        }
+    }
     m_chainlocks.AcceptedBlockHeader(pindexNew);
 }
 

@@ -147,11 +147,16 @@ bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::Chain
         // (it restarted, or synced late, and reads it from a coinbase): it decides nothing any
         // more and is only kept as the last BLS ChainLock.
         if (clsig.getHeight() <= m_last_bls_chainlock.getHeight()) return false;
-        m_last_bls_chainlock = clsig;
-        if (pindex != nullptr && pindex->nHeight == clsig.getHeight()) {
-            m_last_bls_chainlock_with_known_block = clsig;
-            m_last_bls_chainlock_index = pindex;
+        // Taken only for an ancestor of the block the P-384 ChainLock is for, where it says
+        // nothing that ChainLock does not. One for any other block is what somebody who can
+        // forge BLS signatures would send.
+        if (pindex == nullptr || pindex->nHeight != clsig.getHeight() || bestChainLockBlockIndex == nullptr ||
+            bestChainLockWithKnownBlock.getBlockHash() != bestChainLock.getBlockHash() ||
+            bestChainLockBlockIndex->GetAncestor(clsig.getHeight()) != pindex) {
+            return false;
         }
+        m_last_bls_chainlock = m_last_bls_chainlock_with_known_block = clsig;
+        m_last_bls_chainlock_index = pindex;
         return false;
     }
 
