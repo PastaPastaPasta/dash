@@ -1616,7 +1616,7 @@ static RPCHelpMan protx_shared_combine()
     typed_request.submit = request.params[2].isNull() ? false : ParseBoolV(request.params[2], "submit");
 
     std::unique_ptr<interfaces::Wallet> wallet_interface;
-    if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
+    if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR || tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
         std::shared_ptr<CWallet> const pwallet = GetWalletForJSONRPCRequest(request);
         if (!pwallet) return UniValue::VNULL;
         EnsureWalletIsUnlocked(*pwallet);
