@@ -59,6 +59,7 @@
 #include <llmq/blockprocessor.h>
 #include <llmq/commitment.h>
 #include <llmq/context.h>
+#include <llmq/p384_stage.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signhash.h>
 #include <llmq/signing.h>
@@ -596,7 +597,7 @@ public:
     void BlockDisconnected(const std::shared_ptr<const CBlock> &block, const CBlockIndex* pindex) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_recent_confirmed_transactions_mutex);
     void UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockIndex *pindexFork, bool fInitialDownload) override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
+        EXCLUSIVE_LOCKS_REQUIRED(!m_object_request_mutex, !m_peer_mutex);
     void BlockChecked(const CBlock& block, const BlockValidationState& state) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void NewPoWValidBlock(const CBlockIndex *pindex, const std::shared_ptr<const CBlock>& pblock) override
@@ -679,6 +680,14 @@ private:
 
     /** Ask peers that have a transaction in their inventory to relay it to us. */
     void AskPeersForTransaction(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!m_object_request_mutex, !m_peer_mutex);
+    /**
+     * Ask a few peers for the P-384 ChainLock of the new tip when this node is behind on them.
+     * The hash of a P-384 ChainLock covers only the height and the block, so a node can name the
+     * ChainLock of a block it has. This closes the gap for a node that has just synced or been
+     * offline: what its peers announced on connecting it could not place yet, and a ChainLock is
+     * announced only once.
+     */
+    void AskPeersForP384ChainLock(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(!m_object_request_mutex, !m_peer_mutex);
 
     /** Relay inventories to peers that find it relevant */
     void RelayInvFiltered(const CInv& inv, const CTransaction& relatedTx) EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
@@ -2392,6 +2401,7 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlock
             peer->m_blocks_for_headers_relay.push_back(hash);
         }
     });
+    AskPeersForP384ChainLock(*pindexNew);
     m_connman.WakeMessageHandler();
 }
 
@@ -2605,6 +2615,36 @@ void PeerManagerImpl::AskPeersForTransaction(const uint256& txid)
             WITH_LOCK(m_object_request_mutex,
                       m_object_request.ReceivedInv(peer->m_id, CInv(MSG_TX, txid), /*preferred=*/true, current_time));
         }
+    }
+}
+
+void PeerManagerImpl::AskPeersForP384ChainLock(const CBlockIndex& tip)
+{
+    static constexpr size_t MAX_PEERS_TO_ASK{3};
+    if (!m_chainlocks.IsEnabled() || tip.pprev == nullptr ||
+        llmq::GetP384Stage(tip.pprev, m_chainman) < llmq::P384Stage::SHADOW ||
+        m_chainlocks.GetBestP384Chainlock().first.getHeight() + 1 >= tip.nHeight) {
+        return;
+    }
+    const CInv inv{MSG_P384_CLSIG, chainlock::ChainLockSig{tip.nHeight, tip.GetBlockHash(), tvrf::Certificate{}}.GetHash()};
+
+    std::vector<NodeId> peers_to_ask;
+    {
+        READ_LOCK(m_peer_mutex);
+        for (const auto& [id, _] : m_peer_map) {
+            if (peers_to_ask.size() >= MAX_PEERS_TO_ASK) break;
+            peers_to_ask.push_back(id);
+        }
+    }
+    LOCK(cs_main);
+    // Still syncing: the ChainLock of an old block is of no use, and no peer has it
+    if (m_chainman.m_best_header == nullptr || m_chainman.m_best_header->nHeight > tip.nHeight) return;
+    const auto current_time{GetTime<std::chrono::microseconds>()};
+    for (const NodeId id : peers_to_ask) {
+        if (State(id) == nullptr) continue;
+        LogPrint(BCLog::CHAINLOCKS, "PeerManagerImpl::%s -- asking peer=%d for the P-384 ChainLock of %s at height %d\n",
+                 __func__, id, tip.GetBlockHash().ToString(), tip.nHeight);
+        WITH_LOCK(m_object_request_mutex, m_object_request.ReceivedInv(id, inv, /*preferred=*/true, current_time));
     }
 }
 
