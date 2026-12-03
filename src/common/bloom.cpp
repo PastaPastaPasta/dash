@@ -188,6 +188,12 @@ bool CBloomFilter::CheckSpecialTransactionMatchesAndUpdate(const CTransaction &t
         }
         return false;
     }
+    case(TRANSACTION_PROVIDER_UPDATE_P384_KEY): {
+        if (const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx)) {
+            if (contains(opt_proTx->proTxHash)) return true;
+        }
+        return false;
+    }
     case(TRANSACTION_PROVIDER_DISSOLVE): {
         // the refund payments are literal transaction outputs, matched by the generic output loop
         if (const auto opt_proTx = GetTxPayload<CProDisTx>(tx)) {

@@ -44,7 +44,21 @@ enum class LLMQType : uint8_t {
 
     // for devnets only. rotated version (v2) for devnets
     LLMQ_DEVNET_DIP0024 = 105, // 8 members, 4 (50%) threshold, one per hour. Params might differ when -llmqdevnetparams is used
+
+    // Quorums that sign with the P-384 threshold VRF. There is one type per role, and each
+    // network gives it the size, threshold and DKG timing of the BLS type that holds the role
+    // on that network (see CChainParams::AddP384LLMQs).
+    LLMQ_P384_CHAINLOCKS = 120,
+    LLMQ_P384_INSTANTSEND = 121, // rotated
+    LLMQ_P384_PLATFORM = 122,
+    LLMQ_P384_MNHF = 123, // only where the BLS EHF type differs from the BLS ChainLocks type
 };
+
+//! Whether quorums of this type run their DKG and sign with the P-384 threshold VRF instead of BLS12-381.
+constexpr bool IsLLMQTypeP384(LLMQType type)
+{
+    return type >= LLMQType::LLMQ_P384_CHAINLOCKS && type <= LLMQType::LLMQ_P384_MNHF;
+}
 
 // Configures a LLMQ and its DKG
 // See https://github.com/dashpay/dips/blob/master/dip-0006.md for more details

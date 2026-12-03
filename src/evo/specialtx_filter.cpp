@@ -118,6 +118,12 @@ void ExtractSpecialTxFilterElements(const CTransaction& tx, const std::function<
         }
         break;
     }
+    case TRANSACTION_PROVIDER_UPDATE_P384_KEY: {
+        if (const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx)) {
+            AddHashElement(opt_proTx->proTxHash, addElement);
+        }
+        break;
+    }
     case TRANSACTION_PROVIDER_DISSOLVE: {
         // The refund payments are literal transaction outputs, already in the base filter
         if (const auto opt_proTx = GetTxPayload<CProDisTx>(tx)) {

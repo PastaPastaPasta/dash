@@ -10,6 +10,7 @@
 #include <random.h>
 #include <support/cleanse.h>
 #include <tvrf/tvrf.h>
+#include <util/strencodings.h>
 
 #include <algorithm>
 #include <cassert>
@@ -64,6 +65,24 @@ std::array<uint8_t, AEADChaCha20Poly1305::KEYLEN> ShareKey(const uint256& contex
     return key;
 }
 } // namespace
+
+std::optional<OperatorPubKey> OperatorPubKey::FromBytes(Span<const uint8_t> bytes)
+{
+    if (bytes.size() != p384::POINT_SIZE) return std::nullopt;
+    OperatorPubKey key;
+    std::copy(bytes.begin(), bytes.end(), key.m_bytes.begin());
+    if (!key.IsNull() && !Point::FromCompressed(bytes)) return std::nullopt;
+    return key;
+}
+
+bool OperatorPubKey::IsNull() const
+{
+    return std::all_of(m_bytes.begin(), m_bytes.end(), [](uint8_t b) { return b == 0; });
+}
+
+std::optional<Point> OperatorPubKey::Get() const { return Point::FromCompressed(m_bytes); }
+
+std::string OperatorPubKey::ToString() const { return HexStr(m_bytes); }
 
 bool EcdsaSig::IsNull() const
 {

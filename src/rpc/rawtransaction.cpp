@@ -221,6 +221,7 @@ static std::vector<RPCResult> DecodeTxDoc(const std::string& txid_field_doc)
         CProUpServTx::GetJsonHelp(/*key=*/"proUpServTx", /*optional=*/true),
         CProUpRegTx::GetJsonHelp(/*key=*/"proUpRegTx", /*optional=*/true),
         CProUpRevTx::GetJsonHelp(/*key=*/"proUpRevTx", /*optional=*/true),
+        CProUpP384Tx::GetJsonHelp(/*key=*/"proUpP384Tx", /*optional=*/true),
         CCbTx::GetJsonHelp(/*key=*/"cbTx", /*optional=*/true),
         llmq::CFinalCommitmentTxPayload::GetJsonHelp(/*key=*/"qcTx", /*optional=*/true),
         MNHFTxPayload::GetJsonHelp(/*key=*/"mnhfTx", /*optional=*/true),

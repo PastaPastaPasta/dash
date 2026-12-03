@@ -154,6 +154,34 @@ void CChainParams::AddLLMQ(Consensus::LLMQType llmqType)
     assert(false);
 }
 
+void CChainParams::AddP384LLMQs()
+{
+    const auto add = [&](Consensus::LLMQType bls_type, Consensus::LLMQType p384_type, std::string_view name) {
+        auto params{GetLLMQ(bls_type)};
+        if (!params) return Consensus::LLMQType::LLMQ_NONE;
+        assert(!GetLLMQ(p384_type).has_value());
+        params->type = p384_type;
+        params->name = name;
+        consensus.llmqs.push_back(*params);
+        return p384_type;
+    };
+    using Consensus::LLMQType;
+    consensus.llmqTypeChainLocksP384 = add(consensus.llmqTypeChainLocks, LLMQType::LLMQ_P384_CHAINLOCKS, "llmq_p384_chainlocks");
+    consensus.llmqTypeInstantSendP384 = add(consensus.llmqTypeDIP0024InstantSend, LLMQType::LLMQ_P384_INSTANTSEND, "llmq_p384_instantsend");
+    consensus.llmqTypePlatformP384 = add(consensus.llmqTypePlatform, LLMQType::LLMQ_P384_PLATFORM, "llmq_p384_platform");
+    consensus.llmqTypeMnhfP384 = consensus.llmqTypeMnhf == consensus.llmqTypeChainLocks
+                                     ? consensus.llmqTypeChainLocksP384
+                                     : add(consensus.llmqTypeMnhf, LLMQType::LLMQ_P384_MNHF, "llmq_p384_mnhf");
+}
+
+void CChainParams::UpdateP384Delays(const std::optional<P384Delays>& delays)
+{
+    if (!delays) return;
+    consensus.nP384DkgDelay = delays->dkg;
+    consensus.nP384SigningDelay = delays->signing;
+    consensus.nP384ExclusiveDelay = delays->exclusive;
+}
+
 std::optional<Consensus::LLMQParams> CChainParams::GetLLMQ(Consensus::LLMQType llmqType) const
 {
     for (const auto& llmq_param : consensus.llmqs) {
@@ -240,6 +268,15 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].bit = 16;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nWindowSize = 4032;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdStart = 3226;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdMin = 2420;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nFalloffCoeff = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].useEHF = false;
+
         consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000c15981a81af44a6abe1a"); // 2563000
         consensus.defaultAssumeValid = uint256S("0x000000000000000346a1804da4832b0b69dd9a7f96b14c7cb54585a9ac6ae98f"); // 2563000
 
@@ -301,6 +338,9 @@ public:
         consensus.llmqTypeDIP0024InstantSend = Consensus::LLMQType::LLMQ_60_75;
         consensus.llmqTypePlatform = Consensus::LLMQType::LLMQ_100_67;
         consensus.llmqTypeMnhf = Consensus::LLMQType::LLMQ_400_85;
+        AddP384LLMQs();
+        consensus.nP384DkgDelay = 576;      // one day for operators to register their P-384 keys
+        consensus.nP384SigningDelay = 2304; // three more days of DKGs, enough for a full set of ChainLock quorums
 
         fDefaultConsistencyChecks = false;
         fRequireRoutableExternalIP = true;
@@ -451,6 +491,15 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].bit = 16;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nWindowSize = 100;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdStart = 80;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdMin = 60;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nFalloffCoeff = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].useEHF = false;
+
         consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000000003ed573a939487fc"); // 1550000
         consensus.defaultAssumeValid = uint256S("0x000000116cd3c11d44c88cbc0a26804bd277a5d790f684ec3a8aaa820690318c"); // 1550000
 
@@ -506,6 +555,9 @@ public:
         consensus.llmqTypeDIP0024InstantSend = Consensus::LLMQType::LLMQ_60_75;
         consensus.llmqTypePlatform = Consensus::LLMQType::LLMQ_25_67;
         consensus.llmqTypeMnhf = Consensus::LLMQType::LLMQ_50_60;
+        AddP384LLMQs();
+        consensus.nP384DkgDelay = 96;
+        consensus.nP384SigningDelay = 576;
 
         fDefaultConsistencyChecks = false;
         fRequireRoutableExternalIP = true;
@@ -635,6 +687,15 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].bit = 16;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE; // see -p384tvrfactivation
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nWindowSize = 120;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdStart = 96;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdMin = 72;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nFalloffCoeff = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].useEHF = false;
+
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
 
@@ -700,6 +761,14 @@ public:
         UpdateDevnetLLMQMnhf(opts);
         UpdateLLMQDevnetParameters(opts);
         UpdateDevnetPowTargetSpacing(opts);
+        AddP384LLMQs();
+        consensus.nP384DkgDelay = 48;
+        consensus.nP384SigningDelay = 144;
+        UpdateP384Delays(opts.p384tvrf_delays);
+        if (opts.p384tvrf_activation_height) {
+            consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = 0;
+            consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].min_activation_height = *opts.p384tvrf_activation_height;
+        }
 
         fDefaultConsistencyChecks = false;
         fRequireRoutableExternalIP = true;
@@ -931,6 +1000,15 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;                 // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].bit = 16;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE; // see -vbparams
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nWindowSize = 250;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdStart = 250 / 5 * 4;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nThresholdMin = 250 / 5 * 3;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].nFalloffCoeff = 5;
+        consensus.vDeployments[Consensus::DEPLOYMENT_P384TVRF].useEHF = false;
+
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
 
@@ -1029,6 +1107,10 @@ public:
         UpdateLLMQTestParameters(opts, Consensus::LLMQType::LLMQ_TEST_INSTANTSEND);
         UpdateLLMQTestParameters(opts, Consensus::LLMQType::LLMQ_TEST_PLATFORM);
         UpdateLLMQInstantSendDIP0024(opts);
+        AddP384LLMQs();
+        consensus.nP384DkgDelay = 48;
+        consensus.nP384SigningDelay = 96;
+        UpdateP384Delays(opts.p384tvrf_delays);
         // V20 features for CbTx (credit pool, CL) have no meaning without masternodes
         assert(consensus.V20Height >= consensus.DIP0003Height);
         // MN_RR reallocate part of reward to CreditPool which exits since V20

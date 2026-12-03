@@ -25,6 +25,7 @@
 #include <rpc/server.h>
 #include <rpc/server_util.h>
 #include <rpc/util.h>
+#include <tvrf/tvrf.h>
 #include <util/check.h>
 #include <util/strencodings.h>
 #include <util/translation.h>
@@ -311,6 +312,16 @@ static RPCArg GetRpcArg(const std::string& strParamName)
         throw std::runtime_error(strprintf("FIXME: WRONG PARAM NAME %s!", strParamName));
 
     return it->second;
+}
+
+static p384::Scalar ParseP384SecretKey(const std::string& hex_key, const std::string& param_name)
+{
+    const auto bytes{TryParseHex<uint8_t>(hex_key)};
+    const auto key{bytes ? p384::Scalar::FromBytes(*bytes) : std::nullopt};
+    if (!key || key->IsZero()) {
+        throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("%s must be a valid P-384 secret key", param_name));
+    }
+    return *key;
 }
 
 static CBLSSecretKey ParseBLSSecretKey(const std::string& hexKey, const std::string& paramName)
@@ -1238,6 +1249,50 @@ static RPCHelpMan protx_revoke()
 
             auto wallet_interface{MakeWalletInterface(node, pwallet)};
             return SubmissionToString(UnwrapOrThrow(evo::provider::Revoke(node, *wallet_interface, typed_request)));
+        },
+    };
+}
+
+static RPCHelpMan protx_update_p384_key()
+{
+    return RPCHelpMan{
+        "protx update_p384_key",
+        "\nCreates and sends a ProUpP384Tx to the network. This registers or replaces the P-384 operator key\n"
+        "of the masternode, which it uses in quorums that sign with the P-384 threshold VRF. The node itself\n"
+        "must be started with the same secret key in -masternodep384privkey. Only valid once the p384tvrf\n"
+        "deployment is active.\n" +
+            HELP_REQUIRING_PASSPHRASE,
+        {
+            GetRpcArg("proTxHash"),
+            {"p384Key", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
+             "The P-384 operator secret key (see \"p384 generate\"). Its public key is registered."},
+            GetRpcArg("operatorKey"),
+            GetRpcArg("feeSourceAddress"),
+            GetRpcArg("submit"),
+        },
+        {
+            RPCResult{"if \"submit\" is not set or set to true", RPCResult::Type::STR_HEX, "txid", "The transaction id"},
+            RPCResult{"if \"submit\" is set to false", RPCResult::Type::STR_HEX, "hex",
+                      "The serialized signed ProTx in hex format"},
+        },
+        RPCExamples{""},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            NodeContext& node{EnsureAnyNodeContext(request.context)};
+            std::shared_ptr<CWallet> const pwallet{GetWalletForJSONRPCRequest(request)};
+            if (!pwallet) return UniValue::VNULL;
+            EnsureWalletIsUnlocked(*pwallet);
+
+            interfaces::ProviderP384KeyRequest typed_request;
+            typed_request.pro_tx_hash = ParseHashV(request.params[0], "proTxHash");
+            typed_request.p384_key = ParseP384SecretKey(request.params[1].get_str(), "p384Key");
+            typed_request.operator_key = ParseBLSSecretKey(request.params[2].get_str(), "operatorKey");
+            typed_request.fee_source = ParseFeeSource(request.params[3]);
+            if (!request.params[4].isNull()) {
+                typed_request.submit = ParseBoolV(request.params[4], "submit");
+            }
+
+            auto wallet_interface{MakeWalletInterface(node, pwallet)};
+            return SubmissionToString(UnwrapOrThrow(evo::provider::RegisterP384Key(node, *wallet_interface, typed_request)));
         },
     };
 }
@@ -2390,6 +2445,7 @@ static RPCHelpMan protx_help()
         "  update_registrar         - Create and send ProUpRegTx to network\n"
         "  update_registrar_legacy  - (DEPRECATED) Create ProUpRegTx by parsing BLS using the legacy scheme, then send it to network\n"
         "  revoke                   - Create and send ProUpRevTx to network\n"
+        "  update_p384_key          - Create and send ProUpP384Tx to network\n"
         "  shared_register_prepare         - Create an unsigned shared masternode ProTx\n"
         "  shared_register_prepare_evo     - Create an unsigned shared masternode ProTx for an EvoNode\n"
         "  shared_sign                     - Sign a shared masternode transaction with this wallet's share owner keys\n"
@@ -2630,6 +2686,71 @@ static RPCHelpMan getoperatorkey()
 }
 #endif // ENABLE_WALLET
 
+static RPCResult P384KeyPairResult()
+{
+    return RPCResult{RPCResult::Type::OBJ, "", "",
+                     {{RPCResult::Type::STR_HEX, "secret", "P-384 secret key, 48 bytes"},
+                      {RPCResult::Type::STR_HEX, "public", "P-384 public key, 49 bytes in SEC 1 compressed form"}}};
+}
+
+static UniValue P384KeyPairToJson(const p384::Scalar& secret)
+{
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("secret", HexStr(secret.ToBytes()));
+    ret.pushKV("public", HexStr(p384::Point::MulGen(secret).ToCompressed()));
+    return ret;
+}
+
+static RPCHelpMan p384_generate()
+{
+    return RPCHelpMan{
+        "p384 generate",
+        "\nReturns a P-384 secret/public key pair for use as a masternode's P-384 operator key.\n",
+        {},
+        P384KeyPairResult(),
+        RPCExamples{HelpExampleCli("p384 generate", "")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            return P384KeyPairToJson(tvrf::RandomScalar());
+        },
+    };
+}
+
+static RPCHelpMan p384_fromsecret()
+{
+    return RPCHelpMan{
+        "p384 fromsecret",
+        "\nParses a P-384 secret key and returns the secret/public key pair.\n",
+        {
+            {"secret", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The P-384 secret key"},
+        },
+        P384KeyPairResult(),
+        RPCExamples{HelpExampleCli("p384 fromsecret", "<secret>")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            return P384KeyPairToJson(ParseP384SecretKey(request.params[0].get_str(), "secret"));
+        },
+    };
+}
+
+static RPCHelpMan p384_help()
+{
+    return RPCHelpMan{"p384",
+        "Set of commands for P-384 operator keys.\n"
+        "To get help on individual commands, use \"help p384 command\".\n"
+        "\nAvailable commands:\n"
+        "  generate          - Create a P-384 secret/public key pair\n"
+        "  fromsecret        - Parse a P-384 secret key and return the secret/public key pair\n",
+        {
+            {"command", RPCArg::Type::STR, RPCArg::Optional::NO, "The command to execute"},
+        },
+        RPCResult{RPCResult::Type::NONE, "", ""},
+        RPCExamples{""},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue
+{
+    throw JSONRPCError(RPC_INVALID_PARAMETER, "Must be a valid command");
+},
+    };
+}
+
 static RPCHelpMan bls_help()
 {
     return RPCHelpMan{"bls",
@@ -2667,6 +2788,7 @@ Span<const CRPCCommand> GetWalletEvoRPCCommands()
         {"evo", &protx_register_submit},
         {"evo", &protx_update_registrar},
         {"evo", &protx_revoke},
+        {"evo", &protx_update_p384_key},
         {"evo", &protx_shared_register_prepare},
         {"evo", &protx_shared_register_prepare_evo},
         {"evo", &protx_shared_sign},
@@ -2692,6 +2814,9 @@ void RegisterEvoRPCCommands(CRPCTable& t)
         {"evo", &bls_help},
         {"evo", &bls_generate},
         {"evo", &bls_fromsecret},
+        {"evo", &p384_help},
+        {"evo", &p384_generate},
+        {"evo", &p384_fromsecret},
         {"evo", &protx_help},
         {"evo", &protx_diff},
         {"evo", &protx_listdiff},

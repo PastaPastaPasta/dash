@@ -537,6 +537,23 @@ std::string CProUpRevTx::ToString() const
         nVersion, proTxHash.ToString(), nReason);
 }
 
+bool CProUpP384Tx::IsTriviallyValid(TxValidationState& state) const
+{
+    if (nVersion != CURRENT_VERSION) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-version");
+    }
+    if (pubKeyP384.IsNull()) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-p384-key");
+    }
+    return true;
+}
+
+std::string CProUpP384Tx::ToString() const
+{
+    return strprintf("CProUpP384Tx(nVersion=%d, proTxHash=%s, pubKeyP384=%s)", nVersion, proTxHash.ToString(),
+                     pubKeyP384.ToString());
+}
+
 uint256 CProDisTx::MakeSignHash(const CTransaction& tx, uint8_t sig_count) const
 {
     // The digest commits to the transaction's actual input(s) and outputs directly; the payload

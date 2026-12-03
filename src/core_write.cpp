@@ -304,6 +304,10 @@ void TxToUniv(const CTransaction& tx, const uint256& block_hash, UniValue& entry
         if (const auto opt_proTx = GetTxPayload<CProUpRevTx>(tx)) {
             entry.pushKV("proUpRevTx", opt_proTx->ToJson());
         }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        if (const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx)) {
+            entry.pushKV("proUpP384Tx", opt_proTx->ToJson());
+        }
     } else if (tx.nType == TRANSACTION_COINBASE) {
         if (const auto opt_cbTx = GetTxPayload<CCbTx>(tx)) {
             entry.pushKV("cbTx", opt_cbTx->ToJson());

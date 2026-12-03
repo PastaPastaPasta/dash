@@ -9,6 +9,7 @@
 #include <bls/bls.h>
 #include <consensus/amount.h>
 #include <evo/dmn_types.h>
+#include <p384/p384.h>
 #include <primitives/transaction.h>
 #include <pubkey.h>
 #include <uint256.h>
@@ -139,6 +140,16 @@ struct ProviderRevokeRequest {
     uint256 pro_tx_hash;
     CBLSSecretKey operator_key;
     uint16_t reason{0};
+    std::optional<CTxDestination> fee_source;
+    bool submit{true};
+};
+
+struct ProviderP384KeyRequest {
+    uint256 pro_tx_hash;
+    //! The P-384 operator secret key to register the public key of
+    p384::Scalar p384_key;
+    //! The current BLS operator key, which authorises the registration
+    CBLSSecretKey operator_key;
     std::optional<CTxDestination> fee_source;
     bool submit{true};
 };

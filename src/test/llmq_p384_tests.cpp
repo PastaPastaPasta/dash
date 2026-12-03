@@ -1,0 +1,361 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <test/util/setup_common.h>
+
+#include <chainparams.h>
+#include <common/args.h>
+#include <consensus/params.h>
+#include <deploymentinfo.h>
+#include <evo/dmnstate.h>
+#include <evo/providertx.h>
+#include <evo/specialtx.h>
+#include <llmq/p384_stage.h>
+#include <llmq/params.h>
+#include <streams.h>
+#include <tvrf/opkey.h>
+#include <tvrf/tvrf.h>
+#include <util/chaintype.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <memory>
+#include <string>
+#include <vector>
+
+using Consensus::LLMQType;
+
+namespace {
+std::unique_ptr<const CChainParams> ParamsFor(ChainType chain, const std::vector<std::pair<std::string, std::string>>& extra = {})
+{
+    ArgsManager args;
+    if (chain == ChainType::DEVNET) args.ForceSetArg("-devnet", "p384");
+    for (const auto& [name, value] : extra) args.ForceSetArg(name, value);
+    return CreateChainParams(args, chain);
+}
+
+const Consensus::LLMQParams& LLMQ(const CChainParams& params, LLMQType type)
+{
+    const auto& llmqs{params.GetConsensus().llmqs};
+    const auto it{std::ranges::find_if(llmqs, [type](const auto& llmq) { return llmq.type == type; })};
+    BOOST_REQUIRE(it != llmqs.end());
+    return *it;
+}
+
+template <typename T>
+std::vector<uint8_t> Ser(const T& obj)
+{
+    DataStream ss{};
+    ss << obj;
+    return {UCharCast(ss.data()), UCharCast(ss.data()) + ss.size()};
+}
+
+tvrf::OperatorPubKey RandomKey() { return tvrf::OperatorPubKey{p384::Point::MulGen(tvrf::RandomScalar())}; }
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(llmq_p384_tests, BasicTestingSetup)
+
+// Every network has the deployment on bit 16, never active unless a devnet or regtest is told otherwise.
+BOOST_AUTO_TEST_CASE(deployment_is_dormant_by_default)
+{
+    BOOST_CHECK_EQUAL(VersionBitsDeploymentInfo[Consensus::DEPLOYMENT_P384TVRF].name, "p384tvrf");
+    for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::DEVNET, ChainType::REGTEST}) {
+        const auto params{ParamsFor(chain)};
+        const auto& deployment{params->GetConsensus().vDeployments[Consensus::DEPLOYMENT_P384TVRF]};
+        BOOST_CHECK_EQUAL(deployment.bit, 16);
+        BOOST_CHECK_EQUAL(deployment.nStartTime, Consensus::BIP9Deployment::NEVER_ACTIVE);
+        BOOST_CHECK(!deployment.useEHF);
+        BOOST_CHECK_LT(params->GetConsensus().nP384ExclusiveDelay, 0);
+        BOOST_CHECK_GE(params->GetConsensus().nP384DkgDelay, 0);
+        BOOST_CHECK_GE(params->GetConsensus().nP384SigningDelay, params->GetConsensus().nP384DkgDelay);
+        for (int i{0}; i < Consensus::MAX_VERSION_BITS_DEPLOYMENTS; ++i) {
+            if (i != Consensus::DEPLOYMENT_P384TVRF) BOOST_CHECK_NE(params->GetConsensus().vDeployments[i].bit, 16);
+        }
+    }
+
+    const auto devnet{ParamsFor(ChainType::DEVNET, {{"-p384tvrfactivation", "500"}, {"-p384tvrfdelays", "10:20:30"}})};
+    const auto& deployment{devnet->GetConsensus().vDeployments[Consensus::DEPLOYMENT_P384TVRF]};
+    BOOST_CHECK_EQUAL(deployment.nStartTime, 0);
+    BOOST_CHECK_EQUAL(deployment.min_activation_height, 500);
+    BOOST_CHECK_EQUAL(devnet->GetConsensus().nP384DkgDelay, 10);
+    BOOST_CHECK_EQUAL(devnet->GetConsensus().nP384SigningDelay, 20);
+    BOOST_CHECK_EQUAL(devnet->GetConsensus().nP384ExclusiveDelay, 30);
+
+    const auto regtest{ParamsFor(ChainType::REGTEST, {{"-p384tvrfdelays", "0:0:-1"}})};
+    BOOST_CHECK_EQUAL(regtest->GetConsensus().nP384SigningDelay, 0);
+    BOOST_CHECK_EQUAL(regtest->GetConsensus().nP384ExclusiveDelay, -1);
+
+    for (const std::string bad : {"1:2", "1:2:3:4", "a:2:3", "-1:2:3", "5:4:6", "1:5:4", ""}) {
+        BOOST_CHECK_THROW(ParamsFor(ChainType::REGTEST, {{"-p384tvrfdelays", bad}}), std::runtime_error);
+    }
+    BOOST_CHECK_THROW(ParamsFor(ChainType::DEVNET, {{"-p384tvrfactivation", "-5"}}), std::runtime_error);
+}
+
+// Each role gets a P-384 quorum type with the shape of the BLS type that holds the role on that network.
+BOOST_AUTO_TEST_CASE(p384_quorum_types_mirror_their_roles)
+{
+    for (const LLMQType type : {LLMQType::LLMQ_P384_CHAINLOCKS, LLMQType::LLMQ_P384_INSTANTSEND,
+                                LLMQType::LLMQ_P384_PLATFORM, LLMQType::LLMQ_P384_MNHF}) {
+        BOOST_CHECK(Consensus::IsLLMQTypeP384(type));
+    }
+    for (const LLMQType type : {LLMQType::LLMQ_50_60, LLMQType::LLMQ_400_60, LLMQType::LLMQ_TEST, LLMQType::LLMQ_DEVNET_PLATFORM,
+                                LLMQType::LLMQ_NONE, static_cast<LLMQType>(119), static_cast<LLMQType>(124)}) {
+        BOOST_CHECK(!Consensus::IsLLMQTypeP384(type));
+    }
+
+    for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::DEVNET, ChainType::REGTEST}) {
+        const auto params{ParamsFor(chain)};
+        const auto& consensus{params->GetConsensus()};
+        BOOST_CHECK(consensus.llmqTypeChainLocksP384 == LLMQType::LLMQ_P384_CHAINLOCKS);
+        BOOST_CHECK(consensus.llmqTypeInstantSendP384 == LLMQType::LLMQ_P384_INSTANTSEND);
+        BOOST_CHECK(consensus.llmqTypePlatformP384 == LLMQType::LLMQ_P384_PLATFORM);
+
+        const std::pair<LLMQType, LLMQType> twins[]{
+            {consensus.llmqTypeChainLocks, consensus.llmqTypeChainLocksP384},
+            {consensus.llmqTypeDIP0024InstantSend, consensus.llmqTypeInstantSendP384},
+            {consensus.llmqTypePlatform, consensus.llmqTypePlatformP384},
+            {consensus.llmqTypeMnhf, consensus.llmqTypeMnhfP384},
+        };
+        for (const auto& [bls_type, p384_type] : twins) {
+            const auto& bls{LLMQ(*params, bls_type)};
+            const auto& p384{LLMQ(*params, p384_type)};
+            BOOST_CHECK(p384.type == p384_type);
+            BOOST_CHECK(bls.name != p384.name);
+            BOOST_CHECK_EQUAL(p384.name.substr(0, 10), "llmq_p384_");
+            BOOST_CHECK_EQUAL(p384.useRotation, bls.useRotation);
+            BOOST_CHECK_EQUAL(p384.size, bls.size);
+            BOOST_CHECK_EQUAL(p384.minSize, bls.minSize);
+            BOOST_CHECK_EQUAL(p384.threshold, bls.threshold);
+            BOOST_CHECK_EQUAL(p384.dkgInterval, bls.dkgInterval);
+            BOOST_CHECK_EQUAL(p384.dkgPhaseBlocks, bls.dkgPhaseBlocks);
+            BOOST_CHECK_EQUAL(p384.dkgMiningWindowStart, bls.dkgMiningWindowStart);
+            BOOST_CHECK_EQUAL(p384.dkgMiningWindowEnd, bls.dkgMiningWindowEnd);
+            BOOST_CHECK_EQUAL(p384.dkgBadVotesThreshold, bls.dkgBadVotesThreshold);
+            BOOST_CHECK_EQUAL(p384.signingActiveQuorumCount, bls.signingActiveQuorumCount);
+            BOOST_CHECK_EQUAL(p384.keepOldConnections, bls.keepOldConnections);
+            BOOST_CHECK_EQUAL(p384.keepOldKeys, bls.keepOldKeys);
+            BOOST_CHECK_EQUAL(p384.recoveryMembers, bls.recoveryMembers);
+            BOOST_CHECK(llmq::GetBLSTwin(p384_type, consensus) == bls_type);
+            BOOST_CHECK_LE(static_cast<size_t>(p384.size), tvrf::MAX_MEMBERS);
+        }
+        // EHF signals share the ChainLocks quorums where the BLS types do, and only then.
+        BOOST_CHECK_EQUAL(consensus.llmqTypeMnhfP384 == consensus.llmqTypeChainLocksP384,
+                          consensus.llmqTypeMnhf == consensus.llmqTypeChainLocks);
+        BOOST_CHECK(llmq::GetBLSTwin(LLMQType::LLMQ_400_60, consensus) == LLMQType::LLMQ_NONE);
+    }
+    BOOST_CHECK(ParamsFor(ChainType::MAIN)->GetConsensus().llmqTypeMnhfP384 == LLMQType::LLMQ_P384_MNHF);
+    BOOST_CHECK_EQUAL(LLMQ(*ParamsFor(ChainType::MAIN), LLMQType::LLMQ_P384_CHAINLOCKS).size, 400);
+    BOOST_CHECK_EQUAL(LLMQ(*ParamsFor(ChainType::MAIN), LLMQType::LLMQ_P384_CHAINLOCKS).threshold, 240);
+    BOOST_CHECK_EQUAL(LLMQ(*ParamsFor(ChainType::MAIN), LLMQType::LLMQ_P384_INSTANTSEND).size, 60);
+    BOOST_CHECK(LLMQ(*ParamsFor(ChainType::MAIN), LLMQType::LLMQ_P384_INSTANTSEND).useRotation);
+
+    // Size overrides and role choices made at startup carry over to the P-384 types.
+    const auto regtest{ParamsFor(ChainType::REGTEST, {{"-llmqtestparams", "5:3"}})};
+    BOOST_CHECK_EQUAL(LLMQ(*regtest, LLMQType::LLMQ_P384_CHAINLOCKS).size, 5);
+    BOOST_CHECK_EQUAL(LLMQ(*regtest, LLMQType::LLMQ_P384_CHAINLOCKS).threshold, 3);
+    const auto devnet{ParamsFor(ChainType::DEVNET, {{"-llmqdevnetparams", "9:5"}, {"-llmqchainlocks", "llmq_50_60"}})};
+    BOOST_CHECK_EQUAL(LLMQ(*devnet, LLMQType::LLMQ_P384_CHAINLOCKS).size, 50);
+    BOOST_CHECK_EQUAL(LLMQ(*devnet, LLMQType::LLMQ_P384_MNHF).size, 9);
+    // A P-384 type cannot be chosen for a BLS role.
+    BOOST_CHECK_THROW(ParamsFor(ChainType::DEVNET, {{"-llmqchainlocks", "llmq_p384_chainlocks"}}), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(stages_follow_the_configured_delays)
+{
+    using llmq::P384Stage;
+    Consensus::Params params;
+    params.nP384DkgDelay = 10;
+    params.nP384SigningDelay = 30;
+    params.nP384ExclusiveDelay = 50;
+    constexpr int ACTIVATION{1000};
+    const std::pair<int, P384Stage> cases[]{
+        {0, P384Stage::INACTIVE},     {999, P384Stage::INACTIVE}, {1000, P384Stage::KEYS},   {1009, P384Stage::KEYS},
+        {1010, P384Stage::DKG},       {1029, P384Stage::DKG},     {1030, P384Stage::SHADOW}, {1049, P384Stage::SHADOW},
+        {1050, P384Stage::EXCLUSIVE}, {2000000000, P384Stage::EXCLUSIVE},
+    };
+    for (const auto& [height, stage] : cases) {
+        BOOST_CHECK_MESSAGE(llmq::P384StageForHeight(height, ACTIVATION, params) == stage, "height " << height);
+    }
+
+    // Without an exclusive stage, shadow signing never ends.
+    params.nP384ExclusiveDelay = -1;
+    BOOST_CHECK(llmq::P384StageForHeight(2000000000, ACTIVATION, params) == P384Stage::SHADOW);
+
+    // All delays zero: everything starts at activation.
+    params.nP384DkgDelay = params.nP384SigningDelay = params.nP384ExclusiveDelay = 0;
+    BOOST_CHECK(llmq::P384StageForHeight(999, ACTIVATION, params) == P384Stage::INACTIVE);
+    BOOST_CHECK(llmq::P384StageForHeight(1000, ACTIVATION, params) == P384Stage::EXCLUSIVE);
+
+    BOOST_CHECK(P384Stage::INACTIVE < P384Stage::KEYS && P384Stage::KEYS < P384Stage::DKG &&
+                P384Stage::DKG < P384Stage::SHADOW && P384Stage::SHADOW < P384Stage::EXCLUSIVE);
+    BOOST_CHECK_EQUAL(llmq::ToString(P384Stage::SHADOW), "shadow");
+}
+
+BOOST_AUTO_TEST_CASE(operator_key_encoding)
+{
+    const tvrf::OperatorPubKey none;
+    BOOST_CHECK(none.IsNull());
+    BOOST_CHECK(!none.Get().has_value());
+    BOOST_CHECK_EQUAL(Ser(none).size(), p384::POINT_SIZE);
+
+    const p384::Point point{p384::Point::MulGen(tvrf::RandomScalar())};
+    const tvrf::OperatorPubKey key{point};
+    BOOST_CHECK(!key.IsNull());
+    BOOST_REQUIRE(key.Get().has_value());
+    BOOST_CHECK(*key.Get() == point);
+    BOOST_CHECK(key != none);
+    BOOST_CHECK(key == tvrf::OperatorPubKey{point});
+
+    // Round trip of a key and of no key; anything else is refused.
+    for (const auto& value : {key, none}) {
+        DataStream ss{Ser(value)};
+        tvrf::OperatorPubKey decoded{RandomKey()};
+        ss >> decoded;
+        BOOST_CHECK(decoded == value);
+    }
+    auto bytes{Ser(key)};
+    bytes[0] = 0x04;
+    DataStream bad_prefix{bytes};
+    tvrf::OperatorPubKey decoded;
+    BOOST_CHECK_THROW(bad_prefix >> decoded, std::ios_base::failure);
+    std::vector<uint8_t> not_on_curve(p384::POINT_SIZE, 0);
+    not_on_curve[0] = 0x02;
+    not_on_curve[48] = 0x01;
+    DataStream bad_point{not_on_curve};
+    BOOST_CHECK_THROW(bad_point >> decoded, std::ios_base::failure);
+    BOOST_CHECK(!tvrf::OperatorPubKey::FromBytes(std::vector<uint8_t>(48, 0)).has_value());
+}
+
+// A masternode without a P-384 key is stored exactly as before the field existed.
+BOOST_AUTO_TEST_CASE(masternode_state_encoding)
+{
+    CDeterministicMNState state;
+    state.nVersion = ProTxVersion::BasicBLS;
+    state.netInfo = NetInfoInterface::MakeNetInfo(state.nVersion);
+    state.nRegisteredHeight = 1234;
+    state.keyIDOwner = CKeyID{uint160{std::vector<uint8_t>(20, 0x11)}};
+
+    const auto without{Ser(state)};
+    // The stored version is the plain version: four little-endian bytes, no flag.
+    BOOST_CHECK_EQUAL(without[0], ProTxVersion::BasicBLS);
+    BOOST_CHECK_EQUAL(without[1] | without[2] | without[3], 0);
+
+    state.pubKeyOperatorP384 = RandomKey();
+    const auto with{Ser(state)};
+    BOOST_CHECK_EQUAL(with.size(), without.size() + p384::POINT_SIZE);
+    BOOST_CHECK_EQUAL(with[0], ProTxVersion::BasicBLS);
+    BOOST_CHECK_EQUAL(with[3], 0x40);
+    // Apart from the flag, the key is appended and nothing else moves.
+    BOOST_CHECK(std::equal(without.begin() + 4, without.end(), with.begin() + 4));
+    BOOST_CHECK(std::equal(with.end() - p384::POINT_SIZE, with.end(), state.pubKeyOperatorP384.Bytes().begin()));
+
+    DataStream ss_with{with};
+    CDeterministicMNState decoded;
+    ss_with >> decoded;
+    BOOST_CHECK(ss_with.empty());
+    BOOST_CHECK_EQUAL(decoded.nVersion, int{ProTxVersion::BasicBLS});
+    BOOST_CHECK(decoded.pubKeyOperatorP384 == state.pubKeyOperatorP384);
+    BOOST_CHECK_EQUAL(decoded.nRegisteredHeight, 1234);
+
+    // Reading a state without the key clears a key the object held before.
+    DataStream ss_without{without};
+    ss_without >> decoded;
+    BOOST_CHECK(ss_without.empty());
+    BOOST_CHECK(decoded.pubKeyOperatorP384.IsNull());
+    BOOST_CHECK_EQUAL(decoded.nVersion, int{ProTxVersion::BasicBLS});
+
+    // The flag with an all-zero key is not a valid state.
+    auto flagged_null{with};
+    std::fill(flagged_null.end() - p384::POINT_SIZE, flagged_null.end(), 0);
+    DataStream ss_bad{flagged_null};
+    BOOST_CHECK_THROW(ss_bad >> decoded, std::ios_base::failure);
+
+    // Diffs: setting, replacing and clearing the key each travel as one field.
+    CDeterministicMNState before{state};
+    before.pubKeyOperatorP384 = tvrf::OperatorPubKey{};
+    CDeterministicMNState replaced{state};
+    replaced.pubKeyOperatorP384 = RandomKey();
+    const std::pair<CDeterministicMNState, CDeterministicMNState> transitions[]{{before, state}, {state, replaced}, {state, before}};
+    for (const auto& [from, to] : transitions) {
+        const CDeterministicMNStateDiff diff{from, to};
+        BOOST_CHECK_EQUAL(diff.fields, uint32_t{CDeterministicMNStateDiff::Field_pubKeyOperatorP384});
+        DataStream ss{Ser(diff)};
+        CDeterministicMNStateDiff decoded_diff;
+        ss >> decoded_diff;
+        BOOST_CHECK(ss.empty());
+        CDeterministicMNState applied{from};
+        decoded_diff.ApplyToState(applied);
+        BOOST_CHECK(applied.pubKeyOperatorP384 == to.pubKeyOperatorP384);
+        BOOST_CHECK_EQUAL(applied.nVersion, from.nVersion);
+    }
+    BOOST_CHECK_EQUAL((CDeterministicMNStateDiff{state, state}).fields, 0U);
+
+    // Losing the BLS operator key loses the P-384 key with it.
+    state.ResetOperatorFields();
+    BOOST_CHECK(state.pubKeyOperatorP384.IsNull());
+}
+
+BOOST_AUTO_TEST_CASE(key_registration_payload)
+{
+    BOOST_CHECK_EQUAL(int{CProUpP384Tx::SPECIALTX_TYPE}, 18);
+
+    const p384::Scalar seckey{tvrf::RandomScalar()};
+    CProUpP384Tx payload;
+    payload.proTxHash = uint256::ONE;
+    payload.pubKeyP384 = tvrf::OperatorPubKey{p384::Point::MulGen(seckey)};
+    payload.inputsHash = uint256::TWO;
+    const uint256 sig_hash{::SerializeSigHash(payload)};
+    payload.sigP384 = tvrf::SignEcdsa(seckey, sig_hash);
+    CBLSSecretKey operator_key;
+    operator_key.MakeNewKey();
+    payload.sig = operator_key.Sign(sig_hash);
+
+    // Neither signature is part of what is signed.
+    BOOST_CHECK(::SerializeSigHash(payload) == sig_hash);
+    BOOST_CHECK(tvrf::VerifyEcdsa(*payload.pubKeyP384.Get(), sig_hash, payload.sigP384));
+    BOOST_CHECK(payload.sig.VerifyInsecure(operator_key.GetPublicKey(), sig_hash));
+
+    const auto bytes{Ser(payload)};
+    BOOST_CHECK_EQUAL(bytes.size(), 2U + 32 + p384::POINT_SIZE + 32 + tvrf::ECDSA_SIG_SIZE + CBLSSignature::SerSize);
+    DataStream ss{bytes};
+    CProUpP384Tx decoded;
+    ss >> decoded;
+    BOOST_CHECK(ss.empty());
+    BOOST_CHECK(decoded.proTxHash == payload.proTxHash);
+    BOOST_CHECK(decoded.pubKeyP384 == payload.pubKeyP384);
+    BOOST_CHECK(decoded.sigP384 == payload.sigP384);
+    BOOST_CHECK(decoded.sig == payload.sig);
+    BOOST_CHECK(::SerializeSigHash(decoded) == sig_hash);
+
+    TxValidationState state;
+    BOOST_CHECK(payload.IsTriviallyValid(state));
+
+    CProUpP384Tx no_key{payload};
+    no_key.pubKeyP384 = tvrf::OperatorPubKey{};
+    BOOST_CHECK(!no_key.IsTriviallyValid(state));
+    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-protx-p384-key");
+
+    CProUpP384Tx wrong_version{payload};
+    wrong_version.nVersion = 2;
+    TxValidationState version_state;
+    BOOST_CHECK(!wrong_version.IsTriviallyValid(version_state));
+    BOOST_CHECK_EQUAL(version_state.GetRejectReason(), "bad-protx-version");
+    // An unknown version stops after the version, so it never parses as a payload.
+    BOOST_CHECK_EQUAL(Ser(wrong_version).size(), 2U);
+
+    // As a transaction payload: the wrong type or trailing bytes give nothing.
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = TRANSACTION_PROVIDER_UPDATE_P384_KEY;
+    SetTxPayload(tx, payload);
+    BOOST_CHECK(GetTxPayload<CProUpP384Tx>(CTransaction{tx}).has_value());
+    BOOST_CHECK(IsProviderTx(CTransaction{tx}));
+    tx.vExtraPayload.push_back(0);
+    BOOST_CHECK(!GetTxPayload<CProUpP384Tx>(CTransaction{tx}).has_value());
+    tx.vExtraPayload.pop_back();
+    tx.nType = TRANSACTION_PROVIDER_UPDATE_REVOKE;
+    BOOST_CHECK(!GetTxPayload<CProUpP384Tx>(CTransaction{tx}).has_value());
+}
+
+BOOST_AUTO_TEST_SUITE_END()

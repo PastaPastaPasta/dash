@@ -11,6 +11,7 @@
 #include <evo/specialtx.h>
 #include <evo/types.h>
 #include <primitives/transaction.h>
+#include <tvrf/opkey.h>
 #include <util/std23.h>
 
 #include <consensus/validation.h>
@@ -434,6 +435,49 @@ public:
     /**
      * Note: this check validates only some trivial consensus rules
      * Use `CheckProUpRevTx` or GetValidatedPayload<T> helper for full validation
+     */
+    bool IsTriviallyValid(TxValidationState& state) const;
+};
+
+/**
+ * Registers or replaces the P-384 operator key of a masternode, the key it uses in P-384
+ * quorums. The current BLS operator key authorises it with `sig`, and `sigP384` proves
+ * possession of the new key. Both sign the payload without the two signatures.
+ */
+class CProUpP384Tx
+{
+public:
+    static constexpr auto SPECIALTX_TYPE = TRANSACTION_PROVIDER_UPDATE_P384_KEY;
+    static constexpr uint16_t CURRENT_VERSION = 1;
+
+    uint16_t nVersion{CURRENT_VERSION};
+    uint256 proTxHash;
+    tvrf::OperatorPubKey pubKeyP384;
+    uint256 inputsHash; // replay protection
+    tvrf::EcdsaSig sigP384;
+    CBLSSignature sig;
+
+    SERIALIZE_METHODS(CProUpP384Tx, obj)
+    {
+        READWRITE(obj.nVersion);
+        if (obj.nVersion != CURRENT_VERSION) {
+            // unknown version, bail out early
+            return;
+        }
+        READWRITE(obj.proTxHash, obj.pubKeyP384, obj.inputsHash);
+        if (!std::is_same_v<Stream, SigHashWriter>) {
+            READWRITE(obj.sigP384, BLSEncoded(const_cast<CBLSSignature&>(obj.sig), BLSScheme::Basic));
+        }
+    }
+
+    std::string ToString() const;
+
+    [[nodiscard]] static RPCResult GetJsonHelp(const std::string& key, bool optional);
+    [[nodiscard]] UniValue ToJson() const;
+
+    /**
+     * Note: this check validates only some trivial consensus rules
+     * Use `CheckProUpP384Tx` for full validation
      */
     bool IsTriviallyValid(TxValidationState& state) const;
 };

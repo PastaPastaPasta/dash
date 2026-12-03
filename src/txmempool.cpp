@@ -703,6 +703,14 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
         }
     } else if (tx.nType == TRANSACTION_MNHF_SIGNAL) {
         PrioritiseTransaction(tx_hash, 0.1 * COIN);
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        auto proTx = *Assert(GetTxPayload<CProUpP384Tx>(tx));
+        mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
+        mapProTxP384Keys.emplace(::SerializeHash(proTx.pubKeyP384), tx_hash);
+        // Signed by the BLS operator key, so a change of that key evicts it
+        if (auto dmn = DMNManager().GetListAtChainTip().GetMN(proTx.proTxHash)) {
+            newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
+        }
     } else if (tx.nType == TRANSACTION_PROVIDER_DISSOLVE) {
         // Registering in mapProTxRefs makes removeProTxSpentCollateralConflicts evict pending
         // updates for the masternode (and any competing dissolution) when a ProDisTx confirms
@@ -839,6 +847,12 @@ void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
             m_asset_unlock_instances.erase(tx.GetInstanceHash());
         } else {
             mapAssetUnlockExpiry.erase(tx_hash);
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        auto proTx = *Assert(GetTxPayload<CProUpP384Tx>(tx));
+        eraseProTxRef(proTx.proTxHash, tx_hash);
+        if (auto it = mapProTxP384Keys.find(::SerializeHash(proTx.pubKeyP384)); it != mapProTxP384Keys.end() && it->second == tx_hash) {
+            mapProTxP384Keys.erase(it);
         }
     } else if (tx.nType == TRANSACTION_PROVIDER_DISSOLVE) {
         auto proTx = *Assert(GetTxPayload<CProDisTx>(tx));
@@ -1336,6 +1350,20 @@ void CTxMemPool::removeProTxConflicts(const CTransaction& tx, const CDeterminist
         removeProTxPubKeyConflicts(tx, operator_key_hash);
         removeProTxKeyChangedConflicts(tx, opt_proTx->proTxHash, operator_key_hash);
         removeProTxVotingPayeeConflicts(opt_proTx->proTxHash, opt_proTx->keyIDVoting, TRANSACTION_PROVIDER_UPDATE_SHARE);
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx);
+        if (!opt_proTx) {
+            LogPrint(BCLog::MEMPOOL, "%s: ERROR: Invalid transaction payload, tx: %s\n", __func__, tx_hash.ToString());
+            return;
+        }
+
+        // Another masternode's pending registration of the key that was just confirmed
+        if (auto it = mapProTxP384Keys.find(::SerializeHash(opt_proTx->pubKeyP384)); it != mapProTxP384Keys.end()) {
+            const uint256 conflict_hash{it->second};
+            if (conflict_hash != tx_hash && mapTx.count(conflict_hash)) {
+                removeRecursive(mapTx.find(conflict_hash)->GetTx(), MemPoolRemovalReason::CONFLICT);
+            }
+        }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
         const auto opt_proTx = GetTxPayload<CProUpShareTx>(tx);
         if (!opt_proTx) {
@@ -1872,6 +1900,19 @@ bool CTxMemPool::existsProviderTxConflict(const CTransaction &tx) const {
             if (hasKeyChangeInMempool(proTx.proTxHash)) {
                 return true;
             }
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx);
+        if (!opt_proTx) {
+            LogPrint(BCLog::MEMPOOL, "%s: ERROR: Invalid transaction payload, tx: %s\n", __func__, tx_hash.ToString());
+            return true; // i.e. can't decode payload == conflict
+        }
+        // The key is already being registered, or the operator key that authorises this is being replaced
+        if (mapProTxP384Keys.count(::SerializeHash(opt_proTx->pubKeyP384))) {
+            return true;
+        }
+        if (hasKeyChangeInMempool(opt_proTx->proTxHash)) {
+            return true;
         }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
         const auto opt_proTx = GetTxPayload<CProUpSharedRegTx>(tx);

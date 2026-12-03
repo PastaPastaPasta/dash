@@ -194,6 +194,9 @@ UniValue CDeterministicMNState::ToJson(MnType nType) const
         obj.pushKV("payoutAddress", EncodeDestination(dest));
     }
     obj.pushKV("pubKeyOperator", OperatorKey().ToString());
+    if (!pubKeyOperatorP384.IsNull()) {
+        obj.pushKV("pubKeyOperatorP384", pubKeyOperatorP384.ToString());
+    }
     if (ExtractDestination(scriptOperatorPayout, dest)) {
         obj.pushKV("operatorPayoutAddress", EncodeDestination(dest));
     }
@@ -264,6 +267,9 @@ UniValue CDeterministicMNStateDiff::ToJson(MnType nType) const
     }
     if (fields & Field_pubKeyOperator) {
         obj.pushKV("pubKeyOperator", state.OperatorKey().ToString());
+    }
+    if (fields & Field_pubKeyOperatorP384) {
+        obj.pushKV("pubKeyOperatorP384", state.pubKeyOperatorP384.ToString());
     }
     if (nType == MnType::Evo) {
         if (fields & Field_platformNodeID) {
@@ -381,6 +387,16 @@ UniValue CProUpRevTx::ToJson() const
     ret.pushKV("version", nVersion);
     ret.pushKV("proTxHash", proTxHash.ToString());
     ret.pushKV("reason", nReason);
+    ret.pushKV("inputsHash", inputsHash.ToString());
+    return ret;
+}
+
+UniValue CProUpP384Tx::ToJson() const
+{
+    UniValue ret(UniValue::VOBJ);
+    ret.pushKV("version", nVersion);
+    ret.pushKV("proTxHash", proTxHash.ToString());
+    ret.pushKV("pubKeyOperatorP384", pubKeyP384.ToString());
     ret.pushKV("inputsHash", inputsHash.ToString());
     return ret;
 }

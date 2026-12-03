@@ -13,6 +13,7 @@
 #include <netaddress.h>
 #include <pubkey.h>
 #include <script/script.h>
+#include <tvrf/opkey.h>
 #include <util/helpers.h>
 
 #include <array>
@@ -38,6 +39,10 @@ private:
 
     friend class CDeterministicMNStateDiff;
     friend class CDeterministicMNStateDiffLegacy;
+
+    //! Set in the serialised nVersion when a P-384 operator key follows, so that the encoding of
+    //! a masternode without one is what it was before the field existed.
+    static constexpr int P384_KEY_FLAG{0x40000000};
 
 public:
     int nVersion{ProTxVersion::LegacyBLS};
@@ -65,6 +70,9 @@ public:
     {
         return {pubKeyOperator, OperatorKeyScheme()};
     }
+    //! The key the operator uses in P-384 quorums: it signs DKG messages and receives DKG shares.
+    //! Set by a ProUpP384Tx and cleared whenever the BLS operator key is.
+    tvrf::OperatorPubKey pubKeyOperatorP384;
     CKeyID keyIDVoting;
     std::shared_ptr<NetInfoInterface> netInfo{nullptr};
     CScript scriptPayout;
@@ -101,8 +109,10 @@ public:
 
     SERIALIZE_METHODS(CDeterministicMNState, obj)
     {
+        int ser_version{obj.nVersion | (obj.pubKeyOperatorP384.IsNull() ? 0 : P384_KEY_FLAG)};
+        READWRITE(ser_version);
+        SER_READ(obj, obj.nVersion = ser_version & ~P384_KEY_FLAG);
         READWRITE(
-            obj.nVersion,
             obj.nRegisteredHeight,
             obj.nLastPaidHeight,
             obj.nConsecutivePayments,
@@ -131,12 +141,21 @@ public:
             obj.platformP2PPort,
             obj.platformHTTPPort);
         }
+        if (ser_version & P384_KEY_FLAG) {
+            READWRITE(obj.pubKeyOperatorP384);
+            SER_READ(obj, {
+                if (obj.pubKeyOperatorP384.IsNull()) throw std::ios_base::failure("null P-384 operator key in masternode state");
+            });
+        } else {
+            SER_READ(obj, obj.pubKeyOperatorP384 = tvrf::OperatorPubKey{});
+        }
     }
 
     void ResetOperatorFields()
     {
         nVersion = ProTxVersion::LegacyBLS;
         pubKeyOperator = CBLSLazyPublicKey();
+        pubKeyOperatorP384 = tvrf::OperatorPubKey{};
         netInfo = NetInfoInterface::MakeNetInfo(nVersion);
         scriptOperatorPayout = CScript();
         nRevocationReason = CProUpRevTx::REASON_NOT_SPECIFIED;
@@ -210,6 +229,7 @@ public:
         Field_shares = 0x100000,
         Field_nEarlyPeriodBlocks = 0x200000,
         Field_nEarlyPenalty = 0x400000,
+        Field_pubKeyOperatorP384 = 0x800000,
     };
 
 private:
@@ -245,7 +265,8 @@ private:
         DMN_STATE_MEMBER(nConsecutivePayments),
         DMN_STATE_MEMBER(platformNodeID),
         DMN_STATE_MEMBER(platformP2PPort),
-        DMN_STATE_MEMBER(platformHTTPPort)
+        DMN_STATE_MEMBER(platformHTTPPort),
+        DMN_STATE_MEMBER(pubKeyOperatorP384)
     );
 #undef DMN_STATE_MEMBER
 

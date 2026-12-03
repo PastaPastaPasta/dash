@@ -261,6 +261,7 @@ target_link_libraries(bitcoin_common
     bitcoin_util
     univalue
     blst
+    dash_tvrf
     secp256k1
     $<TARGET_NAME_IF_EXISTS:Boost::headers>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
@@ -384,6 +385,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   llmq/net_signing.cpp
   llmq/observer.cpp
   llmq/options_args.cpp
+  llmq/p384_stage.cpp
   llmq/quorumproofs.cpp
   llmq/quorums.cpp
   llmq/quorumsman.cpp

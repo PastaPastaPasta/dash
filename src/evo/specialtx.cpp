@@ -36,6 +36,7 @@ bool IsProviderTx(const CTransaction& tx)
     case TRANSACTION_PROVIDER_DISSOLVE:
     case TRANSACTION_PROVIDER_UPDATE_SHARE:
     case TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR:
+    case TRANSACTION_PROVIDER_UPDATE_P384_KEY:
         return true;
     default:
         return false;

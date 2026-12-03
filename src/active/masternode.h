@@ -10,7 +10,10 @@
 #include <netaddress.h>
 #include <primitives/transaction.h>
 #include <threadsafety.h>
+#include <tvrf/opkey.h>
 #include <validationinterface.h>
+
+#include <optional>
 
 class CConnman;
 class CDeterministicMNManager;
@@ -22,6 +25,9 @@ private:
     CDeterministicMNManager& m_dmnman;
     const CBLSPublicKey m_operator_pk;
     const CBLSSecretKey m_operator_sk;
+    //! The P-384 operator key from -masternodep384privkey. Set once at startup, before anything reads it.
+    std::optional<p384::Scalar> m_p384_sk;
+    p384::Point m_p384_pk;
 
 private:
     enum class MasternodeState {
@@ -68,6 +74,17 @@ public:
     [[nodiscard]] uint256 GetProTxHash() const { READ_LOCK(cs); return m_protx_hash; }
     [[nodiscard]] CService GetService() const { READ_LOCK(cs); return m_service; }
     [[nodiscard]] CBLSPublicKey GetPubKey() const;
+
+    /** Give the node its P-384 operator key. Call once during startup. */
+    void SetP384OperatorKey(const p384::Scalar& sk);
+    [[nodiscard]] bool HasP384OperatorKey() const { return m_p384_sk.has_value(); }
+    /** The public half of the P-384 operator key, or no key if none was configured. */
+    [[nodiscard]] tvrf::OperatorPubKey GetP384PubKey() const;
+    /** Sign with the P-384 operator key. Returns a null signature if none was configured. */
+    [[nodiscard]] tvrf::EcdsaSig SignP384(const uint256& hash) const;
+    /** Decrypt a DKG share addressed to the P-384 operator key. */
+    [[nodiscard]] std::optional<p384::Scalar> DecryptP384Share(const tvrf::EncryptedShares& shares, size_t idx,
+                                                               const uint256& context) const;
 
 private:
     void InitInternal(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs);

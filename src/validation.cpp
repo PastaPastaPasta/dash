@@ -75,6 +75,7 @@
 #include <evo/specialtxman.h>
 #include <instantsend/instantsend.h>
 #include <instantsend/lock.h>
+#include <llmq/p384_stage.h>
 #include <key_io.h>
 #include <masternode/payments.h>
 #include <masternode/sync.h>
@@ -321,7 +322,8 @@ static bool ContextualCheckTransaction(const CTransaction& tx, TxValidationState
                 tx.nType != TRANSACTION_ASSET_UNLOCK &&
                 tx.nType != TRANSACTION_PROVIDER_DISSOLVE &&
                 tx.nType != TRANSACTION_PROVIDER_UPDATE_SHARE &&
-                tx.nType != TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR) {
+                tx.nType != TRANSACTION_PROVIDER_UPDATE_SHARED_REGISTRAR &&
+                tx.nType != TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-txns-type");
             }
             if (tx.IsCoinBase() && tx.nType != TRANSACTION_COINBASE)
@@ -6939,6 +6941,20 @@ bool ChainstateManager::IsQuorumTypeEnabled(const Consensus::LLMQType llmqType,
     case Consensus::LLMQType::LLMQ_25_67:
         return pindexPrev->nHeight >= TESTNET_LLMQ_25_67_ACTIVATION_HEIGHT;
 
+    case Consensus::LLMQType::LLMQ_P384_CHAINLOCKS:
+    case Consensus::LLMQType::LLMQ_P384_INSTANTSEND:
+    case Consensus::LLMQType::LLMQ_P384_PLATFORM:
+    case Consensus::LLMQType::LLMQ_P384_MNHF: {
+        // A P-384 quorum type runs once the deployment has reached its DKG stage, wherever the
+        // BLS type that holds the same role runs. Single-member quorums have no DKG and are
+        // not supported with P-384.
+        const auto params{GetParams().GetLLMQ(llmqType)};
+        if (!params || params->is_single_member()) return false;
+        if (llmq::GetP384Stage(pindexPrev, *this) < llmq::P384Stage::DKG) return false;
+        return IsQuorumTypeEnabled(llmq::GetBLSTwin(llmqType, GetConsensus()), pindexPrev, optDIP0024IsActive,
+                                   optHaveDIP0024Quorums);
+    }
+
     default:
         throw std::runtime_error(strprintf("%s: Unknown LLMQ type %d", __func__, std23::to_underlying(llmqType)));
     }
@@ -7053,6 +7069,7 @@ SpecialTxRules GetSpecialTxRules(const CBlockIndex* pindexPrev, const Chainstate
         .v24 = DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_V24),
         .evo_shares = DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_EVO_SHARES),
         .ipv4_optional = DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_IPV4_OPTIONAL),
+        .p384_keys = llmq::GetP384Stage(pindexPrev, chainman) >= llmq::P384Stage::KEYS,
         .bls_scheme = BLSSchemeAfter(pindexPrev, chainman.GetConsensus()),
     };
 }

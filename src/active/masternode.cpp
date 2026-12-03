@@ -308,3 +308,28 @@ template bool CActiveMasternodeManager::Decrypt(const CBLSIESMultiRecipientObjec
     READ_LOCK(cs);
     return m_operator_pk;
 }
+
+void CActiveMasternodeManager::SetP384OperatorKey(const p384::Scalar& sk)
+{
+    assert(!sk.IsZero());
+    m_p384_sk = sk;
+    m_p384_pk = p384::Point::MulGen(sk);
+    LogPrintf("MASTERNODE:\n  p384PubKeyOperator: %s\n", m_p384_pk.ToString());
+}
+
+tvrf::OperatorPubKey CActiveMasternodeManager::GetP384PubKey() const
+{
+    return m_p384_sk ? tvrf::OperatorPubKey{m_p384_pk} : tvrf::OperatorPubKey{};
+}
+
+tvrf::EcdsaSig CActiveMasternodeManager::SignP384(const uint256& hash) const
+{
+    return m_p384_sk ? tvrf::SignEcdsa(*m_p384_sk, hash) : tvrf::EcdsaSig{};
+}
+
+std::optional<p384::Scalar> CActiveMasternodeManager::DecryptP384Share(const tvrf::EncryptedShares& shares, size_t idx,
+                                                                       const uint256& context) const
+{
+    if (!m_p384_sk) return std::nullopt;
+    return tvrf::DecryptShare(shares, idx, *m_p384_sk, m_p384_pk, context);
+}

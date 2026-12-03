@@ -52,6 +52,7 @@ using interfaces::ProviderNetInfo;
 using interfaces::ProviderPayout;
 using interfaces::ProviderPlatformEndpoints;
 using interfaces::ProviderRegistrationRequest;
+using interfaces::ProviderP384KeyRequest;
 using interfaces::ProviderRevokeRequest;
 using interfaces::ProviderTxError;
 using interfaces::ProviderTxErrorCode;
@@ -1124,6 +1125,55 @@ ProviderTxResult<ProviderTxSubmission> Revoke(node::NodeContext& node, Wallet& w
     if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
     tx = std::get<CMutableTransaction>(std::move(funded_result));
     SignPayload(tx, payload, request.operator_key);
+    SetTxPayload(tx, payload);
+    return Finish(node, wallet, tx, request.submit);
+}
+
+ProviderTxResult<ProviderTxSubmission> RegisterP384Key(node::NodeContext& node, Wallet& wallet,
+                                                       const ProviderP384KeyRequest& request)
+{
+    if (!request.operator_key.IsValid()) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER, "operatorKey must be a valid BLS secret key");
+    }
+    if (request.p384_key.IsZero()) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER, "p384Key must be a valid P-384 secret key");
+    }
+    if (auto error{CheckDestination(request.fee_source, "fee source")}) return *error;
+
+    const ChainSnapshot chain_snapshot{SnapshotChain(node, request.pro_tx_hash, std::nullopt)};
+    if (auto error{CheckWallet(wallet)}) return *error;
+    const auto& dmn{chain_snapshot.dmn};
+    if (!dmn) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
+    }
+    if (request.operator_key.GetPublicKey() != dmn->pdmnState->pubKeyOperator.Get()) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     "the operator key does not belong to the registered public key");
+    }
+
+    CProUpP384Tx payload;
+    payload.proTxHash = request.pro_tx_hash;
+    payload.pubKeyP384 = tvrf::OperatorPubKey{p384::Point::MulGen(request.p384_key)};
+
+    CTxDestination fund_destination;
+    if (auto error{ResolveFeeSource(request.fee_source, dmn->pdmnState->scriptOperatorPayout, *dmn->pdmnState,
+                                    "No payout or fee source addresses found, can't register a P-384 key", fund_destination)}) {
+        return *error;
+    }
+
+    if (auto error{RequireV19ForOperatorSignature(chain_snapshot)}) return *error;
+
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = TRANSACTION_PROVIDER_UPDATE_P384_KEY;
+    auto funded_result{Fund(wallet, std::move(tx), payload, fund_destination)};
+    if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
+    tx = std::get<CMutableTransaction>(std::move(funded_result));
+    UpdateInputsHash(tx, payload);
+    const uint256 sig_hash{::SerializeSigHash(payload)};
+    payload.sigP384 = tvrf::SignEcdsa(request.p384_key, sig_hash);
+    payload.sig = request.operator_key.Sign(sig_hash);
     SetTxPayload(tx, payload);
     return Finish(node, wallet, tx, request.submit);
 }

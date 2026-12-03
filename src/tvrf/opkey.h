@@ -13,7 +13,9 @@
 
 #include <array>
 #include <cstdint>
+#include <ios>
 #include <optional>
+#include <string>
 #include <vector>
 
 /**
@@ -26,6 +28,46 @@ using p384::Point;
 using p384::Scalar;
 
 inline constexpr size_t ECDSA_SIG_SIZE{2 * p384::SCALAR_SIZE};
+
+/**
+ * A P-384 public key in its 49-byte compressed encoding, or no key, encoded as 49 zero
+ * bytes. Kept as bytes so that it is cheap to store, compare and hash; Get() decodes it.
+ * Deserialising accepts only a valid point or the all-zero encoding.
+ */
+class OperatorPubKey
+{
+    std::array<uint8_t, p384::POINT_SIZE> m_bytes{};
+
+public:
+    OperatorPubKey() = default;
+    explicit OperatorPubKey(const Point& point) : m_bytes{point.ToCompressed()} {}
+
+    static std::optional<OperatorPubKey> FromBytes(Span<const uint8_t> bytes);
+
+    bool IsNull() const;
+    /** The key as a point. Empty when there is no key. */
+    std::optional<Point> Get() const;
+    const std::array<uint8_t, p384::POINT_SIZE>& Bytes() const { return m_bytes; }
+    std::string ToString() const;
+
+    friend bool operator==(const OperatorPubKey& a, const OperatorPubKey& b) { return a.m_bytes == b.m_bytes; }
+    friend bool operator!=(const OperatorPubKey& a, const OperatorPubKey& b) { return a.m_bytes != b.m_bytes; }
+
+    template <typename Stream>
+    void Serialize(Stream& s) const
+    {
+        s << Span{m_bytes};
+    }
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        std::array<uint8_t, p384::POINT_SIZE> bytes;
+        s >> Span{bytes};
+        const auto parsed{FromBytes(bytes)};
+        if (!parsed) throw std::ios_base::failure("invalid p384 operator key");
+        *this = *parsed;
+    }
+};
 
 /** An ECDSA P-384 signature as r || s, 48 big-endian bytes each, with s at most n / 2. */
 struct EcdsaSig {

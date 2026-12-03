@@ -48,6 +48,10 @@ interfaces::ProviderTxResult<interfaces::ProviderTxSubmission> UpdateRegistrar(
 interfaces::ProviderTxResult<interfaces::ProviderTxSubmission> Revoke(node::NodeContext& node, interfaces::Wallet& wallet,
                                                                       const interfaces::ProviderRevokeRequest& request);
 
+//! Registers or replaces a masternode's P-384 operator key with a ProUpP384Tx.
+interfaces::ProviderTxResult<interfaces::ProviderTxSubmission> RegisterP384Key(
+    node::NodeContext& node, interfaces::Wallet& wallet, const interfaces::ProviderP384KeyRequest& request);
+
 interfaces::ProviderTxResult<interfaces::PreparedSharedRegistration> PrepareSharedRegistration(
     node::NodeContext& node, const interfaces::SharedRegistrationRequest& request);
 

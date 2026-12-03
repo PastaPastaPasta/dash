@@ -44,6 +44,7 @@ enum DeploymentPos : uint16_t {
     DEPLOYMENT_TESTDUMMY,
     DEPLOYMENT_V24,         // Deployment of doubling withdrawal limit, extended addresses
     DEPLOYMENT_EVO_SHARES,  // Deployment of EvoNode shared collateral and multiple owner payouts
+    DEPLOYMENT_P384TVRF,    // Deployment of quorums that sign with the P-384 threshold VRF
     // NOTE: Also add new deployments to VersionBitsDeploymentInfo in deploymentinfo.cpp
     MAX_VERSION_BITS_DEPLOYMENTS
 };
@@ -205,6 +206,21 @@ struct Params {
     LLMQType llmqTypeDIP0024InstantSend{LLMQType::LLMQ_NONE};
     LLMQType llmqTypePlatform{LLMQType::LLMQ_NONE};
     LLMQType llmqTypeMnhf{LLMQType::LLMQ_NONE};
+
+    /** The P-384 quorum type that holds each role once DEPLOYMENT_P384TVRF has activated. */
+    LLMQType llmqTypeChainLocksP384{LLMQType::LLMQ_NONE};
+    LLMQType llmqTypeInstantSendP384{LLMQType::LLMQ_NONE};
+    LLMQType llmqTypePlatformP384{LLMQType::LLMQ_NONE};
+    LLMQType llmqTypeMnhfP384{LLMQType::LLMQ_NONE};
+    /**
+     * Stages of DEPLOYMENT_P384TVRF, in blocks after its activation height. Operator P-384 keys
+     * can be registered from activation. From nP384DkgDelay the P-384 quorum types run their
+     * DKG. From nP384SigningDelay P-384 quorums sign next to the BLS quorums. From
+     * nP384ExclusiveDelay only P-384 signatures are accepted; a negative value means never.
+     */
+    int nP384DkgDelay{0};
+    int nP384SigningDelay{0};
+    int nP384ExclusiveDelay{-1};
 
     int DeploymentHeight(BuriedDeployment dep) const
     {

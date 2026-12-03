@@ -312,6 +312,8 @@ bool CSpecialTxProcessor::CheckSpecialTxInner(const CChain* chain, const CTransa
             return CheckProUpRegTx(tx, pindexPrev, m_dmnman, view, m_consensus_params, rules, state, check_sigs);
         case TRANSACTION_PROVIDER_UPDATE_REVOKE:
             return CheckProUpRevTx(tx, pindexPrev, m_dmnman, m_consensus_params, rules, state, check_sigs);
+        case TRANSACTION_PROVIDER_UPDATE_P384_KEY:
+            return CheckProUpP384Tx(tx, pindexPrev, m_dmnman, rules, state, check_sigs);
         case TRANSACTION_PROVIDER_DISSOLVE:
             return CheckProDisTx(tx, pindexPrev, m_dmnman, m_consensus_params, rules.v24, state, check_sigs);
         case TRANSACTION_PROVIDER_UPDATE_SHARE:
@@ -689,6 +691,28 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
 
         if (debugLogs) {
             LogPrintf("%s -- MN %s revoked operator key at height %d: %s\n", __func__,
+                      opt_proTx->proTxHash.ToString(), nHeight, opt_proTx->ToString());
+        }
+    } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
+        const auto opt_proTx = GetTxPayload<CProUpP384Tx>(tx);
+        if (!opt_proTx) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-payload");
+        }
+
+        auto dmn = newList.GetMN(opt_proTx->proTxHash);
+        if (!dmn) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-hash");
+        }
+        if (const auto holder{newList.GetUniquePropertyMN(opt_proTx->pubKeyP384)};
+            holder && holder->proTxHash != opt_proTx->proTxHash) {
+            return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-protx-dup-p384-key");
+        }
+        auto newState = std::make_shared<CDeterministicMNState>(*dmn->pdmnState);
+        newState->pubKeyOperatorP384 = opt_proTx->pubKeyP384;
+        newList.UpdateMN(opt_proTx->proTxHash, newState);
+
+        if (debugLogs) {
+            LogPrintf("%s -- MN %s registered a P-384 operator key at height %d: %s\n", __func__,
                       opt_proTx->proTxHash.ToString(), nHeight, opt_proTx->ToString());
         }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
@@ -1703,6 +1727,51 @@ bool CheckProUpRevTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
     if (check_sigs && !CheckHashSig(*opt_ptx, dmn->pdmnState->pubKeyOperator.Get(), rules.bls_scheme, state)) {
         // pass the state returned by the function above
         return false;
+    }
+
+    return true;
+}
+
+bool CheckProUpP384Tx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev,
+                      CDeterministicMNManager& dmnman, SpecialTxRules rules, TxValidationState& state, bool check_sigs)
+{
+    if (!rules.p384_keys) {
+        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-p384-inactive");
+    }
+    if (tx.nType != CProUpP384Tx::SPECIALTX_TYPE) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-type");
+    }
+    const auto opt_ptx = GetTxPayload<CProUpP384Tx>(tx);
+    if (!opt_ptx) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-payload");
+    }
+    if (!opt_ptx->IsTriviallyValid(state)) {
+        // pass the state returned by the function above
+        return false;
+    }
+
+    auto mnList = dmnman.GetListForBlock(pindexPrev);
+    auto dmn = mnList.GetMN(opt_ptx->proTxHash);
+    if (!dmn) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-hash");
+    }
+    if (const auto holder{mnList.GetUniquePropertyMN(opt_ptx->pubKeyP384)}; holder && holder->proTxHash != opt_ptx->proTxHash) {
+        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-protx-dup-p384-key");
+    }
+
+    if (!CheckInputsHash(tx, *opt_ptx, state)) {
+        // pass the state returned by the function above
+        return false;
+    }
+    if (check_sigs) {
+        if (!CheckHashSig(*opt_ptx, dmn->pdmnState->pubKeyOperator.Get(), rules.bls_scheme, state)) {
+            // pass the state returned by the function above
+            return false;
+        }
+        const auto key{opt_ptx->pubKeyP384.Get()};
+        if (!key || !tvrf::VerifyEcdsa(*key, ::SerializeSigHash(*opt_ptx), opt_ptx->sigP384)) {
+            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-p384-sig");
+        }
     }
 
     return true;

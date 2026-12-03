@@ -185,6 +185,16 @@ public:
     };
 
     /**
+     * Stages of the P-384 threshold VRF deployment, in blocks after its activation height.
+     * See Consensus::Params::nP384DkgDelay.
+     */
+    struct P384Delays {
+        int dkg;
+        int signing;
+        int exclusive;
+    };
+
+    /**
      * DIP3Parameters holds the DIP3 activation and enforcement heights
      */
     struct DIP3Parameters {
@@ -218,6 +228,9 @@ public:
         std::optional<std::string> llmq_platform{};
         std::optional<std::string> llmq_mnhf{};
         std::optional<LLMQParameters> llmq_devnet_parameters{};
+        //! Lets the P-384 threshold VRF deployment activate by miner signalling at or after this height
+        std::optional<int> p384tvrf_activation_height{};
+        std::optional<P384Delays> p384tvrf_delays{};
     };
 
     /**
@@ -233,6 +246,7 @@ public:
         std::unordered_map<Consensus::LLMQType, LLMQParameters> llmq_test_parameters{};
         //! Name of the LLMQ to use for InstantSend (DIP0024)
         std::optional<std::string> llmq_dip0024_instantsend{};
+        std::optional<P384Delays> p384tvrf_delays{};
     };
 
     static std::unique_ptr<const CChainParams> RegTest(const RegTestOptions& options);
@@ -280,6 +294,12 @@ protected:
     int nCreditPoolPeriodBlocks;
 
     void AddLLMQ(Consensus::LLMQType llmqType);
+    /**
+     * Adds one P-384 quorum type per role, shaped like the BLS type that holds the role.
+     * Call after the role types and any size overrides are final.
+     */
+    void AddP384LLMQs();
+    void UpdateP384Delays(const std::optional<P384Delays>& delays);
 };
 
 #endif // BITCOIN_KERNEL_CHAINPARAMS_H
