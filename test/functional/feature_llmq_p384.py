@@ -424,6 +424,11 @@ class LLMQP384Test(DashTestFramework):
     def test_exclusive_chainlocks(self, quorum_hash):
         node = self.nodes[0]
         self.log.info("From the exclusive stage only the P-384 ChainLock is made, and it decides")
+        # A member signs with the share of a BLS quorum it is asked for by hash, while the BLS quorums are in use
+        member = self.mninfo[0].get_node(self)
+        request_id, msg_hash = "%064x" % 0x384001, "%064x" % 0x384002
+        assert_equal(node.getblockcount() < EXCLUSIVE_HEIGHT - 1, True)
+        assert_equal(member.quorum('sign', 100, request_id, msg_hash, quorum_hash, False)['quorumHash'], quorum_hash)
         self.mine_without_dkg(EXCLUSIVE_HEIGHT - 1 - node.getblockcount())
         self.wait_for_chainlocked_block_all_nodes(node.getbestblockhash())
         self.wait_until(lambda: node.getbestchainlock()['height'] == EXCLUSIVE_HEIGHT - 1)
@@ -446,6 +451,11 @@ class LLMQP384Test(DashTestFramework):
             cbtx = node.getblock(tip, 2)['tx'][0]['cbTx']
             assert_equal(cbtx['bestCLSignature'], last_bls['signature'])
             assert_equal(cbtx['bestCLHeightDiff'], node.getblockcount() - EXCLUSIVE_HEIGHT)
+
+        self.log.info("A retired BLS quorum signs nothing, also when it is named: the share is not made")
+        assert_raises_rpc_error(-8, "failed to create sigShare", member.quorum, 'sign', 100, request_id, msg_hash, quorum_hash, False)
+        # the P-384 quorum of the same block does
+        assert_equal(member.quorum('sign', LLMQ_P384_CHAINLOCKS, request_id, msg_hash, quorum_hash, False)['quorumHash'], quorum_hash)
 
         self.log.info("The P-384 ChainLock is enforced: a node that invalidates the locked block returns to it")
         locked = node.getbestblockhash()

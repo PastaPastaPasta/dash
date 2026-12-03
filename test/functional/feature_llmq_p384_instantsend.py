@@ -167,34 +167,59 @@ class LLMQP384InstantSendTest(DashTestFramework):
         assert_equal(target.getislocks([txid])[0]["hex"], genuine.hex())
 
         self.log.info("Another valid lock of a locked transaction is dropped without being verified")
-        # the members of the lock's quorum prove their shares again: a different certificate, equally valid
-        request_id, _ = self.lock_request(txid)
-        variant = None
-        for quorum_hash in node.quorum('list')['llmq_p384_instantsend']:
-            sign_hash = hash256(bytes([LLMQ_P384_INSTANTSEND]) + ser_uint256(int(quorum_hash, 16)) + request_id +
-                                ser_uint256(int(txid, 16)))
-            info = node.quorum('info', LLMQ_P384_INSTANTSEND, quorum_hash)
-            pub_shares = [p384.point_from_bytes(bytes.fromhex(m['pubKeyShare'])) for m in info['members']]
-            _, evals = tvrf.parse_certificate(genuine[fixed:])
-            if not all(tvrf.verify_partial(pub_shares[i], sign_hash, e) for i, e in evals.items()):
-                continue
-            secret = {}
-            for mn in self.mninfo:
-                mn_info = mn.get_node(self).quorum('info', LLMQ_P384_INSTANTSEND, quorum_hash, True)
-                index = [m['proTxHash'] for m in mn_info['members']].index(mn.proTxHash)
-                secret[index] = int(mn_info['secretKeyShare'], 16)
-            again = {i: tvrf.evaluate(secret[i], sign_hash, random.randrange(1, p384.N)) for i in evals}
-            variant = genuine[:fixed] + tvrf.ser_certificate(len(info['members']), again)
-        assert variant is not None and variant != genuine
-        assert node.verifyislock(request_id[::-1].hex(), txid, variant[fixed:].hex())
-        variant_hash = hash256(variant)[::-1].hex()
-        with target.assert_debug_log([], unexpected_msgs=[f"islock={variant_hash}"]):
-            honest.send_message(msg_generic(b"isdlock", variant))
-            honest.sync_with_ping()
-            self.bump_mocktime(1)
-            honest.sync_with_ping()
-        assert honest.is_connected
+
+        def another_certificate(txid, genuine):
+            """The members of the lock's quorum prove their shares again: a different certificate, equally valid"""
+            request_id, outpoints = self.lock_request(txid)
+            fixed = 1 + len(ser_compact_size(len(outpoints))) + 36 * len(outpoints) + 32 + 32
+            variant = None
+            for quorum_hash in node.quorum('list')['llmq_p384_instantsend']:
+                sign_hash = hash256(bytes([LLMQ_P384_INSTANTSEND]) + ser_uint256(int(quorum_hash, 16)) + request_id +
+                                    ser_uint256(int(txid, 16)))
+                info = node.quorum('info', LLMQ_P384_INSTANTSEND, quorum_hash)
+                pub_shares = [p384.point_from_bytes(bytes.fromhex(m['pubKeyShare'])) for m in info['members']]
+                _, evals = tvrf.parse_certificate(genuine[fixed:])
+                if not all(tvrf.verify_partial(pub_shares[i], sign_hash, e) for i, e in evals.items()):
+                    continue
+                secret = {}
+                for mn in self.mninfo:
+                    mn_info = mn.get_node(self).quorum('info', LLMQ_P384_INSTANTSEND, quorum_hash, True)
+                    index = [m['proTxHash'] for m in mn_info['members']].index(mn.proTxHash)
+                    secret[index] = int(mn_info['secretKeyShare'], 16)
+                again = {i: tvrf.evaluate(secret[i], sign_hash, random.randrange(1, p384.N)) for i in evals}
+                variant = genuine[:fixed] + tvrf.ser_certificate(len(info['members']), again)
+            assert variant is not None and variant != genuine
+            assert node.verifyislock(request_id[::-1].hex(), txid, variant[fixed:].hex())
+            return variant
+
+        def not_looked_at(variant):
+            variant_hash = hash256(variant)[::-1].hex()
+            with target.assert_debug_log([], unexpected_msgs=[f"islock={variant_hash}"]):
+                honest.send_message(msg_generic(b"isdlock", variant))
+                honest.sync_with_ping()
+                self.bump_mocktime(1)
+                honest.sync_with_ping()
+            assert honest.is_connected
+
+        not_looked_at(another_certificate(txid, genuine))
         assert_equal(target.getislocks([txid])[0]["hex"], genuine.hex())
+
+        self.log.info("The same holds while the first lock waits for its transaction")
+        waiting_txid = node.sendtoaddress(node.getnewaddress(), 1)
+        self.wait_for_instantlock(waiting_txid, nodes=connected)
+        waiting_lock = bytes.fromhex(node.getislocks([waiting_txid])[0]['hex'])
+        waiting_hash = hash256(waiting_lock)[::-1].hex()
+        with target.assert_debug_log([f"islock={waiting_hash}"], timeout=20):
+            honest.send_message(msg_generic(b"isdlock", waiting_lock))
+            # verified: its certificate is this node's recovered signature for the request
+            self.wait_until(lambda: target.quorum('hasrecsig', LLMQ_P384_INSTANTSEND,
+                                                  self.lock_request(waiting_txid)[0][::-1].hex(), waiting_txid), timeout=20)
+        assert waiting_txid not in target.getrawmempool()
+        not_looked_at(another_certificate(waiting_txid, waiting_lock))
+        # the transaction arrives, and the lock that waited is the one it gets
+        target.sendrawtransaction(node.getrawtransaction(waiting_txid))
+        self.wait_until(lambda: target.getrawtransaction(waiting_txid, True)["instantlock"], timeout=20)
+        assert_equal(target.getislocks([waiting_txid])[0]["hex"], waiting_lock.hex())
         target.disconnect_p2ps()
         self.reconnect_isolated_node(1, 0)
         self.sync_mempools()
