@@ -67,7 +67,9 @@ bool NetPQCL::AlreadyHave(const CInv& inv)
 {
     if (inv.type != MSG_PQCL_ATT && inv.type != MSG_PQCL_CERT) return false;
     // Before activation nothing is requested: whatever a peer announces is treated as known.
-    if (m_manager.GetStages().activation == Stages::NEVER) return true;
+    // The same while catching up: the objects announced then are about blocks far ahead, and
+    // the best certificate is announced again in answer to the mempool request that ends the sync.
+    if (m_manager.IsSyncing() || m_manager.GetStages().activation == Stages::NEVER) return true;
     return m_manager.AlreadyHave(inv);
 }
 

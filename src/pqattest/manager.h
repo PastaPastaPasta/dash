@@ -70,6 +70,8 @@ public:
      *  its height, restores the ChainLock. Call once the chain is loaded. */
     void Start() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
+    /** Whether this node is still downloading the chain. */
+    [[nodiscard]] bool IsSyncing() const;
     /** Stage heights on the active chain. */
     [[nodiscard]] Stages GetStages() const;
     /** The ChainLock quorum that attests the block `pindex`, null if it cannot be computed here. */
@@ -144,6 +146,9 @@ private:
     void WriteCertificate(const CChainLockCert& cert) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     [[nodiscard]] const CBlockIndex* LookupBlock(const uint256& hash) const;
+    /** Whether the block that selects the quorum of `pindex` has been connected here, so
+     *  that its masternode list exists unless this node does not keep it. */
+    [[nodiscard]] bool WorkBlockConnected(const CBlockIndex* pindex) const;
 
     ChainstateManager& m_chainman;
     chainlock::Chainlocks& m_chainlocks;

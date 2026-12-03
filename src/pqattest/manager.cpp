@@ -63,6 +63,17 @@ Stages Manager::GetStages() const
     return pqattest::GetStages(tip, m_chainman);
 }
 
+bool Manager::WorkBlockConnected(const CBlockIndex* pindex) const
+{
+    const auto& params{m_chainman.GetConsensus().pqcl.chainlocks};
+    const int work_height{CycleHeight(params, pindex->nHeight) - WORK_DEPTH};
+    if (work_height < 0) return true;
+    const CBlockIndex* const work_block{pindex->GetAncestor(work_height)};
+    return work_block != nullptr && WITH_LOCK(::cs_main, return work_block->IsValid(BLOCK_VALID_SCRIPTS));
+}
+
+bool Manager::IsSyncing() const { return m_chainman.IsInitialBlockDownload(); }
+
 QuorumCPtr Manager::GetQuorum(const Consensus::PQQuorumParams& params, const CBlockIndex* pindex, int height) const
 {
     return m_quorums.GetQuorum(params, m_chainman.GetConsensus().pqcl.scheme, pindex, height);
@@ -261,7 +272,11 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, const uint256&
     if (pindex->nHeight != cert->nHeight) return result(Outcome::INVALID, "height does not match the block");
     if (!verified) {
         const QuorumCPtr quorum{GetQuorumForBlock(pindex)};
-        if (!quorum) return result(Outcome::IGNORED, "masternode list of the work block is not available");
+        if (!quorum) {
+            // A branch this node has not connected up to the work block yet, or a list it does not keep
+            return result(WorkBlockConnected(pindex) ? Outcome::IGNORED : Outcome::PENDING,
+                          "masternode list of the work block is not available");
+        }
         if (const CertError cert_error{pqattest::VerifyCertificate(*cert, *quorum, m_chain_id)};
             cert_error != CertError::OK) {
             return result(Outcome::INVALID, CertErrorString(cert_error));
@@ -408,7 +423,8 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::RetryPending()
     std::deque<Pending> ready;
     std::deque<Pending> waiting;
     for (auto& pending : pending_objects) {
-        (LookupBlock(pending.block_hash) != nullptr ? ready : waiting).push_back(std::move(pending));
+        const CBlockIndex* const pindex{LookupBlock(pending.block_hash)};
+        (pindex != nullptr && WorkBlockConnected(pindex) ? ready : waiting).push_back(std::move(pending));
     }
     if (!waiting.empty()) {
         LOCK(m_mutex);
