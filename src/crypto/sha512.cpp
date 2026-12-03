@@ -205,3 +205,37 @@ CSHA512& CSHA512::Reset()
     sha512::Initialize(s);
     return *this;
 }
+
+////// SHA-384
+
+CSHA384::CSHA384()
+{
+    Reset();
+}
+
+CSHA384& CSHA384::Write(const unsigned char* data, size_t len)
+{
+    m_inner.Write(data, len);
+    return *this;
+}
+
+void CSHA384::Finalize(unsigned char hash[OUTPUT_SIZE])
+{
+    unsigned char full[CSHA512::OUTPUT_SIZE];
+    m_inner.Finalize(full);
+    memcpy(hash, full, OUTPUT_SIZE);
+}
+
+CSHA384& CSHA384::Reset()
+{
+    m_inner.Reset();
+    m_inner.s[0] = 0xcbbb9d5dc1059ed8ull;
+    m_inner.s[1] = 0x629a292a367cd507ull;
+    m_inner.s[2] = 0x9159015a3070dd17ull;
+    m_inner.s[3] = 0x152fecd8f70e5939ull;
+    m_inner.s[4] = 0x67332667ffc00b31ull;
+    m_inner.s[5] = 0x8eb44a8768581511ull;
+    m_inner.s[6] = 0xdb0c2e0d64f98fa7ull;
+    m_inner.s[7] = 0x47b5481dbefa4fa4ull;
+    return *this;
+}

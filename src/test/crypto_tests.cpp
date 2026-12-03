@@ -60,6 +60,7 @@ static void TestVector(const Hasher &h, const In &in, const Out &out) {
 static void TestSHA1(const std::string &in, const std::string &hexout) { TestVector(CSHA1(), in, ParseHex(hexout));}
 static void TestSHA256(const std::string &in, const std::string &hexout) { TestVector(CSHA256(), in, ParseHex(hexout));}
 static void TestSHA512(const std::string &in, const std::string &hexout) { TestVector(CSHA512(), in, ParseHex(hexout));}
+static void TestSHA384(const std::string &in, const std::string &hexout) { TestVector(CSHA384(), in, ParseHex(hexout));}
 static void TestRIPEMD160(const std::string &in, const std::string &hexout) { TestVector(CRIPEMD160(), in, ParseHex(hexout));}
 
 static void TestHMACSHA256(const std::string &hexkey, const std::string &hexin, const std::string &hexout) {
@@ -508,6 +509,23 @@ BOOST_AUTO_TEST_CASE(hmac_sha256_testvectors) {
                    "4a",
                    "7768617420646f2079612077616e7420666f72206e6f7468696e673f",
                    "d06af337f359a2330deffb8e3cbe4b5b7aa8ca1f208528cdbd245d5dc63c4483");
+}
+
+// FIPS 180-4 example values and the NIST "abc"/empty/two-block vectors for SHA-384.
+BOOST_AUTO_TEST_CASE(sha384_testvectors) {
+    TestSHA384("",
+               "38b060a751ac96384cd9327eb1b1e36a21fdb71114be07434c0cc7bf63f6e1da"
+               "274edebfe76f65fbd51ad2f14898b95b");
+    TestSHA384("abc",
+               "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed"
+               "8086072ba1e7cc2358baeca134c825a7");
+    TestSHA384("abcdefghbcdefghicdefghijdefghijkefghijklfghijklmghijklmnhijklmno"
+               "ijklmnopjklmnopqklmnopqrlmnopqrsmnopqrstnopqrstu",
+               "09330c33f71147e83d192fc782cd1b4753111b173b3b05d22fa08086e3b0f712"
+               "fcc7c71a557e2db966c3e9fa91746039");
+    TestSHA384(std::string(1000000, 'a'),
+               "9d0e1809716474cb086e834e310a4a1ced149e9c00f248527972cec5704c2a5b"
+               "07b8b3dc38ecc4ebae97ddd87f3d8985");
 }
 
 BOOST_AUTO_TEST_CASE(hmac_sha512_testvectors) {

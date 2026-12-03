@@ -16,6 +16,8 @@ private:
     unsigned char buf[128];
     uint64_t bytes{0};
 
+    friend class CSHA384;
+
 public:
     static constexpr size_t OUTPUT_SIZE = 64;
 
@@ -24,6 +26,21 @@ public:
     void Finalize(unsigned char hash[OUTPUT_SIZE]);
     CSHA512& Reset();
     uint64_t Size() const { return bytes; }
+};
+
+/** A hasher class for SHA-384: SHA-512 with its own initial state, truncated to 48 bytes (FIPS 180-4). */
+class CSHA384
+{
+private:
+    CSHA512 m_inner;
+
+public:
+    static constexpr size_t OUTPUT_SIZE = 48;
+
+    CSHA384();
+    CSHA384& Write(const unsigned char* data, size_t len);
+    void Finalize(unsigned char hash[OUTPUT_SIZE]);
+    CSHA384& Reset();
 };
 
 #endif // BITCOIN_CRYPTO_SHA512_H
