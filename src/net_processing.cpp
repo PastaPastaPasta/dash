@@ -800,9 +800,7 @@ private:
                                const std::vector<CBlockHeader>& headers,
                                bool via_compact_block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
-    //! Whether the tip is in the exclusive stage of the P-384 deployment, in which a BLS signature authorises nothing
-    [[nodiscard]] bool IsBLSRetiredAtTip() const { return MNAuthP384State().bls_retired; }
-    //! The stage of the tip itself, as masternode authentication needs it
+    //! The stage of the tip itself, as masternode authentication needs it: from the exclusive stage a BLS signature authorises nothing
     [[nodiscard]] CMNAuth::P384State MNAuthP384State() const
     {
         if (!Consensus::P384Possible()) return {};
