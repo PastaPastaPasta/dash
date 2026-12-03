@@ -20,6 +20,7 @@
 #include <map>
 #include <ranges>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -105,9 +106,17 @@ namespace {
 const std::string DB_P384_SWITCH{"p384_switch"};
 
 GlobalMutex g_switch_mutex;
-//! Hash of a block the chain is checked after -> the first exclusive height that check or an
-//! earlier one decided, or 0. A function of the chain up to that block, so shared by all chains.
-std::map<uint256, int> g_switch_decisions GUARDED_BY(g_switch_mutex);
+//! A block the chain is checked after, with the rule it was checked by
+using SwitchCheckId = std::tuple<uint256, int, int, int, bool>;
+//! The first exclusive height that the check or an earlier one decided, or 0. A function of the
+//! chain up to that block and of the rule, so shared by all chains.
+std::map<SwitchCheckId, int> g_switch_decisions GUARDED_BY(g_switch_mutex);
+
+SwitchCheckId MakeSwitchCheckId(const CBlockIndex* pindex, const Consensus::Params& params)
+{
+    return {pindex->GetBlockHash(), params.nP384ExclusiveDelay, params.nP384SwitchPeriod, params.nP384SwitchKeyPercent,
+            params.fP384SwitchNeedsQuorums};
+}
 
 //! The height of the first block the chain is checked after
 int64_t FirstSwitchCheckHeight(int activation_height, const Consensus::Params& params)
@@ -116,16 +125,17 @@ int64_t FirstSwitchCheckHeight(int activation_height, const Consensus::Params& p
 }
 
 //! The decision recorded for a block the chain was checked after; nullopt if none was recorded
-std::optional<int> ReadSwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb)
+std::optional<int> ReadSwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params)
 {
+    const SwitchCheckId id{MakeSwitchCheckId(pindex, params)};
     {
         LOCK(g_switch_mutex);
-        if (const auto it{g_switch_decisions.find(pindex->GetBlockHash())}; it != g_switch_decisions.end()) return it->second;
+        if (const auto it{g_switch_decisions.find(id)}; it != g_switch_decisions.end()) return it->second;
     }
     int decided{0};
     if (!evodb.Read(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), decided)) return std::nullopt;
     LOCK(g_switch_mutex);
-    g_switch_decisions.emplace(pindex->GetBlockHash(), decided);
+    g_switch_decisions.emplace(id, decided);
     return decided;
 }
 } // namespace
@@ -144,7 +154,7 @@ void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList
 
     int decided{0};
     if (pindex->nHeight - period >= first) {
-        decided = ReadSwitchDecision(pindex->GetAncestor(pindex->nHeight - period), evodb).value_or(0);
+        decided = ReadSwitchDecision(pindex->GetAncestor(pindex->nHeight - period), evodb, params).value_or(0);
     }
     if (decided == 0 && EvaluateP384Switch(mn_list, pindex, quorum_block_processor, params).passed) {
         decided = pindex->nHeight + 1 + period;
@@ -152,7 +162,7 @@ void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList
     }
     evodb.Write(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), decided);
     LOCK(g_switch_mutex);
-    g_switch_decisions.insert_or_assign(pindex->GetBlockHash(), decided);
+    g_switch_decisions.insert_or_assign(MakeSwitchCheckId(pindex, params), decided);
 }
 
 std::optional<int> GetP384ExclusiveHeight(const CBlockIndex* pindexTip, const ChainstateManager& chainman)
@@ -170,7 +180,7 @@ std::optional<int> GetP384ExclusiveHeight(const CBlockIndex* pindexTip, const Ch
     // The newest block at or below the tip that the chain is checked after carries the decision
     // of every check up to it. A block that was never connected has none, and decides nothing.
     const CBlockIndex* const checked{pindexTip->GetAncestor(pindexTip->nHeight - static_cast<int>((pindexTip->nHeight - first) % period))};
-    const auto decided{ReadSwitchDecision(checked, *evo->evodb)};
+    const auto decided{ReadSwitchDecision(checked, *evo->evodb, params)};
     return !decided || *decided == 0 ? std::nullopt : decided;
 }
 

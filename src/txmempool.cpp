@@ -1364,6 +1364,24 @@ void CTxMemPool::removeProTxConflicts(const CTransaction& tx, const CDeterminist
                 removeRecursive(mapTx.find(conflict_hash)->GetTx(), MemPoolRemovalReason::CONFLICT);
             }
         }
+        // This masternode's P-384 key has changed. What its old key authorised, or the lack of a
+        // key allowed, may not be valid any more: another key transaction, a service update, a
+        // revocation. They are dropped rather than left to make a block template invalid.
+        std::vector<uint256> outdated;
+        for (auto its = mapProTxRefs.equal_range(opt_proTx->proTxHash); its.first != its.second; ++its.first) {
+            const auto txit{mapTx.find(its.first->second)};
+            if (txit == mapTx.end() || its.first->second == tx_hash) continue;
+            const uint16_t type{txit->GetTx().nType};
+            if (type == TRANSACTION_PROVIDER_UPDATE_P384_KEY || type == TRANSACTION_PROVIDER_UPDATE_SERVICE ||
+                type == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
+                outdated.push_back(its.first->second);
+            }
+        }
+        for (const uint256& outdated_hash : outdated) {
+            if (const auto txit{mapTx.find(outdated_hash)}; txit != mapTx.end()) {
+                removeRecursive(txit->GetTx(), MemPoolRemovalReason::CONFLICT);
+            }
+        }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_SHARE) {
         const auto opt_proTx = GetTxPayload<CProUpShareTx>(tx);
         if (!opt_proTx) {
