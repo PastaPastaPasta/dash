@@ -13,6 +13,8 @@ block after the freeze height that mixes, in the order of random fees,
   the same masternodes: a new operator key, a new voting address, a revocation, a
   service update, a spend of the collateral, a registration on a collateral in use,
   and for shared masternodes a registrar update, a share update and a dissolution.
+  Each of these kinds is mined ahead of a replacement of the same masternode's key at
+  least once.
 
 Before that, a slot whose key changed in the last blocks before the freeze height (the
 contest window) is frozen empty, and a slot that changed a block earlier keeps its key.
@@ -96,9 +98,11 @@ class PQCLFreezeTest(PQCLTestFramework):
         while self.nodes[0].getblockcount() < height:
             self.mine(min(40, height - self.nodes[0].getblockcount()), nodes)
 
-    def random_fee(self):
-        """Fee rates over two orders of magnitude: miners order a block by them."""
-        self.nodes[0].settxfee(Decimal(random.choice([2, 5, 10, 20, 50, 100, 200])) / 100000)
+    def set_fee(self, place=None):
+        """Fee rates over two orders of magnitude: miners order a block by them. `place` puts a
+        transaction ahead of ("first") or behind ("last") every transaction with a random fee."""
+        duffs_per_byte = {"first": 400, "last": 1}.get(place) or random.choice([2, 5, 10, 20, 50, 100, 200])
+        self.nodes[0].settxfee(Decimal(duffs_per_byte) / 100000)
 
     def register_shared(self, n):
         node0 = self.nodes[0]
@@ -118,6 +122,11 @@ class PQCLFreezeTest(PQCLTestFramework):
         node0 = self.nodes[0]
         key = node0.pqcl("keygen", self.options.scheme, 10)
         return key["keyId"], node0.pqcl("registration", holder.proTxHash, key["keyId"])["registration"]
+
+    def tenures(self, node, height):
+        """Since when each key of a masternode holds its slot (of entries that are masternodes)."""
+        return {entry["proTxHash"]: [(key["keyId"], key["registeredHeight"]) for key in entry["state"]["attestationKeys"]]
+                for entry in node.protx("list", "registered", True, height) if entry["state"].get("attestationKeys")}
 
     def slots(self, node, height):
         """Attester slots by masternode: of masternodes and of holders that are masternodes no more."""
@@ -144,11 +153,13 @@ class PQCLFreezeTest(PQCLTestFramework):
         differing = [height for height in range(first, last + 1) if self.fingerprint(node, height) != reference[height]]
         assert_equal(differing, [])
 
-    def act(self, holder, action):
+    def act(self, holder, action, place):
         """One transaction of an operator, owner, share-owner or collateral key about the masternode."""
         node0 = self.nodes[0]
         fee = self.fee_addr
-        self.random_fee()
+        self.set_fee(place)
+        # The two whose fee is an amount: about 200 and 400 bytes
+        own_fee = 200000 if place == "first" else random.randint(2000, 60000)
         self.service_count += 1
         service = f"127.0.1.{self.service_count}:{SERVICE_PORT}"
         if action == "operator_key":
@@ -175,12 +186,12 @@ class PQCLFreezeTest(PQCLTestFramework):
         if action == "share":
             return node0.protx("shared_update_share", holder.proTxHash, 0, node0.getnewaddress(), fee), None
         if action == "dissolve":
-            return (node0.protx("shared_dissolve", holder.proTxHash, 0, random.randint(2000, 100000)),
+            return (node0.protx("shared_dissolve", holder.proTxHash, 0, own_fee),
                     lambda: setattr(holder, "listed", False))
         mn = holder.mn
         if action == "spend":
             spend = node0.createrawtransaction([{"txid": mn.collateral_txid, "vout": mn.collateral_vout}],
-                                               {node0.getnewaddress(): mn.get_collateral_value() - Decimal(random.randint(500, 60000)) / COIN})
+                                               {node0.getnewaddress(): mn.get_collateral_value() - Decimal(own_fee) / COIN})
             return (node0.sendrawtransaction(node0.signrawtransactionwithwallet(spend)["hex"]),
                     lambda: setattr(holder, "listed", False))
         assert_equal(action, "reuse")
@@ -194,18 +205,21 @@ class PQCLFreezeTest(PQCLTestFramework):
         height = parent + 1
         before = self.slots(node0, parent)
         seated = [holder for holder in holders if holder.proTxHash in before]
-        own, other, expected, after_block, summary = {}, {}, dict(before), [], []
+        own, other, kinds, expected, after_block, summary = {}, {}, {}, dict(before), [], []
         for holder in random.sample(seated, min(len(seated), random.randint(3, 6))):
             key_action = random.choice(5 * ["replace"] + ["exit"] + 2 * [None])
             actions = holder.actions()
             action = random.choice(actions) if actions and (key_action is None or random.random() < 0.8) else None
-            # Every kind of transaction meets a replacement of the key at least once
+            # Every kind of transaction is to come ahead of a replacement of the key in a block
+            # at least once: until it has, its fee puts it first and the replacement last
             unmet = sorted(self.unmet & set(actions))
             if unmet:
                 key_action, action = "replace", random.choice(unmet)
-                self.unmet.discard(action)
+            places = ("last", "first") if action in self.unmet and key_action == "replace" else (None, None)
             if key_action is None and action is None:
                 key_action = "replace"
+            if action:
+                kinds[holder.proTxHash] = (action, key_action)
 
             def by_key():
                 if key_action == "replace":
@@ -218,14 +232,14 @@ class PQCLFreezeTest(PQCLTestFramework):
                     del expected[holder.proTxHash]
                 else:
                     return
-                self.random_fee()
+                self.set_fee(places[0])
                 own[holder.proTxHash] = node0.protx("pqcl_register", holder.proTxHash, registration, authorization,
                                                     self.fee_addr)
 
             def by_other_keys():
                 if action is None:
                     return
-                other[holder.proTxHash], then = self.act(holder, action)
+                other[holder.proTxHash], then = self.act(holder, action, places[1])
                 if then:
                     after_block.append(then)
 
@@ -246,6 +260,7 @@ class PQCLFreezeTest(PQCLTestFramework):
         alone_block = self.generate(control, 1, sync_fun=self.no_op)[0]
         assert_equal(sorted(self.block_txids(control, alone_block)), sorted(own.values()))
         alone = self.slots(control, height)
+        alone_since = self.tenures(control, height)
         control.invalidateblock(alone_block)
 
         # And with everything else around it
@@ -253,8 +268,13 @@ class PQCLFreezeTest(PQCLTestFramework):
         order = self.block_txids(node0, mixed)
         assert_equal(sorted(order), sorted(txids))
         assert_equal(control.submitblock(node0.getblock(mixed, 0)), None)
-        overtaken = sum(order.index(other[pro_tx_hash]) < order.index(own[pro_tx_hash])
-                        for pro_tx_hash in own if pro_tx_hash in other)
+        overtaken = 0
+        for pro_tx_hash in set(own) & set(other):
+            if order.index(other[pro_tx_hash]) < order.index(own[pro_tx_hash]):
+                overtaken += 1
+                kind, key_action = kinds[pro_tx_hash]
+                if key_action == "replace":
+                    self.unmet.discard(kind)
         self.log.info(f"  block {height}: {'; '.join(summary)}; the other key came first for {overtaken} of "
                       f"{len(set(own) & set(other))} masternodes with both")
 
@@ -262,6 +282,13 @@ class PQCLFreezeTest(PQCLTestFramework):
         for node in self.nodes:
             assert_equal(node.getbestblockhash(), mixed)
             assert_equal(self.slots(node, height), alone)
+            # And each key since the same height, where both blocks still list the masternode
+            since = self.tenures(node, height)
+            for pro_tx_hash in set(since) & set(alone_since):
+                assert_equal(since[pro_tx_hash], alone_since[pro_tx_hash])
+        for pro_tx_hash in own:
+            if pro_tx_hash in alone_since and expected.get(pro_tx_hash) != before[pro_tx_hash]:
+                assert_equal(alone_since[pro_tx_hash], [(expected[pro_tx_hash][0], height)])
         for then in after_block:
             then()
         return len(own), len(other), overtaken
@@ -342,7 +369,7 @@ class PQCLFreezeTest(PQCLTestFramework):
                       f"{status['departedAttesters']} of them by holders that are masternodes no more")
         assert_greater_than(own, ROUNDS)
         assert_greater_than(other, ROUNDS)
-        assert_greater_than(overtaken, 0)
+        # Every kind of transaction of another key was mined ahead of a replacement of the key
         assert_equal(self.unmet, set())
 
         self.log.info("The node that connected the blocks, one that restarts and one that rebuilds agree on every list")

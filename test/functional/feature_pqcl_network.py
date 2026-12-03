@@ -404,10 +404,17 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_raises_rpc_error(-1, "bad-proupatt-auth-type", node0.protx, "pqcl_register", rotating.proTxHash,
                                 registration, by_old_key, self.fee_addr)
         node0.protx("pqcl_register", rotating.proTxHash, registration, rotating.keyOperator, self.fee_addr)
-        self.log.info("One registration per masternode waits in the mempool")
+        self.log.info("One registration per slot waits in the mempool")
         _, second_registration = self.new_registration(rotating)
         assert_raises_rpc_error(-26, "protx-dup", node0.protx, "pqcl_register", rotating.proTxHash,
                                 second_registration, rotating.keyOperator, self.fee_addr)
+        # The masternode's slot of the other scheme is another slot
+        other_scheme = "xmss" if self.options.scheme == "mldsa65" else "mldsa65"
+        other_key = rotating.get_node(self).pqcl("keygen", other_scheme, 10)
+        other_registration = rotating.get_node(self).pqcl("registration", rotating.proTxHash, other_key["keyId"])["registration"]
+        other_slot = node0.protx("pqcl_register", rotating.proTxHash, other_registration, rotating.keyOperator,
+                                 self.fee_addr, False)
+        assert node0.testmempoolaccept([other_slot])[0]["allowed"]
         self.mine_transactions()
         assert_equal(self.registered_key(rotating)["keyId"], new_key["keyId"])
         keys[rotating.proTxHash] = new_key
@@ -490,9 +497,20 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.sync_blocks()
 
         self.log.info("From the freeze on only the key in the slot authorises its successor")
+        second = self.mninfo[1]
+        # A registration by operator key that still waits when the freeze comes can never be
+        # mined. It leaves the mempool with the freeze: it must not keep the slot from what the
+        # key in it signs.
+        _, late_registration = self.new_registration(second)
+        late = node0.protx("pqcl_register", second.proTxHash, late_registration, second.keyOperator, self.fee_addr)
+        self.mine_to(FREEZE_HEIGHT - 2)
+        assert late in node0.getrawmempool()
+        # The block below the freeze height is the last that leaves room for it
+        self.mine_to(FREEZE_HEIGHT - 1)
+        for node in (node0, plain):
+            assert late not in node.getrawmempool()
         self.mine_to(FREEZE_HEIGHT)
         assert node0.pqcl("status")["frozen"]
-        second = self.mninfo[1]
         frozen_key, frozen_registration = self.new_registration(second)
         assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", second.proTxHash,
                                 frozen_registration, second.keyOperator, self.fee_addr)
@@ -706,6 +724,27 @@ class PQCLNetworkTest(PQCLTestFramework):
                     departed.get_node(self).pqcl("authorize", registration), self.fee_addr)
         self.mine_transactions()
         keys[departed.proTxHash] = expiring_key
+
+        self.log.info("What a key signed while it held its slot before does not apply when it holds it again")
+        first_key = keys[reassigned.proTxHash]
+        signer = reassigned.get_node(self)
+        _, to_another = self.new_registration(reassigned)
+        from_first_tenure = signer.pqcl("authorize", to_another, node0.getblockcount() + 400)
+        for make_registration in (
+                lambda: self.new_registration(reassigned)[1],
+                lambda: signer.pqcl("registration", reassigned.proTxHash, first_key["keyId"])["registration"]):
+            registration = make_registration()
+            node0.protx("pqcl_register", reassigned.proTxHash, registration, signer.pqcl("authorize", registration),
+                        self.fee_addr)
+            self.mine_transactions()
+        # The key is back in its slot, since another height
+        back = self.registered_key(reassigned)
+        assert_equal((back["keyId"], back["registeredHeight"]), (first_key["keyId"], node0.getblockcount()))
+        assert_raises_rpc_error(-1, "bad-proupatt-auth", node0.protx, "pqcl_register", reassigned.proTxHash,
+                                to_another, from_first_tenure, self.fee_addr)
+        again = node0.protx("pqcl_register", reassigned.proTxHash, to_another, signer.pqcl("authorize", to_another),
+                            self.fee_addr, False)
+        assert node0.testmempoolaccept([again])[0]["allowed"]
 
         self.log.info("A masternode registered after the freeze gets no seat")
         newcomer = self.dynamically_prepare_masternode(len(self.nodes) + 2)
