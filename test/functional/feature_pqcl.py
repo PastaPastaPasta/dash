@@ -191,6 +191,18 @@ class PQCLTest(PQCLTestFramework):
         assert not node0.verifychainlock(locked, cert["hex"][:-2] + ("00" if cert["hex"][-2:] != "00" else "01"))
         assert_equal(node0.submitchainlock(locked, ZERO_SIG, locked_height), locked_height)
 
+        self.log.info("BLS quorums still form after enforcement, and sign")
+        quorum_hash = self.mine_quorum()
+        assert_greater_than(node0.quorum("info", 100, quorum_hash)["height"], enforcement)
+        request_id, msg_hash = "33" * 32, "44" * 32
+        for mn in self.mninfo:
+            mn.get_node(self).quorum("sign", 100, request_id, msg_hash, quorum_hash)
+        self.wait_for_recovered_sig(request_id, msg_hash)
+        rec_sig = self.mninfo[0].get_node(self).quorum("getrecsig", 100, request_id, msg_hash)
+        assert_equal(rec_sig["quorumHash"], quorum_hash)
+        assert node0.quorum("verify", 100, request_id, msg_hash, rec_sig["sig"], quorum_hash)
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+
         self.log.info("Invalid certificates are rejected")
         good = node0.pqcl("getcert")
         mangled = good["hex"][:-2] + ("00" if good["hex"][-2:] != "00" else "01")
