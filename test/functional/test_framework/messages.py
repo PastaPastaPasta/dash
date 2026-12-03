@@ -66,6 +66,8 @@ MSG_GOVERNANCE_OBJECT = 17
 MSG_GOVERNANCE_OBJECT_VOTE = 18
 MSG_CMPCT_BLOCK = 20
 MSG_ASSET_UNLOCK = 34
+MSG_PQCL_ATT = 130
+MSG_PQCL_CERT = 131
 MSG_TYPE_MASK = 0xffffffff >> 2
 
 FILTER_TYPE_BASIC = 0
@@ -414,6 +416,8 @@ class CInv:
         MSG_GOVERNANCE_OBJECT_VOTE: "Governance Vote",
         MSG_CMPCT_BLOCK: "CompactBlock",
         MSG_ASSET_UNLOCK: "Asset Unlock",
+        MSG_PQCL_ATT: "Attestation",
+        MSG_PQCL_CERT: "ChainLock Certificate",
     }
 
     def __init__(self, t=0, h=0):
@@ -2525,6 +2529,89 @@ class msg_isdlock:
     def __repr__(self):
         return "msg_isdlock(nVersion=%d, inputs=%s, txid=%064x, cycleHash=%064x)" % \
                (self.nVersion, repr(self.inputs), self.txid, self.cycleHash)
+
+
+class msg_pqclatt:
+    """One masternode's post-quantum attestation of a block."""
+    __slots__ = ("height", "blockHash", "proTxHash", "scheme", "sig")
+    msgtype = b"pqclatt"
+
+    def __init__(self, height=-1, blockHash=0, proTxHash=0, scheme=0, sig=b""):
+        self.height = height
+        self.blockHash = blockHash
+        self.proTxHash = proTxHash
+        self.scheme = scheme
+        self.sig = sig
+
+    def deserialize(self, f):
+        self.height = int.from_bytes(f.read(4), "little", signed=True)
+        self.blockHash = deser_uint256(f)
+        self.proTxHash = deser_uint256(f)
+        self.scheme = int.from_bytes(f.read(1), "little")
+        self.sig = deser_string(f)
+
+    def serialize(self):
+        r = b""
+        r += self.height.to_bytes(4, "little", signed=True)
+        r += ser_uint256(self.blockHash)
+        r += ser_uint256(self.proTxHash)
+        r += self.scheme.to_bytes(1, "little")
+        r += ser_string(self.sig)
+        return r
+
+    def calc_sha256(self):
+        return uint256_from_str(hash256(self.serialize()))
+
+    def __repr__(self):
+        return "msg_pqclatt(height=%d, blockHash=%064x, proTxHash=%064x, scheme=%d)" % \
+               (self.height, self.blockHash, self.proTxHash, self.scheme)
+
+
+class msg_pqclcert:
+    """A ChainLock as a certificate of attestations. `signers` has one bool per quorum member."""
+    __slots__ = ("version", "scheme", "height", "blockHash", "signers", "sigs")
+    msgtype = b"pqclcert"
+
+    def __init__(self, scheme=0, height=-1, blockHash=0, signers=None, sigs=None):
+        self.version = 1
+        self.scheme = scheme
+        self.height = height
+        self.blockHash = blockHash
+        self.signers = signers if signers is not None else []
+        self.sigs = sigs if sigs is not None else []
+
+    def deserialize(self, f):
+        self.version = int.from_bytes(f.read(1), "little")
+        self.scheme = int.from_bytes(f.read(1), "little")
+        self.height = int.from_bytes(f.read(4), "little", signed=True)
+        self.blockHash = deser_uint256(f)
+        count = deser_compact_size(f)
+        bits = f.read((count + 7) // 8)
+        self.signers = [bool(bits[i // 8] & (1 << (i % 8))) for i in range(count)]
+        self.sigs = [deser_string(f) for _ in range(sum(self.signers))]
+
+    def serialize(self):
+        r = b""
+        r += self.version.to_bytes(1, "little")
+        r += self.scheme.to_bytes(1, "little")
+        r += self.height.to_bytes(4, "little", signed=True)
+        r += ser_uint256(self.blockHash)
+        r += ser_compact_size(len(self.signers))
+        bits = bytearray((len(self.signers) + 7) // 8)
+        for i, signer in enumerate(self.signers):
+            if signer:
+                bits[i // 8] |= 1 << (i % 8)
+        r += bytes(bits)
+        for sig in self.sigs:
+            r += ser_string(sig)
+        return r
+
+    def calc_sha256(self):
+        return uint256_from_str(hash256(self.serialize()))
+
+    def __repr__(self):
+        return "msg_pqclcert(scheme=%d, height=%d, blockHash=%064x, signers=%d/%d)" % \
+               (self.scheme, self.height, self.blockHash, sum(self.signers), len(self.signers))
 
 
 class msg_qsigrec:

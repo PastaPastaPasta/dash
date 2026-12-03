@@ -149,6 +149,8 @@ private:
     /** Whether the block that selects the quorum of `pindex` has been connected here, so
      *  that its masternode list exists unless this node does not keep it. */
     [[nodiscard]] bool WorkBlockConnected(const CBlockIndex* pindex) const;
+    [[nodiscard]] bool WorkBlockConnected(const Consensus::PQQuorumParams& params, const CBlockIndex* pindex,
+                                          int height) const;
 
     ChainstateManager& m_chainman;
     chainlock::Chainlocks& m_chainlocks;

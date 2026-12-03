@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Dash Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""What the tests of ChainLock certificates (deployment "pqcl") share."""
+
+from test_framework.test_framework import BitcoinTestFramework, DashTestFramework
+from test_framework.util import assert_equal, assert_raises_rpc_error
+
+ZERO_SIG = "00" * 96
+
+
+class PQCLTestFramework(DashTestFramework):
+    #: Blocks one attestation quorum serves; a test sets it to what it passes in -pqclparams
+    CYCLE = 8
+
+    def set_test_params(self):
+        """Tests using this framework must override this method."""
+        raise NotImplementedError
+
+    def run_test(self):
+        """Tests using this framework must override this method."""
+        raise NotImplementedError
+
+    def add_options(self, parser):
+        self.add_wallet_options(parser)
+        parser.add_argument("--scheme", dest="scheme", default="mldsa65", choices=["mldsa65", "xmss"],
+                            help="Signature scheme of the certificates (default: %(default)s)")
+
+    def skip_test_if_missing_module(self):
+        self.skip_if_no_wallet()
+
+    def plain_node(self):
+        mn_indices = {mn.nodeIdx for mn in self.mninfo}
+        return next(node for i, node in enumerate(self.nodes) if i != 0 and i not in mn_indices)
+
+    def mine(self, count=1, nodes=None, miner=None):
+        """Mine on node 0 (or `miner`) and wait for the given nodes (default: all) to have the tip."""
+        self.bump_mocktime(count, nodes=nodes)
+        return self.generate(miner or self.nodes[0], count, sync_fun=lambda: self.sync_blocks(nodes))
+
+    def connect_running(self, a, b):
+        """connect_nodes() of the Dash framework talks to every masternode, also a stopped one."""
+        BitcoinTestFramework.connect_nodes(self, a, b)
+
+    def mine_transactions(self, nodes=None):
+        """Mine what is in the mempool. With ChainLocks on, miners leave out transactions that
+        are neither InstantSend-locked nor ten minutes old."""
+        self.bump_mocktime(10 * 60 + 1, nodes=nodes)
+        block_hash = self.mine(1, nodes)[0]
+        assert_equal(self.nodes[0].getrawmempool(), [])
+        return block_hash
+
+    def new_registration(self, mn, start_height=None):
+        """Generate a key on the masternode and its registration. Returns (key, registration hex)."""
+        node = mn.get_node(self)
+        key = node.pqcl("keygen", self.options.scheme, 10)
+        args = [mn.proTxHash, key["keyId"]] + ([start_height] if start_height is not None else [])
+        return key, node.pqcl("registration", *args)["registration"]
+
+    def register_key(self, mn, expect_error=None):
+        """Generate a key on the masternode, register it from the controller wallet with the operator key."""
+        key, registration = self.new_registration(mn)
+        if expect_error is not None:
+            assert_raises_rpc_error(-1, expect_error, self.nodes[0].protx, "pqcl_register", mn.proTxHash,
+                                    registration, mn.keyOperator, self.fee_addr)
+            return key
+        self.nodes[0].protx("pqcl_register", mn.proTxHash, registration, mn.keyOperator, self.fee_addr)
+        return key
+
+    def registered_key(self, mn, node=None):
+        keys = (node or self.nodes[0]).protx("info", mn.proTxHash)["state"].get("attestationKeys", [])
+        return next((key for key in keys if key["scheme"] == self.options.scheme), None)
+
+    def wait_for_cert(self, block_hash, nodes=None, timeout=30):
+        height = self.nodes[0].getblock(block_hash)["height"]
+
+        def has_cert(node):
+            try:
+                return node.pqcl("getcert", height)["blockHash"] == block_hash
+            except Exception:
+                return False
+        for node in nodes or self.nodes:
+            self.wait_until(lambda: has_cert(node), timeout=timeout)
+
+    def mine_until_attested(self, nodes=None, max_blocks=None):
+        """Mine until a block gets a certificate; return its hash. The first tip after a signer
+        first holds a quorum seat is not attested (its restart floor), so this may take a few."""
+        for _ in range(max_blocks or 4 * self.CYCLE):
+            block_hash = self.mine(1, nodes)[0]
+            try:
+                self.wait_for_cert(block_hash, nodes, timeout=4)
+                return block_hash
+            except AssertionError:
+                continue
+        raise AssertionError("no certificate formed")

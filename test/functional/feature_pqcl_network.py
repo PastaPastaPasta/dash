@@ -1,0 +1,440 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 The Dash Core developers
+# Distributed under the MIT software license, see the accompanying
+# file COPYING or http://www.opensource.org/licenses/mit-license.php.
+"""ChainLock certificates (deployment "pqcl") against what a live network does to them.
+
+One run per signature scheme (--scheme=mldsa65 or --scheme=xmss), activated at a
+fixed height with -pqclactivationheight:
+
+- a reorganisation across the activation height takes the registrations of the
+  abandoned branch with it, and they can be mined again;
+- peers that send unrequested, invalid or undecodable attestations and
+  certificates are scored and dropped;
+- keys are rotated with the operator key before the freeze and only with the
+  key they replace after it; changing the operator key clears the keys before
+  the freeze and keeps them after it;
+- XMSS keys that run out of leaves drop out of the quorum, and their management
+  leaves still authorise their successors;
+- a node that syncs from the genesis block afterwards agrees on the masternode
+  list and learns the ChainLock.
+"""
+
+from io import BytesIO
+
+from test_framework.messages import (
+    CInv,
+    MSG_PQCL_ATT,
+    MSG_PQCL_CERT,
+    msg_generic,
+    msg_inv,
+    msg_pqclatt,
+    msg_pqclcert,
+)
+from test_framework.p2p import P2PInterface
+from test_framework.pqcl import PQCLTestFramework, ZERO_SIG
+from test_framework.util import (
+    assert_equal,
+    assert_greater_than,
+    assert_raises_rpc_error,
+    force_finish_mnsync,
+    initialize_datadir,
+)
+
+QUORUM_SIZE = 4
+THRESHOLD = 3
+CYCLE = 8
+ACTIVATION = 330
+ENFORCE_DELAY = 48
+FREEZE_DELAY = 96
+XMSS_HEIGHTS = 1024 - 16
+
+
+class ObjectPeer(P2PInterface):
+    def __init__(self):
+        super().__init__()
+        self.requested = set()
+
+    def on_getdata(self, message):
+        for inv in message.inv:
+            self.requested.add(inv.hash)
+
+
+class PQCLNetworkTest(PQCLTestFramework):
+    CYCLE = CYCLE
+
+    def set_test_params(self):
+        # node 0: controller and miner. node 1: a plain full node. 5 masternodes. A node 7 joins late.
+        self.set_dash_test_params(7, 5)
+
+    def setup_network(self):
+        self.pqcl_args = [
+            f"-pqclactivationheight={ACTIVATION}",
+            f"-pqclparams={self.options.scheme}:{QUORUM_SIZE}:{THRESHOLD}:{CYCLE}:{ENFORCE_DELAY}:{FREEZE_DELAY}",
+            "-debug=pqcl", "-debug=chainlocks",
+        ]
+        for args in self.extra_args:
+            args.extend(self.pqcl_args)
+        super().setup_network()
+
+    def mine_to(self, height, nodes=None):
+        count = height - self.nodes[0].getblockcount()
+        assert_greater_than(count + 1, 0)
+        while count > 0:
+            step = min(count, 40)
+            self.mine(step, nodes)
+            count -= step
+
+    def offer(self, node, peer, message, inv_type, expected_log):
+        """Announce an object, wait to be asked for it, deliver it."""
+        object_hash = message.calc_sha256()
+        with node.assert_debug_log(expected_log):
+            peer.send_message(msg_inv([CInv(inv_type, object_hash)]))
+            peer.wait_until(lambda: object_hash in peer.requested)
+            peer.send_message(message)
+            if peer.is_connected:
+                try:
+                    peer.sync_with_ping()
+                except (AssertionError, IOError):
+                    pass
+
+    def run_test(self):
+        node0 = self.nodes[0]
+        plain = self.plain_node()
+        for i in range(2, len(self.nodes)):
+            self.connect_nodes(i, plain.index)
+
+        self.fee_addr = node0.getnewaddress()
+        for _ in range(20):
+            node0.sendtoaddress(self.fee_addr, 1)
+        self.mine(1)
+        node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
+        node0.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0)
+        self.wait_for_sporks_same()
+        self.mine_quorum()
+        self.wait_for_chainlocked_block_all_nodes(self.mine(1)[0])
+
+        self.log.info("Before the activation height the deployment is known and inactive")
+        assert_equal(node0.getdeploymentinfo()["deployments"]["pqcl"],
+                     {"type": "buried", "active": False, "height": ACTIVATION})
+        assert_greater_than(ACTIVATION - 8, node0.getblockcount())
+        assert_equal(node0.pqcl("status")["stages"],
+                     {"activationHeight": ACTIVATION, "enforcementHeight": ACTIVATION + ENFORCE_DELAY,
+                      "freezeHeight": ACTIVATION + FREEZE_DELAY})
+        self.mine_to(ACTIVATION - 4)
+        assert not node0.pqcl("status")["active"]
+
+        self.log.info("A branch that crosses the activation height and registers keys is abandoned for a ChainLocked one")
+        others = self.nodes[1:]
+        self.isolate_node(0)
+        self.bump_mocktime(1, nodes=[node0])
+        self.generate(node0, 4, sync_fun=self.no_op)
+        assert_equal(node0.getblockcount(), ACTIVATION)
+        assert node0.pqcl("status")["active"]
+        keys = {}
+        registrations = []
+        for mn in self.mninfo:
+            keys[mn.proTxHash], registration = self.new_registration(mn)
+            registrations.append(node0.protx("pqcl_register", mn.proTxHash, registration, mn.keyOperator, self.fee_addr))
+        self.bump_mocktime(10 * 60 + 1, nodes=[node0])
+        abandoned = self.generate(node0, 1, sync_fun=self.no_op)[0]
+        assert_equal(node0.getrawmempool(), [])
+        assert_equal(node0.pqcl("status")["registeredKeys"], len(self.mninfo))
+        for mn in self.mninfo:
+            assert_equal(self.registered_key(mn)["keyId"], keys[mn.proTxHash]["keyId"])
+
+        self.bump_mocktime(1, nodes=others)
+        locked = self.generate(plain, 2, sync_fun=lambda: self.sync_blocks(others))[-1]
+        for node in others:
+            self.wait_for_chainlocked_block(node, locked)
+        assert not plain.pqcl("status")["active"]
+        self.reconnect_isolated_node(0, plain.index)
+        for mn in self.mninfo:
+            self.connect_nodes(mn.nodeIdx, 0)
+        # A node learns of a ChainLock it missed with the next one (see the devnet harness notes)
+        self.bump_mocktime(1)
+        tip = self.generate(plain, 1, sync_fun=self.no_op)[0]
+        self.wait_until(lambda: node0.getbestblockhash() == tip, timeout=30)
+        self.sync_blocks()
+        assert_equal(node0.getblockcount(), ACTIVATION - 1)
+        assert_equal(node0.getblock(abandoned)["confirmations"], -1)
+        assert_equal(node0.pqcl("status")["registeredKeys"], 0)
+        for mn in self.mninfo:
+            assert self.registered_key(mn) is None
+        self.log.info("Its registrations left the mempool on the way down; sent again, they are mined at the activation height")
+        # The node stood below the activation height before it had the blocks of the locked branch
+        assert not set(node0.getrawmempool()) & set(registrations)
+        assert_equal(node0.getdeploymentinfo()["deployments"]["pqcl"]["active"], True)
+        for txid in registrations:
+            assert_equal(node0.sendrawtransaction(node0.gettransaction(txid)["hex"]), txid)
+        self.sync_mempools()
+        first_active = self.mine_transactions()
+        assert_equal(node0.getblock(first_active)["height"], ACTIVATION)
+        for node in (node0, plain):
+            assert_equal(node.pqcl("status")["registeredKeys"], len(self.mninfo))
+            for mn in self.mninfo:
+                assert_equal(self.registered_key(mn, node)["keyId"], keys[mn.proTxHash]["keyId"])
+
+        self.log.info("Certificates form; four of the five masternodes hold a seat in each cycle")
+        self.mine(2 * CYCLE)
+        attested = self.mine_until_attested()
+        quorum = node0.pqcl("quorum")
+        assert quorum["valid"]
+        members = [m["proTxHash"] for m in quorum["members"]]
+        assert_equal(len(set(members)), QUORUM_SIZE)
+        assert set(members) < {mn.proTxHash for mn in self.mninfo}
+
+        self.log.info("With two members offline no certificate forms: a peer's forgeries are all there is")
+        stopped = [mn for mn in self.mninfo if mn.proTxHash in members][:2]
+        for mn in stopped:
+            self.stop_node(mn.nodeIdx)
+        stopped_indices = {mn.nodeIdx for mn in stopped}
+        online = [n for i, n in enumerate(self.nodes) if i not in stopped_indices]
+        # A block in the cycle of the certificate that will be forged for it
+        while (node0.getblockcount() + 1) // CYCLE != node0.getblock(attested)["height"] // CYCLE:
+            attested = None
+            self.mine(1, online)
+        if attested is None:
+            # The stopped members were needed: go on with the last certificate there is
+            pass
+        good = node0.pqcl("getcert")
+        unlocked = self.mine(1, online)[0]
+        unlocked_height = node0.getblock(unlocked)["height"]
+        assert_raises_rpc_error(-1, "No certificate found", node0.pqcl, "getcert", unlocked_height)
+
+        def forged():
+            cert = msg_pqclcert()
+            cert.deserialize(BytesIO(bytes.fromhex(good["hex"])))
+            cert.height = unlocked_height
+            cert.blockHash = int(unlocked, 16)
+            return cert
+
+        peer = node0.add_p2p_connection(ObjectPeer())
+        valid = msg_pqclcert()
+        valid.deserialize(BytesIO(bytes.fromhex(good["hex"])))
+        assert_equal(valid.serialize().hex(), good["hex"])
+        with node0.assert_debug_log(["unrequested pqclcert"]):
+            peer.send_message(valid)
+            peer.sync_with_ping()
+        # The signatures of another block
+        self.offer(node0, peer, forged(), MSG_PQCL_CERT, ["invalid CChainLockCert", "bad-signature"])
+        cert = forged()
+        dropped = cert.signers.index(True)
+        cert.signers[dropped] = False
+        del cert.sigs[0]
+        while sum(cert.signers) >= THRESHOLD:
+            cert.signers[cert.signers.index(True)] = False
+            del cert.sigs[0]
+        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "below-threshold"])
+        cert = forged()
+        cert.signers.append(False)
+        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "malformed"])
+        cert = forged()
+        cert.scheme = 3 - cert.scheme
+        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "wrong-scheme"])
+        cert = forged()
+        cert.sigs[0] = cert.sigs[0][:-1]
+        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "bad-signature"])
+        peer.wait_for_disconnect()
+        assert_raises_rpc_error(-1, "No certificate found", node0.pqcl, "getcert", unlocked_height)
+
+        self.log.info("The same for attestations")
+        peer = node0.add_p2p_connection(ObjectPeer())
+        member = int(node0.pqcl("quorum", unlocked_height)["members"][0]["proTxHash"], 16)
+        scheme_id = good["schemeId"]
+        sig_size = len(valid.sigs[0])
+        attestation = msg_pqclatt(unlocked_height, int(unlocked, 16), member, scheme_id, b"\x05" * sig_size)
+        with node0.assert_debug_log(["unrequested pqclatt"]):
+            peer.send_message(attestation)
+            peer.sync_with_ping()
+        self.offer(node0, peer, attestation, MSG_PQCL_ATT, ["invalid CAttestation", "bad-signature"])
+        # A real signature by a member, on another block
+        self.offer(node0, peer, msg_pqclatt(unlocked_height, int(unlocked, 16), member, scheme_id, valid.sigs[0]),
+                   MSG_PQCL_ATT, ["invalid CAttestation", "bad-signature"])
+        self.offer(node0, peer, msg_pqclatt(unlocked_height, int(unlocked, 16), 0x1234, scheme_id, b"\x05" * sig_size),
+                   MSG_PQCL_ATT, ["invalid CAttestation", "malformed"])
+        self.offer(node0, peer, msg_pqclatt(unlocked_height, int(unlocked, 16), member, 3 - scheme_id, b"\x05" * sig_size),
+                   MSG_PQCL_ATT, ["invalid CAttestation", "wrong-scheme"])
+        self.offer(node0, peer, msg_pqclatt(unlocked_height + 1, int(unlocked, 16), member, scheme_id, b"\x05" * sig_size),
+                   MSG_PQCL_ATT, ["invalid CAttestation", "height does not match the block"])
+        peer.wait_for_disconnect()
+
+        self.log.info("What does not decode, names an unknown block or is far ahead costs the node nothing")
+        peer = node0.add_p2p_connection(ObjectPeer())
+        for msgtype in (b"pqclatt", b"pqclcert"):
+            peer.send_message(msg_generic(msgtype, b"\x01\x02\x03"))
+        oversized = forged()
+        oversized.signers = [True] * 401
+        oversized.sigs = [b""] * 401
+        peer.send_message(msg_generic(b"pqclcert", oversized.serialize()))
+        peer.sync_with_ping()
+        unknown = msg_pqclatt(unlocked_height + 1, 0xabcdef, member, scheme_id, b"\x05" * sig_size)
+        peer.send_message(msg_inv([CInv(MSG_PQCL_ATT, unknown.calc_sha256())]))
+        peer.wait_until(lambda: unknown.calc_sha256() in peer.requested)
+        peer.send_message(unknown)
+        peer.sync_with_ping()
+        assert peer.is_connected
+        node0.disconnect_p2ps()
+
+        self.log.info("With the members back, certificates resume")
+        for mn in stopped:
+            self.start_masternode(mn)
+            for other in (0, plain.index):
+                self.connect_running(mn.nodeIdx, other)
+        self.sync_blocks()
+        resumed = self.mine_until_attested()
+
+        self.log.info("Enforcement: the certificate is the ChainLock")
+        self.mine_to(ACTIVATION + ENFORCE_DELAY)
+        assert node0.pqcl("status")["enforced"]
+        locked = self.mine_until_attested()
+        self.wait_for_chainlocked_block_all_nodes(locked)
+        best = node0.getbestchainlock()
+        assert_equal(best["signature"], ZERO_SIG)
+        assert_equal(best["scheme"], self.options.scheme)
+        assert resumed != locked
+
+        self.log.info("Before the freeze the operator key replaces a masternode's key, the key itself does not")
+        assert not node0.pqcl("status")["frozen"]
+        rotating = self.mninfo[0]
+        new_key, registration = self.new_registration(rotating)
+        by_old_key = rotating.get_node(self).pqcl("authorize", registration)
+        assert_raises_rpc_error(-1, "bad-proupatt-auth-type", node0.protx, "pqcl_register", rotating.proTxHash,
+                                registration, by_old_key, self.fee_addr)
+        node0.protx("pqcl_register", rotating.proTxHash, registration, rotating.keyOperator, self.fee_addr)
+        self.log.info("One registration per masternode waits in the mempool")
+        _, second_registration = self.new_registration(rotating)
+        assert_raises_rpc_error(-26, "protx-dup", node0.protx, "pqcl_register", rotating.proTxHash,
+                                second_registration, rotating.keyOperator, self.fee_addr)
+        self.mine_transactions()
+        assert_equal(self.registered_key(rotating)["keyId"], new_key["keyId"])
+        keys[rotating.proTxHash] = new_key
+        listed = {key["keyId"]: key for key in rotating.get_node(self).pqcl("listkeys")}
+        assert_equal(listed[new_key["keyId"]]["proTxHash"], rotating.proTxHash)
+
+        self.log.info("Before the freeze a new operator key clears the attestation keys")
+        victim = self.mninfo[4]
+        victim_operator = node0.bls("generate")
+        victim.update_registrar(node0, True, pubKeyOperator=victim_operator["public"], votingAddr="", rewards_address="",
+                                fundsAddr=self.fee_addr)
+        self.mine_transactions()
+        assert self.registered_key(victim) is None
+        assert_equal(node0.pqcl("status")["registeredKeys"], len(self.mninfo) - 1)
+        # Its peers drop a masternode whose operator key is no longer its own: from here on it is a plain node
+        self.stop_node(victim.nodeIdx)
+        self.start_node(victim.nodeIdx, extra_args=self.extra_args[victim.nodeIdx])
+        force_finish_mnsync(victim.get_node(self))
+        for other in (0, plain.index):
+            self.connect_running(victim.nodeIdx, other)
+        self.sync_blocks()
+        self.log.info("The quorum is now the four that are left, with the rotated key")
+        self.mine(2 * CYCLE)
+        quorum = node0.pqcl("quorum")
+        assert_equal(sorted(m["proTxHash"] for m in quorum["members"]), sorted(mn.proTxHash for mn in self.mninfo[:4]))
+        rotated_member = next(m for m in quorum["members"] if m["proTxHash"] == rotating.proTxHash)
+        assert_equal(rotated_member["attestationKey"]["keyId"], new_key["keyId"])
+        # With another member offline the rotated key is needed for every certificate
+        helper = self.mninfo[3]
+        self.stop_node(helper.nodeIdx)
+        online = [n for i, n in enumerate(self.nodes) if i != helper.nodeIdx]
+        self.mine_until_attested(nodes=online)
+        assert_equal(node0.pqcl("getcert")["signerCount"], THRESHOLD)
+        listed = {key["keyId"]: key for key in rotating.get_node(self).pqcl("listkeys")}
+        assert_greater_than(listed[new_key["keyId"]]["attestedHeights"], 0)
+        self.start_masternode(helper)
+        for other in (0, plain.index):
+            self.connect_running(helper.nodeIdx, other)
+        self.sync_blocks()
+
+        self.log.info("From the freeze on only the key in the slot authorises its successor")
+        self.mine_to(ACTIVATION + FREEZE_DELAY)
+        assert node0.pqcl("status")["frozen"]
+        second = self.mninfo[1]
+        frozen_key, frozen_registration = self.new_registration(second)
+        assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", second.proTxHash,
+                                frozen_registration, second.keyOperator, self.fee_addr)
+        _, victim_registration = self.new_registration(victim)
+        assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", victim.proTxHash,
+                                victim_registration, victim_operator["secret"], self.fee_addr)
+        assert_raises_rpc_error(-8, "no key of this scheme to replace", victim.get_node(self).pqcl, "authorize",
+                                victim_registration)
+        authorization = second.get_node(self).pqcl("authorize", frozen_registration)
+        _, other_registration = self.new_registration(second)
+        assert_raises_rpc_error(-1, "bad-proupatt-auth", node0.protx, "pqcl_register", second.proTxHash,
+                                other_registration, authorization, self.fee_addr)
+        node0.protx("pqcl_register", second.proTxHash, frozen_registration, authorization, self.fee_addr)
+        self.mine_transactions()
+        assert_equal(self.registered_key(second)["keyId"], frozen_key["keyId"])
+        keys[second.proTxHash] = frozen_key
+        self.mine(2 * CYCLE)
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+
+        if self.options.scheme == "xmss":
+            self.log.info("XMSS keys that run out of leaves leave the quorum")
+            exhausted = self.mninfo[2:4]
+            last_heights = [self.registered_key(mn)["startHeight"] + XMSS_HEIGHTS - 1 for mn in exhausted]
+            first_without = (min(last_heights) // CYCLE) * CYCLE
+            if min(last_heights) % CYCLE == CYCLE - 1:
+                first_without += CYCLE
+            self.mine_to(first_without - 1)
+            assert node0.pqcl("status")["tipQuorum"]["valid"]
+            last_locked = self.mine_until_attested() if node0.getblockcount() < first_without - 2 else None
+            self.mine_to(max(last_heights) + CYCLE)
+            status = node0.pqcl("status")
+            assert not status["tipQuorum"]["valid"]
+            assert_equal(status["registeredKeys"], len(self.mninfo) - 1)
+            best_before = node0.getbestchainlock()["height"]
+            assert_greater_than(first_without, best_before)
+            unlocked = self.mine(1)[0]
+            self.wait_for_chainlocked_block(node0, unlocked, expected=False, timeout=4)
+            assert_equal(node0.getbestchainlock()["height"], best_before)
+            assert last_locked is None or node0.getblock(last_locked)["chainlock"]
+            listed = {key["keyId"]: key for key in exhausted[0].get_node(self).pqcl("listkeys")}
+            assert_greater_than(node0.getblockcount(), listed[keys[exhausted[0].proTxHash]["keyId"]]["lastHeight"])
+
+            self.log.info("Their management leaves still authorise the successors, and certificates resume")
+            for mn in exhausted:
+                keys[mn.proTxHash], registration = self.new_registration(mn)
+                authorization = mn.get_node(self).pqcl("authorize", registration)
+                node0.protx("pqcl_register", mn.proTxHash, registration, authorization, self.fee_addr)
+            self.mine_transactions()
+            for mn in exhausted:
+                assert_equal(self.registered_key(mn)["keyId"], keys[mn.proTxHash]["keyId"])
+            self.mine(2 * CYCLE)
+            assert node0.pqcl("status")["tipQuorum"]["valid"]
+            self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+
+        self.log.info("A node that syncs from the genesis block agrees and learns the ChainLock")
+        initialize_datadir(self.options.tmpdir, len(self.nodes), self.chain)
+        self.add_nodes(1, extra_args=[self.extra_args[plain.index]])
+        fresh = self.nodes[-1]
+        self.start_node(fresh.index)
+        assert_equal(fresh.getblockcount(), 0)
+        self.bump_mocktime(1)
+        self.connect_running(fresh.index, plain.index)
+        self.connect_running(fresh.index, 0)
+        force_finish_mnsync(fresh)
+        self.sync_blocks([node0, fresh], timeout=240)
+        self.wait_until(lambda: fresh.getbestchainlock()["blockhash"] == node0.getbestchainlock()["blockhash"], timeout=60)
+        # Not necessarily the same certificate: any threshold of the quorum's signatures makes one
+        best = fresh.getbestchainlock()
+        assert node0.verifychainlock(best["blockhash"], best["proof"])
+        assert_equal(fresh.pqcl("status")["stages"], node0.pqcl("status")["stages"])
+        for mn in self.mninfo:
+            assert_equal(fresh.protx("info", mn.proTxHash)["state"], node0.protx("info", mn.proTxHash)["state"])
+        locked = self.mine_until_attested()
+        self.wait_for_chainlocked_block(fresh, locked)
+
+        self.log.info("After the freeze a new operator key keeps the attestation keys")
+        kept = self.mninfo[3]
+        before = self.registered_key(kept)
+        kept.update_registrar(node0, True, pubKeyOperator=node0.bls("generate")["public"], votingAddr="",
+                              rewards_address="", fundsAddr=self.fee_addr)
+        # Its peers drop the masternode once its operator key is no longer the registered one
+        self.mine_transactions(nodes=[n for n in self.nodes if n.index != kept.nodeIdx])
+        assert_equal(self.registered_key(kept), before)
+        assert_equal(self.registered_key(kept, fresh), before)
+
+
+if __name__ == '__main__':
+    PQCLNetworkTest().main()

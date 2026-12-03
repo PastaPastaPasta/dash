@@ -63,19 +63,26 @@ Stages Manager::GetStages() const
     return pqattest::GetStages(tip, m_chainman);
 }
 
-bool Manager::WorkBlockConnected(const CBlockIndex* pindex) const
+bool Manager::WorkBlockConnected(const Consensus::PQQuorumParams& params, const CBlockIndex* pindex, int height) const
 {
-    const auto& params{m_chainman.GetConsensus().pqcl.chainlocks};
-    const int work_height{CycleHeight(params, pindex->nHeight) - WORK_DEPTH};
-    if (work_height < 0) return true;
+    const int work_height{CycleHeight(params, height) - WORK_DEPTH};
+    if (work_height < 0 || work_height > pindex->nHeight) return false;
     const CBlockIndex* const work_block{pindex->GetAncestor(work_height)};
     return work_block != nullptr && WITH_LOCK(::cs_main, return work_block->IsValid(BLOCK_VALID_SCRIPTS));
+}
+
+bool Manager::WorkBlockConnected(const CBlockIndex* pindex) const
+{
+    return WorkBlockConnected(m_chainman.GetConsensus().pqcl.chainlocks, pindex, pindex->nHeight);
 }
 
 bool Manager::IsSyncing() const { return m_chainman.IsInitialBlockDownload(); }
 
 QuorumCPtr Manager::GetQuorum(const Consensus::PQQuorumParams& params, const CBlockIndex* pindex, int height) const
 {
+    // The masternode list of a block that was never connected here does not exist, and asking
+    // for it would not say so: a header-only branch must not be judged by an empty list.
+    if (pindex == nullptr || !WorkBlockConnected(params, pindex, height)) return nullptr;
     return m_quorums.GetQuorum(params, m_chainman.GetConsensus().pqcl.scheme, pindex, height);
 }
 
@@ -273,8 +280,11 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, const uint256&
     if (!verified) {
         const QuorumCPtr quorum{GetQuorumForBlock(pindex)};
         if (!quorum) {
-            // A branch this node has not connected up to the work block yet, or a list it does not keep
-            return result(WorkBlockConnected(pindex) ? Outcome::IGNORED : Outcome::PENDING,
+            // A branch this node has not connected up to the work block yet, or a list it does not keep,
+            // or a height before any work block
+            const bool can_wait{!WorkBlockConnected(pindex) &&
+                                CycleHeight(m_chainman.GetConsensus().pqcl.chainlocks, pindex->nHeight) >= WORK_DEPTH};
+            return result(can_wait ? Outcome::PENDING : Outcome::IGNORED,
                           "masternode list of the work block is not available");
         }
         if (const CertError cert_error{pqattest::VerifyCertificate(*cert, *quorum, m_chain_id)};
