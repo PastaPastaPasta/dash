@@ -61,7 +61,9 @@ void CMNAuth::PushMNAUTH(CNode& peer, CConnman& connman, const CActiveMasternode
         connman.PushMessage(&peer, NetMsg::Make(NetMsgType::MNAUTH, mnauth));
     }
     // Without a registered P-384 operator key this masternode cannot prove what it is once BLS is retired
-    if (p384.proofs && p384_key_registered && mn_activeman.HasP384OperatorKey() && !peer.m_sent_mnauth_p384.exchange(true)) {
+    if (p384.proofs && p384_key_registered && mn_activeman.HasP384OperatorKey() &&
+        peer.m_sent_mnauth_p384.load() < MAX_P384_PROOFS_SENT) {
+        ++peer.m_sent_mnauth_p384;
         mnauth.sigP384 = mn_activeman.SignP384(P384SignHash(mn_activeman.GetP384PubKey(), receivedMNAuthChallenge,
                                                              peer.IsInboundConn(), nOurNodeVersion));
         LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- Sending MNAUTHP384, peer=%d\n", __func__, peer.GetId());
@@ -122,6 +124,10 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
         // from a proof that fails, so nothing is concluded from one: the peer may know of a key
         // registration that this node has not seen yet.
         if (peer.GetVerifiedProRegTxHash() != mnauth.proRegTxHash || !peer.GetVerifiedP384KeyHash().IsNull()) return {};
+        if (peer.m_failed_mnauth_p384.load() >= MAX_P384_PROOFS_SENT) {
+            // An honest masternode sends the proof that often and no more. Not verified again.
+            return MisbehavingError{10, "repeated mnauthp384"};
+        }
         const auto verified_dmn{tip_mn_list.GetMN(mnauth.proRegTxHash)};
         const auto verified_key{verified_dmn ? verified_dmn->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
         if (verified_key && tvrf::VerifyEcdsa(*verified_key, P384SignHash(verified_dmn->pdmnState->pubKeyOperatorP384, peer.GetSentMNAuthChallenge(),
@@ -129,6 +135,8 @@ MessageProcessingResult CMNAuth::ProcessMessage(CNode& peer, ServiceFlags node_s
                                               mnauth.sigP384)) {
             peer.SetVerifiedP384KeyHash(::SerializeHash(verified_dmn->pdmnState->pubKeyOperatorP384));
             LogPrint(BCLog::NET_NETCONN, "CMNAuth::%s -- Valid MNAUTHP384 for %s next to its MNAUTH, peer=%d\n", __func__, mnauth.proRegTxHash.ToString(), peer.GetId());
+        } else {
+            ++peer.m_failed_mnauth_p384;
         }
         return {};
     }

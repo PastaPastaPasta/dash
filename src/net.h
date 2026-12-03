@@ -806,7 +806,10 @@ public:
     std::atomic<bool> m_masternode_probe_connection{false};
     //! Which answers to the peer's MNAUTH challenge this node has sent: by the BLS operator key, by the P-384 one
     std::atomic<bool> m_sent_mnauth{false};
-    std::atomic<bool> m_sent_mnauth_p384{false};
+    //! How often the proof by the P-384 operator key was sent on this connection, and how many
+    //! such proofs of the peer failed here next to its BLS proof
+    std::atomic<uint8_t> m_sent_mnauth_p384{0};
+    std::atomic<uint8_t> m_failed_mnauth_p384{0};
     // If 'true', we identified it as an intra-quorum relay connection
     std::atomic<bool> m_masternode_iqr_connection{false};
     // Whether the peer asked for transaction relay in its VERSION message (fRelay)

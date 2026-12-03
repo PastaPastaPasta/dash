@@ -2397,7 +2397,8 @@ void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlock
         // peer that is a masternode by a BLS proof alone is one no longer.
         if (m_nodeman != nullptr && IsOwnP384KeyRegistered()) {
             m_connman.ForEachNode([&](CNode* pnode) {
-                if (pnode->fSuccessfullyConnected && pnode->m_sent_mnauth && !pnode->m_sent_mnauth_p384) {
+                if (pnode->fSuccessfullyConnected && !pnode->m_masternode_probe_connection &&
+                    pnode->m_sent_mnauth_p384.load() < CMNAuth::MAX_P384_PROOFS_SENT) {
                     CMNAuth::PushMNAUTH(*pnode, m_connman, *m_nodeman, p384, /*p384_key_registered=*/true);
                 }
             });

@@ -57,6 +57,11 @@ public:
         READWRITE(obj.proRegTxHash, obj.sig);
     }
 
+    //! The proof by the P-384 operator key is sent when a connection is made (or the key is
+    //! first registered) and once more when the tip has moved: the peer may have been a block
+    //! behind the shadow stage or the key registration the first time.
+    static constexpr uint8_t MAX_P384_PROOFS_SENT{2};
+
     /** Where the P-384 deployment stands at the tip, as far as it matters here. */
     struct P384State {
         //! The tip is in the shadow stage or later: a proof by the P-384 operator key (MNAUTHP384)
