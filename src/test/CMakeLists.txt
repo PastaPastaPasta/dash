@@ -108,6 +108,7 @@ add_executable(test_bitcoin
   net_tests.cpp
   netbase_tests.cpp
   orphanage_tests.cpp
+  p384_tests.cpp
   peerman_tests.cpp
   pmt_tests.cpp
   policyestimator_tests.cpp
@@ -186,6 +187,7 @@ target_json_data_sources(test_bitcoin
   data/proposals_valid.json
   data/trivially_invalid.json
   data/trivially_valid.json
+  data/wycheproof_ecdsa_secp384r1_sha384_p1363.json
 )
 target_raw_data_sources(test_bitcoin NAMESPACE test::data
   data/asmap.raw
@@ -198,6 +200,7 @@ target_link_libraries(test_bitcoin
   bitcoin_cli
   bitcoin_node
   blst
+  dash_p384
   leveldb
   minisketch
   secp256k1

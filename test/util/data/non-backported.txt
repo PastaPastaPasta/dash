@@ -37,6 +37,9 @@ src/masternode/*.cpp
 src/masternode/*.h
 src/messagesigner.*
 src/netfulfilledman.*
+src/p384/*.c
+src/p384/*.cpp
+src/p384/*.h
 src/protocol_ser_params.h
 src/qt/clientfeeds.*
 src/qt/descriptiondialog.*
@@ -95,6 +98,7 @@ src/test/llmq*.cpp
 src/test/quorum_proofs_tests.cpp
 src/test/masternode_params_tests.cpp
 src/test/masternode_payments_tests.cpp
+src/test/p384_tests.cpp
 src/test/spork_tests.cpp
 src/test/unordered_lru_cache_tests.cpp
 src/test/util/evo_snapshot.h

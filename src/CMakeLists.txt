@@ -83,6 +83,9 @@ set_target_properties(secp256k1 PROPERTIES
 )
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
+# NIST P-384 arithmetic and the threshold VRF built on it.
+add_subdirectory(p384)
+
 # Stable, backwards-compatible consensus functionality.
 set(consensus_sources
   arith_uint256.cpp
