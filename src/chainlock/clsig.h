@@ -7,6 +7,7 @@
 
 #include <bls/bls.h>
 #include <chainlock/chainlock.h>
+#include <span.h>
 #include <uint256.h>
 
 #include <array>
@@ -82,6 +83,10 @@ llmq::VerifyRecSigStatus VerifyChainLock(const Consensus::Params& params, const 
                                          const llmq::CQuorumManager& qman, const ChainLockSig& clsig);
 llmq::VerifyRecSigStatus VerifyChainLock(const Consensus::Params& params, const llmq::CQuorumManager& qman,
                                          const ChainLockSig& clsig, const CBlockIndex* pindexStart);
+/** Whether the ChainLock field of a CLSIG_AND_BALANCE coinbase payload is empty as written:
+ *  a height offset of 0 and a signature of 96 zero bytes. */
+[[nodiscard]] bool CoinbaseChainLockFieldIsNull(Span<const uint8_t> payload);
+
 } // namespace chainlock
 
 #endif // BITCOIN_CHAINLOCK_CLSIG_H

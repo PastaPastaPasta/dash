@@ -2,8 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <chainlock/clsig.h>
 #include <chainparams.h>
+#include <consensus/amount.h>
 #include <consensus/validation.h>
+#include <evo/cbtx.h>
 #include <evo/deterministicmns.h>
 #include <evo/dmnstate.h>
 #include <evo/netinfo.h>
@@ -804,6 +807,41 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     const auto reg_bytes{Ser(registration)};
     BOOST_CHECK(Deserializes<Registration>(reg_bytes));
     BOOST_CHECK(!Deserializes<Registration>(Span{reg_bytes}.first(reg_bytes.size() - 1)));
+}
+
+BOOST_AUTO_TEST_CASE(retired_coinbase_field_is_checked_as_written)
+{
+    CCbTx cbtx;
+    cbtx.nVersion = CCbTx::Version::CLSIG_AND_BALANCE;
+    cbtx.nHeight = 1234;
+    cbtx.merkleRootMNList = TestHash(70);
+    cbtx.merkleRootQuorums = TestHash(71);
+    cbtx.creditPoolBalance = 5 * COIN;
+    const auto payload{Ser(cbtx)};
+    // version (2), height (4), two roots (64), then the height offset and the signature
+    constexpr size_t FIELD{2 + 4 + 32 + 32};
+    BOOST_REQUIRE_EQUAL(payload.size(), FIELD + 1 + CBLSSignature::SerSize + 8);
+    BOOST_CHECK(chainlock::CoinbaseChainLockFieldIsNull(payload));
+
+    for (const size_t offset : {FIELD, FIELD + 1, FIELD + 50, FIELD + CBLSSignature::SerSize}) {
+        auto changed{payload};
+        changed[offset] = 1;
+        BOOST_CHECK(!chainlock::CoinbaseChainLockFieldIsNull(changed));
+    }
+    // Bytes that are no signature at all decode to "no signature": the bytes decide, not the decoding.
+    auto garbage{payload};
+    std::fill(garbage.begin() + FIELD + 1, garbage.begin() + FIELD + 1 + CBLSSignature::SerSize, uint8_t{0xff});
+    BOOST_CHECK(!chainlock::CoinbaseChainLockFieldIsNull(garbage));
+    DataStream stream{garbage};
+    CCbTx decoded;
+    stream >> decoded;
+    BOOST_CHECK(!decoded.bestCLSignature.Get().IsValid());
+    // What follows the field does not matter, a payload too short to hold it is not null.
+    auto balance{payload};
+    balance.back() ^= 1;
+    BOOST_CHECK(chainlock::CoinbaseChainLockFieldIsNull(balance));
+    BOOST_CHECK(!chainlock::CoinbaseChainLockFieldIsNull(Span{payload}.first(FIELD + CBLSSignature::SerSize)));
+    BOOST_CHECK(!chainlock::CoinbaseChainLockFieldIsNull({}));
 }
 
 BOOST_AUTO_TEST_CASE(chain_parameters)

@@ -360,7 +360,11 @@ void ReadDevNetArgs(const ArgsManager& args, CChainParams::DevNetOptions& option
     }
     ReadDevNetLLMQDevnetParamsArgs(args, options);
     ReadDevNetPowTargetSpacingArgs(args, options);
+    // On a devnet -vbparams sets the pqcl deployment and nothing else: for every other
+    // deployment it is ignored there, as it always was.
     ReadVersionBitsArgs(args, options.version_bits_parameters);
+    std::erase_if(options.version_bits_parameters,
+                  [](const auto& entry) { return entry.first != Consensus::DEPLOYMENT_PQCL; });
     ReadPQCLArgs(args, options.pqcl);
 }
 

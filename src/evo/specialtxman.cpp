@@ -446,14 +446,14 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
                                         CDeterministicMNList& newList, BlockValidationState& state) const
 {
     const int nHeight = pindexPrev->nHeight + 1;
-    // Until the freeze an attestation key belongs to the operator that registered it: a new
-    // operator key or a revocation removes it. From the freeze on only the key itself can.
-    const bool attestation_frozen{pqattest::GetStages(pindexPrev, m_chainman).Frozen(nHeight)};
 
     if (!tx.IsSpecialTxVersion()) {
         // only interested in special TXs
         return true;
     }
+    // Until the freeze an attestation key belongs to the operator that registered it: a new
+    // operator key or a revocation removes it. From the freeze on only the key itself can.
+    const auto attestation_frozen = [&] { return pqattest::GetStages(pindexPrev, m_chainman).Frozen(nHeight); };
 
     if (tx.nType == TRANSACTION_PROVIDER_REGISTER) {
         const auto opt_proTx = GetTxPayload<CProRegTx>(tx);
@@ -657,7 +657,7 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
         if (operator_changed) {
             // reset all operator related fields and put MN into PoSe-banned state in case the operator key changes
             newState->ResetOperatorFields();
-            if (!attestation_frozen) newState->attKeys.Clear();
+            if (!newState->attKeys.empty() && !attestation_frozen()) newState->attKeys.Clear();
             newState->BanIfNotBanned(nHeight);
             newState->pubKeyOperator = opt_proTx->pubKeyOperator;
         }
@@ -704,7 +704,7 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
             target_version = std::max<uint16_t>(old_version, opt_proTx->nVersion);
         }
         newState->ResetOperatorFields();
-        if (!attestation_frozen) newState->attKeys.Clear();
+        if (!newState->attKeys.empty() && !attestation_frozen()) newState->attKeys.Clear();
         if (target_version >= ProTxVersion::BasicBLS && !SetStateVersion(*newState, target_version, dmn->nType, state)) {
             return false;
         }
@@ -768,7 +768,7 @@ bool CSpecialTxProcessor::ApplyTxToList(const CTransaction& tx, gsl::not_null<co
             // Operator-key change semantics match ProUpRegTx: reset all operator related
             // fields and put the MN into PoSe-banned state until a new ProUpServTx arrives
             newState->ResetOperatorFields();
-            if (!attestation_frozen) newState->attKeys.Clear();
+            if (!newState->attKeys.empty() && !attestation_frozen()) newState->attKeys.Clear();
             newState->BanIfNotBanned(nHeight);
             newState->pubKeyOperator = opt_proTx->pubKeyOperator;
         }
@@ -1146,6 +1146,12 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
             LogPrint(BCLog::BENCHMARK, "      - CalcCbTxMerkleRootQuorums: %.2fms [%.2fs]\n",
                      Ticks<MillisecondsDouble>(nTime6_2 - nTime6_1), Ticks<SecondsDouble>(nTimeMerkleQuorums));
 
+            // The decoded signature reads as null for bytes that are not a valid signature too:
+            // the retired field is checked as it stands in the block.
+            if (opt_cbTx->nVersion >= CCbTx::Version::CLSIG_AND_BALANCE && ChainLocksAreCertificates(pindex->pprev) &&
+                !chainlock::CoinbaseChainLockFieldIsNull(block.vtx[0]->vExtraPayload)) {
+                return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-clsig-retired");
+            }
             if (!CheckCbTxBestChainlock(*opt_cbTx, pindex, m_consensus_params, chain, m_qman, m_chainlocks, *this, state)) {
                 // pass the state returned by the function above
                 return false;

@@ -267,4 +267,12 @@ llmq::VerifyRecSigStatus VerifyChainLock(const Consensus::Params& params, const 
 
     return llmq::VerifyRecoveredSig(llmqType, qman, pindexStart, request_id, clsig.getBlockHash(), clsig.getSig());
 }
+bool CoinbaseChainLockFieldIsNull(Span<const uint8_t> payload)
+{
+    // bestCLHeightDiff 0 is the single byte 0
+    if (payload.size() < CBTX_CLSIG_OFFSET + 1 + CBLSSignature::SerSize) return false;
+    return std::ranges::all_of(payload.subspan(CBTX_CLSIG_OFFSET, 1 + CBLSSignature::SerSize),
+                               [](uint8_t byte) { return byte == 0; });
+}
+
 } // namespace chainlock
