@@ -5,24 +5,17 @@
 #include <llmq/p384_stage.h>
 
 #include <chain.h>
-#include <chainparams.h>
 #include <consensus/params.h>
 #include <deploymentstatus.h>
-#include <evo/deterministicmns.h>
-#include <evo/evochainstate.h>
 #include <evo/evodb.h>
-#include <logging.h>
-#include <llmq/blockprocessor.h>
 #include <sync.h>
 #include <validation.h>
 
 #include <algorithm>
 #include <map>
-#include <ranges>
 #include <string>
 #include <tuple>
 #include <utility>
-#include <vector>
 
 namespace llmq {
 
@@ -77,31 +70,6 @@ std::optional<int> GetP384ActivationHeight(const CBlockIndex* pindexPrev, const 
     return chainman.VersionBitsCacheFor(pindexPrev).StateSinceHeight(pindexPrev, chainman.GetConsensus(), Consensus::DEPLOYMENT_P384TVRF);
 }
 
-P384SwitchCheck EvaluateP384Switch(const CDeterministicMNList& mn_list, const CBlockIndex* pindex,
-                                   const CQuorumBlockProcessor& quorum_block_processor, const Consensus::Params& params)
-{
-    P384SwitchCheck check;
-    mn_list.ForEachMN(/*onlyValid=*/true, [&](const CDeterministicMN& dmn) {
-        ++check.valid_masternodes;
-        if (!dmn.pdmnState->pubKeyOperatorP384.IsNull()) ++check.keyed_masternodes;
-    });
-    check.passed = int64_t{check.keyed_masternodes} * 100 >= int64_t{check.valid_masternodes} * params.nP384SwitchKeyPercent;
-
-    for (const auto type : {params.llmqTypeChainLocksP384, params.llmqTypeInstantSendP384, params.llmqTypePlatformP384,
-                            params.llmqTypeMnhfP384}) {
-        const auto llmq_params{type == Consensus::LLMQType::LLMQ_NONE ? std::nullopt : Params().GetLLMQ(type)};
-        if (!llmq_params) continue;
-        if (std::ranges::any_of(check.quorums, [&](const auto& seen) { return seen.type == type; })) continue;
-        // A rotated type counts the newest quorum of each quorum index, which is what signing selects from
-        const size_t mined{llmq_params->useRotation
-                               ? quorum_block_processor.GetLastMinedCommitmentsPerQuorumIndexUntilBlock(type, pindex, 0).size()
-                               : quorum_block_processor.GetMinedCommitmentsUntilBlock(type, pindex, llmq_params->signingActiveQuorumCount).size()};
-        check.quorums.push_back({type, static_cast<int>(mined), llmq_params->signingActiveQuorumCount});
-        if (params.fP384SwitchNeedsQuorums && static_cast<int>(mined) < llmq_params->signingActiveQuorumCount) check.passed = false;
-    }
-    return check;
-}
-
 namespace {
 const std::string DB_P384_SWITCH{"p384_switch"};
 
@@ -118,14 +86,14 @@ SwitchCheckId MakeSwitchCheckId(const CBlockIndex* pindex, const Consensus::Para
             params.fP384SwitchNeedsQuorums};
 }
 
-//! The height of the first block the chain is checked after
-int64_t FirstSwitchCheckHeight(int activation_height, const Consensus::Params& params)
+} // namespace
+
+int64_t FirstP384SwitchCheckHeight(int activation_height, const Consensus::Params& params)
 {
     return std::max<int64_t>(int64_t{activation_height} + params.nP384ExclusiveDelay - params.nP384SwitchPeriod - 1, 0);
 }
 
-//! The decision recorded for a block the chain was checked after; nullopt if none was recorded
-std::optional<int> ReadSwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params)
+std::optional<int> ReadP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params)
 {
     const SwitchCheckId id{MakeSwitchCheckId(pindex, params)};
     {
@@ -138,28 +106,9 @@ std::optional<int> ReadSwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, 
     g_switch_decisions.emplace(id, decided);
     return decided;
 }
-} // namespace
 
-void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList& mn_list,
-                           const CQuorumBlockProcessor& quorum_block_processor, CEvoDB& evodb, const ChainstateManager& chainman)
+void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params, int decided)
 {
-    const auto& params{chainman.GetConsensus()};
-    if (params.nP384ExclusiveDelay < 0 || !IsP384DeploymentPossible(params)) return;
-    // The deployment is active for the next block if it is for this one, which is all a check needs
-    const auto activation_height{GetP384ActivationHeight(pindex, chainman)};
-    if (!activation_height) return;
-    const int period{std::max(1, params.nP384SwitchPeriod)};
-    const int64_t first{FirstSwitchCheckHeight(*activation_height, params)};
-    if (pindex->nHeight < first || (pindex->nHeight - first) % period != 0) return;
-
-    int decided{0};
-    if (pindex->nHeight - period >= first) {
-        decided = ReadSwitchDecision(pindex->GetAncestor(pindex->nHeight - period), evodb, params).value_or(0);
-    }
-    if (decided == 0 && EvaluateP384Switch(mn_list, pindex, quorum_block_processor, params).passed) {
-        decided = pindex->nHeight + 1 + period;
-        LogPrintf("p384tvrf: the check after block %d passed, the exclusive stage starts at height %d\n", pindex->nHeight, decided);
-    }
     evodb.Write(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), decided);
     LOCK(g_switch_mutex);
     g_switch_decisions.insert_or_assign(MakeSwitchCheckId(pindex, params), decided);
@@ -171,16 +120,16 @@ std::optional<int> GetP384ExclusiveHeight(const CBlockIndex* pindexTip, const Ch
     if (pindexTip == nullptr || params.nP384ExclusiveDelay < 0) return std::nullopt;
     const auto activation_height{GetP384ActivationHeight(pindexTip, chainman)};
     if (!activation_height) return std::nullopt;
-    const EvoChainState* const evo{chainman.ActiveEvoIfLoaded()};
-    if (evo == nullptr) return std::nullopt;
+    CEvoDB* const evodb{chainman.ActiveEvoDbIfLoaded()};
+    if (evodb == nullptr) return std::nullopt;
 
     const int period{std::max(1, params.nP384SwitchPeriod)};
-    const int64_t first{FirstSwitchCheckHeight(*activation_height, params)};
+    const int64_t first{FirstP384SwitchCheckHeight(*activation_height, params)};
     if (pindexTip->nHeight < first) return std::nullopt;
     // The newest block at or below the tip that the chain is checked after carries the decision
     // of every check up to it. A block that was never connected has none, and decides nothing.
     const CBlockIndex* const checked{pindexTip->GetAncestor(pindexTip->nHeight - static_cast<int>((pindexTip->nHeight - first) % period))};
-    const auto decided{ReadSwitchDecision(checked, *evo->evodb, params)};
+    const auto decided{ReadP384SwitchDecision(checked, *evodb, params)};
     return !decided || *decided == 0 ? std::nullopt : decided;
 }
 
@@ -191,7 +140,7 @@ std::optional<int> GetP384NextSwitchCheckHeight(const CBlockIndex* pindexTip, co
     const auto activation_height{GetP384ActivationHeight(pindexTip, chainman)};
     if (!activation_height) return std::nullopt;
     const int period{std::max(1, params.nP384SwitchPeriod)};
-    const int64_t first{FirstSwitchCheckHeight(*activation_height, params)};
+    const int64_t first{FirstP384SwitchCheckHeight(*activation_height, params)};
     if (pindexTip->nHeight < first) return static_cast<int>(first);
     return static_cast<int>(pindexTip->nHeight + period - (pindexTip->nHeight - first) % period);
 }

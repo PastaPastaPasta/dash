@@ -1166,6 +1166,8 @@ public:
     EvoChainState& ActiveEvo() const { return *Assert(m_active_evo.load()); }
     //! Like ActiveEvo(), but null while no chainstate is loaded.
     EvoChainState* ActiveEvoIfLoaded() const { return m_active_evo.load(); }
+    //! The EvoDB of the active chainstate, or null while no chainstate is loaded.
+    CEvoDB* ActiveEvoDbIfLoaded() const;
 
     node::BlockMap& BlockIndex() EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
     {

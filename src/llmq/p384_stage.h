@@ -10,10 +10,8 @@
 #include <cstdint>
 #include <optional>
 #include <string_view>
-#include <vector>
 
 class CBlockIndex;
-class CDeterministicMNList;
 class CEvoDB;
 class ChainstateManager;
 namespace Consensus {
@@ -21,7 +19,6 @@ struct Params;
 } // namespace Consensus
 
 namespace llmq {
-class CQuorumBlockProcessor;
 
 /**
  * How far the P-384 threshold VRF deployment (DEPLOYMENT_P384TVRF) has progressed for a
@@ -53,35 +50,16 @@ P384Stage P384StageForHeight(int height, int activation_height, const Consensus:
 /** Whether the deployment can become active with these parameters at all. On mainnet and testnet it cannot. */
 bool IsP384DeploymentPossible(const Consensus::Params& params);
 
-/** What a check for the start of the exclusive stage finds in the chain state after `pindex`. */
-struct P384SwitchCheck {
-    struct Quorums {
-        Consensus::LLMQType type;
-        int mined;
-        int needed;
-    };
-    int valid_masternodes{0};
-    int keyed_masternodes{0};
-    std::vector<Quorums> quorums;
-    bool passed{false};
-};
+/** The height of the first block the chain is checked after for the start of the exclusive stage. */
+int64_t FirstP384SwitchCheckHeight(int activation_height, const Consensus::Params& params);
 
 /**
- * Evaluate the rule for the start of the exclusive stage on the chain state after `pindex`, whose
- * masternode list is `mn_list`: nP384SwitchKeyPercent of the valid masternodes hold a registered
- * P-384 operator key, and (fP384SwitchNeedsQuorums) every P-384 quorum type has its full set of
- * mined quorums.
+ * The outcome recorded for `pindex`, a block the chain was checked after: the first height of
+ * the exclusive stage that its check or an earlier one decided, 0 if none did. nullopt if
+ * nothing was recorded, which is the case for a block that was never connected.
  */
-P384SwitchCheck EvaluateP384Switch(const CDeterministicMNList& mn_list, const CBlockIndex* pindex,
-                                   const CQuorumBlockProcessor& quorum_block_processor, const Consensus::Params& params);
-
-/**
- * Called when `pindex` is connected, after its masternode list and its commitments are stored.
- * If the chain is checked after this block, the outcome is recorded with the chain state: the
- * decision of an earlier check if one passed, else the evaluation of this one.
- */
-void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList& mn_list,
-                           const CQuorumBlockProcessor& quorum_block_processor, CEvoDB& evodb, const ChainstateManager& chainman);
+std::optional<int> ReadP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params);
+void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const Consensus::Params& params, int decided);
 
 /**
  * The height of the first block of the exclusive stage, as far as the chain that ends in

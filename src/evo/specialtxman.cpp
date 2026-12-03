@@ -18,6 +18,7 @@
 #include <llmq/blockprocessor.h>
 #include <llmq/commitment.h>
 #include <llmq/p384_stage.h>
+#include <llmq/p384_switch.h>
 #include <llmq/quorumsman.h>
 #include <llmq/utils.h>
 #include <messagesigner.h>
@@ -1196,7 +1197,9 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
             }
         }
         if (!fJustCheck) {
-            llmq::RecordP384SwitchCheck(pindex, mn_list, m_qblockman, m_evodb, m_chainman);
+            // The deployment is active for the next block if it is for this one, which is all a check needs
+            llmq::RecordP384SwitchCheck(pindex, mn_list, m_qblockman, m_evodb, m_consensus_params,
+                                        llmq::GetP384ActivationHeight(pindex, m_chainman));
         }
 
         const auto nTime6{SteadyClock::now()};

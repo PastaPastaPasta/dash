@@ -204,6 +204,8 @@ class LLMQP384SwitchTest(DashTestFramework):
         # its peers drop a masternode whose operator key is gone, as they always did
         self.bump_mocktime(10 * 60 + 1, nodes=[n for i, n in enumerate(self.nodes) if i not in self.left_behind])
         self.generate(node, 1, sync_fun=self.no_op)
+        revoked_node = self.nodes[mns[3].nodeIdx]
+        self.wait_until(lambda: revoked_node.getconnectioncount() == 0, timeout=30)
         self.connect_nodes(mns[3].nodeIdx, 0)
         self.sync_connected()
         revoked = self.state(mns[3])

@@ -6919,6 +6919,12 @@ bool ChainstateManager::IsSnapshotActiveAndUnvalidated() const
     return m_snapshot_chainstate && m_active_chainstate == m_snapshot_chainstate.get() && !IsSnapshotValidated();
 }
 
+CEvoDB* ChainstateManager::ActiveEvoDbIfLoaded() const
+{
+    const EvoChainState* const evo{m_active_evo.load()};
+    return evo == nullptr ? nullptr : evo->evodb.get();
+}
+
 bool ChainstateManager::IsQuorumTypeEnabled(const Consensus::LLMQType llmqType, const CBlockIndex* pindexPrev,
                                             std::optional<bool> optDIP0024IsActive,
                                             std::optional<bool> optHaveDIP0024Quorums) const

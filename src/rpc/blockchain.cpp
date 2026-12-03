@@ -62,6 +62,7 @@
 #include <evo/specialtx_filter.h>
 #include <instantsend/instantsend.h>
 #include <llmq/p384_stage.h>
+#include <llmq/p384_switch.h>
 
 #include <stdint.h>
 
@@ -1772,7 +1773,7 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
                 rule.pushKV("next_check_after_height", *next);
             }
             if (const EvoChainState* const evo{chainman.ActiveEvoIfLoaded()};
-                evo != nullptr && blockindex == chainman.ActiveChain().Tip()) {
+                evo != nullptr && blockindex == WITH_LOCK(::cs_main, return chainman.ActiveChain().Tip())) {
                 // What a check would find now
                 const auto check{llmq::EvaluateP384Switch(evo->dmnman->GetListAtChainTip(), blockindex,
                                                           *evo->quorum_block_processor, consensus)};
