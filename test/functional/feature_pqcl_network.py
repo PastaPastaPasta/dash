@@ -614,6 +614,16 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.mine(2 * CYCLE)
         assert not node0.pqcl("status")["tipQuorum"]["valid"]
 
+        self.log.info("The holder that is no longer a masternode leaves the same way, and is gone from the list")
+        leaving = departed.get_node(self).pqcl("exit", departed.proTxHash, keys[departed.proTxHash]["keyId"])
+        node0.protx("pqcl_register", departed.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr)
+        self.mine_transactions()
+        status = node0.pqcl("status")
+        assert_equal((status["registeredKeys"], status["departedAttesters"]), (2, 0))
+        listed = [entry["proRegTxHash"] for entry in node0.protx("diff", 1, node0.getblockcount())["mnList"]]
+        assert departed.proTxHash not in listed
+        assert_equal(plain.pqcl("status")["departedAttesters"], 0)
+
 
 if __name__ == '__main__':
     PQCLNetworkTest().main()
