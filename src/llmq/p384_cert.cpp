@@ -13,7 +13,7 @@
 
 namespace llmq {
 namespace {
-Mutex g_remembered_mutex;
+GlobalMutex g_remembered_mutex;
 Uint256LruHashMap<bool, 4096> g_remembered GUARDED_BY(g_remembered_mutex);
 
 uint256 CertificateCheckId(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::Certificate& cert)

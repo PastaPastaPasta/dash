@@ -131,7 +131,8 @@ public:
      *  - a height below P is invalid.
      */
     bool CheckCbTxBestP384Chainlock(const CCbTx& cbTx, const CBlockIndex* pindex, const CChain& chain,
-                                    BlockValidationState& state) const;
+                                    BlockValidationState& state) const
+        EXCLUSIVE_LOCKS_REQUIRED(!m_checked_cbtx_chainlock_mutex);
 
 private:
     CEvoDB& m_evodb;
@@ -162,7 +163,7 @@ public:
                                   const CBlockIndex* pindex, SpecialTxRules rules, const CCoinsViewCache& view,
                                   CAmount blockSubsidy, bool fJustCheck, bool fCheckCbTxMerkleRoots,
                                   BlockValidationState& state, MNListUpdates& updatesRet)
-        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main, !m_checked_cbtx_chainlock_mutex);
     bool UndoSpecialTxsInBlock(const Chainstate& chainstate, const CBlock& block, const CBlockIndex* pindex, MNListUpdates& updatesRet)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     void RemoveMineableCommitmentsForBlock(const CBlock& block, gsl::not_null<const CBlockIndex*> pindex)
