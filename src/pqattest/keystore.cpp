@@ -22,20 +22,14 @@ namespace {
 
 constexpr std::array<uint8_t, 4> KEY_MAGIC{'P', 'Q', 'K', '1'};
 constexpr std::array<uint8_t, 4> JOURNAL_MAGIC{'P', 'Q', 'J', '1'};
-constexpr size_t JOURNAL_HEADER_SIZE{JOURNAL_MAGIC.size() + uint256::size()};
-constexpr size_t RECORD_BODY_SIZE{1 + 4 + 4 + uint256::size()};
-constexpr size_t RECORD_SIZE{RECORD_BODY_SIZE + 4};
+using keyfile::Checksum;
+using keyfile::JOURNAL_HEADER_SIZE;
+constexpr size_t RECORD_SIZE{keyfile::JOURNAL_RECORD_SIZE};
+constexpr size_t RECORD_BODY_SIZE{RECORD_SIZE - 4};
 
 const char* const KEY_FILE{"key.dat"};
 const char* const JOURNAL_FILE{"journal.dat"};
 const char* const TREE_FILE{"tree.dat"};
-
-std::array<uint8_t, 4> Checksum(Span<const uint8_t> data)
-{
-    std::array<uint8_t, CSHA256::OUTPUT_SIZE> hash;
-    CSHA256().Write(data.data(), data.size()).Finalize(hash.data());
-    return {hash[0], hash[1], hash[2], hash[3]};
-}
 
 Span<const uint8_t> HashBytes(const uint256& hash) { return {hash.begin(), hash.size()}; }
 
@@ -89,6 +83,92 @@ bool ReadWholeFile(const fs::path& path, size_t max_size, std::vector<uint8_t>& 
 }
 
 } // namespace
+
+namespace keyfile {
+std::array<uint8_t, 4> Checksum(Span<const uint8_t> data)
+{
+    std::array<uint8_t, CSHA256::OUTPUT_SIZE> hash;
+    CSHA256().Write(data.data(), data.size()).Finalize(hash.data());
+    return {hash[0], hash[1], hash[2], hash[3]};
+}
+
+std::optional<KeyFile> ParseKeyFile(Span<const uint8_t> data, std::string& error)
+{
+    const auto fail = [&](const char* why) {
+        error = why;
+        return std::nullopt;
+    };
+    if (data.size() < KEY_MAGIC.size() + 3 + 2 + 4 || !std::equal(KEY_MAGIC.begin(), KEY_MAGIC.end(), data.begin())) {
+        return fail("not an attestation key file");
+    }
+    const auto check{Checksum(data.first(data.size() - 4))};
+    if (!std::equal(check.begin(), check.end(), data.end() - 4)) return fail("checksum mismatch");
+    if (!IsValidScheme(data[4])) return fail("unknown scheme");
+
+    KeyFile key;
+    key.scheme = static_cast<Scheme>(data[4]);
+    key.xmss_height = data[5];
+    const size_t seed_size{data[6]};
+    size_t pos{7};
+    if (pos + seed_size + 2 > data.size() - 4) return fail("truncated");
+    key.seed.assign(data.begin() + pos, data.begin() + pos + seed_size);
+    pos += seed_size;
+    const size_t pubkey_size{size_t{data[pos]} | (size_t{data[pos + 1]} << 8)};
+    pos += 2;
+    if (pos + pubkey_size != data.size() - 4) return fail("truncated");
+    key.pubkey.assign(data.begin() + pos, data.begin() + pos + pubkey_size);
+    if (key.scheme == Scheme::XMSS ? (!xmss::IsSupportedHeight(key.xmss_height) || seed_size != xmss::SEED_SIZE ||
+                                      xmss::HeightFromPubKey(key.pubkey) != key.xmss_height)
+                                   : (seed_size != mldsa65::SEED_SIZE || key.pubkey.size() != mldsa65::PUBKEY_SIZE)) {
+        return fail("inconsistent parameters");
+    }
+    return key;
+}
+
+std::array<uint8_t, JOURNAL_RECORD_SIZE> EncodeJournalRecord(const JournalRecord& record)
+{
+    std::array<uint8_t, JOURNAL_RECORD_SIZE> bytes;
+    bytes[0] = record.type;
+    WriteLE32(bytes.data() + 1, record.leaf);
+    WriteLE32(bytes.data() + 5, static_cast<uint32_t>(record.height));
+    std::copy(record.msg.begin(), record.msg.end(), bytes.begin() + 9);
+    const auto check{Checksum(Span<const uint8_t>{bytes}.first(RECORD_BODY_SIZE))};
+    std::copy(check.begin(), check.end(), bytes.begin() + RECORD_BODY_SIZE);
+    return bytes;
+}
+
+Journal ParseJournal(Span<const uint8_t> data, const uint256& key_id)
+{
+    Journal journal;
+    if (data.size() < JOURNAL_HEADER_SIZE || !std::equal(JOURNAL_MAGIC.begin(), JOURNAL_MAGIC.end(), data.begin()) ||
+        !std::equal(key_id.begin(), key_id.end(), data.begin() + JOURNAL_MAGIC.size())) {
+        return journal;
+    }
+    journal.state = JournalState::USABLE;
+    size_t offset{JOURNAL_HEADER_SIZE};
+    while (offset + RECORD_SIZE <= data.size()) {
+        const Span<const uint8_t> record{data.subspan(offset, RECORD_SIZE)};
+        const auto check{Checksum(record.first(RECORD_BODY_SIZE))};
+        const uint8_t type{record[0]};
+        if (!std::equal(check.begin(), check.end(), record.begin() + RECORD_BODY_SIZE) ||
+            type < SigningKey::RECORD_ATTESTATION || type > SigningKey::RECORD_JOURNAL_LOST) {
+            // A record is synced before its signature exists, so a damaged last record never
+            // had one. Damage with data after it is not a torn write.
+            if (offset + RECORD_SIZE < data.size()) journal.state = JournalState::DAMAGED;
+            break;
+        }
+        JournalRecord parsed;
+        parsed.type = type;
+        parsed.leaf = ReadLE32(record.data() + 1);
+        parsed.height = static_cast<int32_t>(ReadLE32(record.data() + 5));
+        std::copy(record.begin() + 9, record.begin() + RECORD_BODY_SIZE, parsed.msg.begin());
+        journal.records.push_back(parsed);
+        offset += RECORD_SIZE;
+    }
+    journal.valid_size = offset;
+    return journal;
+}
+} // namespace keyfile
 
 std::string SignErrorString(SignError error)
 {
@@ -329,13 +409,7 @@ void SigningKey::ApplyRecord(RecordType type, uint32_t leaf, int32_t height, con
 bool SigningKey::AppendRecord(RecordType type, uint32_t leaf, int32_t height, const uint256& msg)
 {
     if (m_journal == nullptr) return false;
-    std::array<uint8_t, RECORD_SIZE> record;
-    record[0] = type;
-    WriteLE32(record.data() + 1, leaf);
-    WriteLE32(record.data() + 5, static_cast<uint32_t>(height));
-    std::copy(msg.begin(), msg.end(), record.begin() + 9);
-    const auto check{Checksum(Span<const uint8_t>{record}.first(RECORD_BODY_SIZE))};
-    std::copy(check.begin(), check.end(), record.begin() + RECORD_BODY_SIZE);
+    const auto record{keyfile::EncodeJournalRecord({type, leaf, height, msg})};
     // The record must be on disk before anything is signed under it.
     if (std::fseek(m_journal, 0, SEEK_END) != 0 || std::fwrite(record.data(), 1, record.size(), m_journal) != record.size() ||
         !FileCommit(m_journal)) {
@@ -351,34 +425,19 @@ bool SigningKey::ReplayJournal(bool& usable, std::string& error)
     std::vector<uint8_t> data;
     // 2^20 leaves at 45 bytes each, with room to spare
     if (!ReadWholeFile(m_dir / JOURNAL_FILE, size_t{64} << 20, data)) return true;
-    if (data.size() < JOURNAL_HEADER_SIZE || !std::equal(JOURNAL_MAGIC.begin(), JOURNAL_MAGIC.end(), data.begin()) ||
-        !std::equal(m_id.begin(), m_id.end(), data.begin() + JOURNAL_MAGIC.size())) {
-        return true;
+    const keyfile::Journal journal{keyfile::ParseJournal(data, m_id)};
+    if (journal.state == keyfile::JournalState::NOT_OURS) return true;
+    if (journal.state == keyfile::JournalState::DAMAGED) {
+        error = "journal is damaged; refusing to sign with this key";
+        return false;
     }
     m_leaf_msgs.clear();
     m_height_msgs.clear();
     m_journal_lost = false;
-    size_t offset{JOURNAL_HEADER_SIZE};
-    while (offset + RECORD_SIZE <= data.size()) {
-        const Span<const uint8_t> record{data.data() + offset, RECORD_SIZE};
-        const auto check{Checksum(record.first(RECORD_BODY_SIZE))};
-        const uint8_t type{record[0]};
-        if (!std::equal(check.begin(), check.end(), record.begin() + RECORD_BODY_SIZE) ||
-            type < RECORD_ATTESTATION || type > RECORD_JOURNAL_LOST) {
-            // A record is synced before its signature exists, so a damaged last record never
-            // had one. Damage with intact records after it is not a torn write.
-            if (offset + RECORD_SIZE < data.size()) {
-                error = "journal is damaged; refusing to sign with this key";
-                return false;
-            }
-            break;
-        }
-        uint256 msg;
-        std::copy(record.begin() + 9, record.begin() + RECORD_BODY_SIZE, msg.begin());
-        ApplyRecord(static_cast<RecordType>(type), ReadLE32(record.data() + 1),
-                    static_cast<int32_t>(ReadLE32(record.data() + 5)), msg);
-        offset += RECORD_SIZE;
+    for (const auto& record : journal.records) {
+        ApplyRecord(static_cast<RecordType>(record.type), record.leaf, record.height, record.msg);
     }
+    const size_t offset{journal.valid_size};
     m_journal = fsbridge::fopen(m_dir / JOURNAL_FILE, "rb+");
     if (m_journal == nullptr) {
         error = "cannot open journal";
@@ -401,36 +460,18 @@ std::unique_ptr<SigningKey> SigningKey::Load(const fs::path& dir, int threads, s
     }
     const SecureVector data(raw.begin(), raw.end());
     memory_cleanse(raw.data(), raw.size());
-    const auto fail = [&](const char* why) {
+    std::string why;
+    auto parsed{keyfile::ParseKeyFile(data, why)};
+    if (!parsed) {
         error = strprintf("%s: %s", fs::PathToString(dir / KEY_FILE), why);
         return nullptr;
-    };
-    if (data.size() < KEY_MAGIC.size() + 3 + 2 + 4 || !std::equal(KEY_MAGIC.begin(), KEY_MAGIC.end(), data.begin())) {
-        return fail("not an attestation key file");
     }
-    const auto check{Checksum(Span<const uint8_t>{data.data(), data.size() - 4})};
-    if (!std::equal(check.begin(), check.end(), data.end() - 4)) return fail("checksum mismatch");
-    if (!IsValidScheme(data[4])) return fail("unknown scheme");
-
     std::unique_ptr<SigningKey> key{new SigningKey()};
     key->m_dir = dir;
-    key->m_scheme = static_cast<Scheme>(data[4]);
-    key->m_xmss_height = data[5];
-    const size_t seed_size{data[6]};
-    size_t pos{7};
-    if (pos + seed_size + 2 > data.size() - 4) return fail("truncated");
-    key->m_seed.assign(data.begin() + pos, data.begin() + pos + seed_size);
-    pos += seed_size;
-    const size_t pubkey_size{size_t{data[pos]} | (size_t{data[pos + 1]} << 8)};
-    pos += 2;
-    if (pos + pubkey_size != data.size() - 4) return fail("truncated");
-    key->m_pubkey.assign(data.begin() + pos, data.begin() + pos + pubkey_size);
-    if (key->m_scheme == Scheme::XMSS ? (!xmss::IsSupportedHeight(key->m_xmss_height) ||
-                                         seed_size != xmss::SEED_SIZE ||
-                                         xmss::HeightFromPubKey(key->m_pubkey) != key->m_xmss_height)
-                                      : seed_size != mldsa65::SEED_SIZE) {
-        return fail("inconsistent parameters");
-    }
+    key->m_scheme = parsed->scheme;
+    key->m_xmss_height = parsed->xmss_height;
+    key->m_seed = std::move(parsed->seed);
+    key->m_pubkey = std::move(parsed->pubkey);
     if (!key->DeriveKeys(error)) return nullptr;
 
     if (key->m_scheme == Scheme::XMSS && !key->OpenTreeFile(error)) {

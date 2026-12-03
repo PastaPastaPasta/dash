@@ -12,6 +12,7 @@
 #include <uint256.h>
 #include <util/fs.h>
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <functional>
@@ -115,12 +116,15 @@ public:
 private:
     SigningKey() = default;
 
+public:
     enum RecordType : uint8_t {
         RECORD_ATTESTATION = 1, //!< leaf (or NO_LEAF), height, message
         RECORD_MANAGEMENT = 2,  //!< leaf, -1, message
         RECORD_JOURNAL_LOST = 3 //!< the journal before this record is gone
     };
     static constexpr uint32_t NO_LEAF{0xffffffff};
+
+private:
 
     static std::unique_ptr<SigningKey> Create(const fs::path& dir, Scheme scheme, int xmss_height,
                                               Span<const uint8_t> seed, int threads, std::string& error,
@@ -156,6 +160,50 @@ private:
     bool m_journal_lost GUARDED_BY(m_mutex){false};
     std::optional<int> m_floor GUARDED_BY(m_mutex);
 };
+
+/** The two file formats, apart from the files: what Load() makes of the bytes it reads. */
+namespace keyfile {
+//! First four bytes of SHA-256, after the key file and after every journal record
+[[nodiscard]] std::array<uint8_t, 4> Checksum(Span<const uint8_t> data);
+
+struct KeyFile {
+    Scheme scheme{Scheme::MLDSA65};
+    int xmss_height{0};
+    SecureVector seed;
+    std::vector<uint8_t> pubkey;
+};
+/** key.dat: "PQK1" | scheme | XMSS height | seed length | seed | public key length (2, LE) |
+ *  public key | checksum. Checks the format and that the lengths fit the scheme, not that
+ *  the public key belongs to the seed. */
+[[nodiscard]] std::optional<KeyFile> ParseKeyFile(Span<const uint8_t> data, std::string& error);
+
+inline constexpr size_t JOURNAL_HEADER_SIZE{4 + uint256::size()};
+inline constexpr size_t JOURNAL_RECORD_SIZE{1 + 4 + 4 + uint256::size() + 4};
+struct JournalRecord {
+    uint8_t type{0};
+    uint32_t leaf{0};
+    int32_t height{0};
+    uint256 msg;
+};
+[[nodiscard]] std::array<uint8_t, JOURNAL_RECORD_SIZE> EncodeJournalRecord(const JournalRecord& record);
+
+enum class JournalState {
+    //! Every record up to `valid_size` is intact; what follows is at most one torn record
+    USABLE,
+    //! No journal header, or the header of another key
+    NOT_OURS,
+    //! A record that fails its checksum, or of an unknown type, has intact data after it
+    DAMAGED,
+};
+struct Journal {
+    JournalState state{JournalState::NOT_OURS};
+    std::vector<JournalRecord> records;
+    size_t valid_size{0};
+};
+/** journal.dat: "PQJ1" | key id | records of type (1) | leaf (4, LE) | height (4, LE) |
+ *  message (32) | checksum. */
+[[nodiscard]] Journal ParseJournal(Span<const uint8_t> data, const uint256& key_id);
+} // namespace keyfile
 
 /** Threads used to compute an XMSS tree when nothing else is asked for: at most four. */
 [[nodiscard]] int DefaultKeyThreads();
