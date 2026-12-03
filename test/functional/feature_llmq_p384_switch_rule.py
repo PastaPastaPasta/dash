@@ -13,10 +13,19 @@ Here every masternode holds a key and v24 is active from the start, so each chec
 by the quorums alone: none, one cycle of them, two cycles (a pass), a cycle without a DKG
 before the confirming check (the pass is withdrawn), quorums too far apart, and at last two
 passes in a row.
+
+Last, two histories with different decisions at one height: on one the confirming check passes,
+on the other its block registers a masternode without a key and the check fails, so that BLS
+ChainLocks go on deciding there. A node on the first history takes the BLS ChainLock of the
+second one's tip, verified with the quorums of that block's own chain, and follows it.
 """
 
+from test_framework.messages import CInv, hash256, msg_clsig, msg_inv
+from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal
+
+MSG_CLSIG = 29
 
 V24_HEIGHT = 200
 ACTIVATION_HEIGHT = 260
@@ -113,6 +122,9 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
         self.activate_by_name('v24', V24_HEIGHT)
         self.activate_by_name('p384tvrf', ACTIVATION_HEIGHT)
         self.register_p384_keys()
+        # for the masternode that the second history registers
+        self.collateral_address = node.getnewaddress()
+        node.sendtoaddress(self.collateral_address, 1010)
 
         self.log.info("Every masternode holds a key and v24 is active: a check without P-384 quorums fails")
         self.mine_to(FIRST_CHECK)
@@ -152,9 +164,12 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
         fourth = self.mine_cycle()
         named = fourth + 1 + PERIOD
         self.check(fourth, ("2/2", "2/2", "2/2"), named)
+        # no ChainLock is to hold the confirming block: the last scenario replaces it
+        self.chainlocks(False)
         fifth = self.mine_cycle()
         assert_equal(fifth, named - 1)
         self.check(fifth, ("2/2", "2/2", "2/2"), named, final=True, stage='exclusive')
+        confirming_block = node.getbestblockhash()
         self.generate(node, 1)
         stages = self.stages()
         assert_equal((stages['stage'], stages['exclusive_height'], stages['exclusive_height_final']), ('exclusive', named, True))
@@ -162,6 +177,74 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
         quorum_types = node.quorum('list')
         assert all(name.startswith('llmq_p384_') for name in quorum_types), quorum_types
         assert_equal(sorted(quorum_types), ['llmq_p384_chainlocks', 'llmq_p384_instantsend', 'llmq_p384_platform'])
+
+        self.test_two_histories(confirming_block, named)
+
+    def chainlocks(self, enabled):
+        self.nodes[0].sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0 if enabled else 4070908800)
+        self.wait_for_sporks_same()
+
+    def test_two_histories(self, switched_block, named):
+        """`switched_block` is the block whose check confirmed the exclusive stage from height
+        `named`. A second history replaces it with a block that registers a masternode without a
+        P-384 key: its check fails, the stage does not start there, and BLS ChainLocks decide."""
+        node, other = self.nodes[0], self.nodes[1]
+        self.log.info("Two histories decide differently at one height; a ChainLock of one reaches a node on the other")
+        for n in self.nodes:
+            n.invalidateblock(switched_block)
+        self.sync_blocks()
+        registration = node.protx('register_fund', node.getnewaddress(), ['127.0.0.1:40999'], node.getnewaddress(),
+                                  node.bls('generate')['public'], node.getnewaddress(), 0, node.getnewaddress(),
+                                  self.collateral_address, False)
+        registration_txid = other.sendrawtransaction(registration)
+        self.sync_mempools()
+        # without an InstantSend lock a transaction is mined once it is ten minutes old
+        self.bump_mocktime(10 * 60 + 1)
+        unswitched_block = self.generate(other, 1)[0]
+        assert registration_txid in other.getblock(unswitched_block)['tx']
+        stages = self.stages()
+        assert_equal(stages['stage'], 'shadow')
+        assert 'exclusive_height' not in stages
+        assert_equal((stages['exclusive_rule']['valid_masternodes'], stages['exclusive_rule']['masternodes_with_key']), (7, 6))
+        unswitched_tip = self.generate(other, 9)[-1]
+        assert_equal(other.getblockcount(), named + 8)
+        self.chainlocks(True)
+        self.wait_for_chainlocked_block(other, unswitched_tip)
+        chainlock = other.getbestchainlock()
+        # ("deciding" is reported once the node knows a P-384 ChainLock as well)
+        assert_equal((chainlock['blockhash'], chainlock['height'], chainlock.get('deciding', 'bls')), (unswitched_tip, named + 8, 'bls'))
+
+        # Node 0 starts again cut off, so that it holds no ChainLock of this history, goes back
+        # to the history that switched and extends it past the other
+        self.restart_node(0, extra_args=node.extra_args + ["-networkactive=0"])
+        node.invalidateblock(unswitched_block)
+        node.reconsiderblock(switched_block)
+        node.prioritisetransaction(registration_txid, -100000000)
+        self.generate(node, 14, sync_fun=self.no_op)
+        node.reconsiderblock(unswitched_block)
+        stages = self.stages()
+        assert_equal((stages['stage'], stages['exclusive_height'], node.getblockcount()), ('exclusive', named, named + 14))
+        assert any(tip['hash'] == unswitched_tip and tip['status'] != 'active' for tip in node.getchaintips())
+
+        # The other history's BLS ChainLock, eight blocks past the height at which this node's
+        # history retired its BLS quorums, comes from a peer
+        node.setnetworkactive(True)
+        peer = node.add_p2p_connection(P2PInterface())
+        chainlock_hash = int.from_bytes(hash256(bytes.fromhex(chainlock['hex'])), 'little')
+        with node.assert_debug_log(["processed new CLSIG"], unexpected_msgs=["Misbehaving", "invalid CLSIG"], timeout=20):
+            peer.send_message(msg_inv([CInv(MSG_CLSIG, chainlock_hash)]))
+            peer.wait_for_getdata([chainlock_hash])
+            peer.send_message(msg_clsig(chainlock['height'], int(chainlock['blockhash'], 16), bytes.fromhex(chainlock['signature'])))
+            peer.sync_with_ping()
+        assert peer.is_connected
+        self.wait_until(lambda: node.getbestblockhash() == unswitched_tip, timeout=30)
+        best = node.getbestchainlock()
+        assert_equal((best['blockhash'], best.get('deciding', 'bls')), (unswitched_tip, 'bls'))
+        assert_equal(self.stages()['stage'], 'shadow')
+        node.disconnect_p2ps()
+        for i in range(1, self.num_nodes):
+            self.connect_nodes(0, i)
+        self.sync_blocks()
 
 
 if __name__ == '__main__':

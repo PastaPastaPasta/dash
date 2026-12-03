@@ -1327,9 +1327,10 @@ static RPCHelpMan verifychainlock()
         if (!cert) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid signature format");
         }
-        const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
-        return chainlock::VerifyChainLock(Params().GetConsensus(), active_chain, *EnsureActiveEvo(node).qman,
-                                          chainlock::ChainLockSig{nBlockHeight, nBlockHash, *cert}) ==
+        // from the chain of the block the ChainLock signs, as for one that a peer sends
+        CHECK_NONFATAL(node.clhandler);
+        const chainlock::ChainLockSig clsig{nBlockHeight, nBlockHash, *cert};
+        return node.clhandler->VerifyFrom(node.clhandler->SelectVerificationStart(clsig), clsig, *EnsureActiveEvo(node).qman) ==
                llmq::VerifyRecSigStatus::Valid;
     }
 
@@ -1346,9 +1347,9 @@ static RPCHelpMan verifychainlock()
         }
     }
 
-    const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
-    return chainlock::VerifyChainLock(Params().GetConsensus(), active_chain, *EnsureActiveEvo(node).qman,
-                                      chainlock::ChainLockSig{nBlockHeight, nBlockHash, sig}) ==
+    CHECK_NONFATAL(node.clhandler);
+    const chainlock::ChainLockSig clsig{nBlockHeight, nBlockHash, sig};
+    return node.clhandler->VerifyFrom(node.clhandler->SelectVerificationStart(clsig), clsig, *EnsureActiveEvo(node).qman) ==
            llmq::VerifyRecSigStatus::Valid;
 },
     };
@@ -1488,9 +1489,10 @@ static RPCHelpMan submitchainlock()
     }
 
     const ChainstateManager& chainman = EnsureChainman(node);
-    const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
+    CHECK_NONFATAL(node.clhandler);
+    // from the chain of the block the ChainLock signs, as for one that a peer sends
     const llmq::VerifyRecSigStatus ret{
-        chainlock::VerifyChainLock(Params().GetConsensus(), active_chain, *EnsureActiveEvo(node).qman, clsig)};
+        node.clhandler->VerifyFrom(node.clhandler->SelectVerificationStart(clsig), clsig, *EnsureActiveEvo(node).qman)};
     if (ret == llmq::VerifyRecSigStatus::NoQuorum) {
         LOCK(cs_main);
         const CBlockIndex* pIndex{chainman.ActiveChain().Tip()};

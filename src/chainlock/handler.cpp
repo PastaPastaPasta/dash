@@ -11,6 +11,7 @@
 #include <consensus/validation.h>
 #include <deploymentstatus.h>
 #include <evo/cbtx.h>
+#include <evo/evochainstate.h>
 #include <evo/specialtx.h>
 #include <instantsend/instantsend.h>
 #include <llmq/p384_stage.h>
@@ -40,6 +41,8 @@ namespace {
 static constexpr auto CLEANUP_SEEN_TIMEOUT{24h};
 //! How long to wait for islocks until we consider a block with non-islocked TXs to be safe to sign
 static constexpr auto WAIT_FOR_ISLOCK_TIMEOUT{10min};
+//! A peer is not scored for a ChainLock that this node cannot judge, and gets one looked at per this interval
+static constexpr auto UNJUDGED_CHAINLOCK_INTERVAL{1min};
 } // anonymous namespace
 
 namespace chainlock {
@@ -161,23 +164,88 @@ MessageProcessingResult ChainlockHandler::ProcessCoinbaseP384ChainLock(const CBl
     return ProcessNewChainLock(/*from=*/-1, clsig, qman, clsig.GetHash());
 }
 
+ChainlockHandler::VerificationStart ChainlockHandler::SelectVerificationStart(const chainlock::ChainLockSig& clsig) const
+{
+    LOCK(::cs_main);
+    VerificationStart ret;
+    const CBlockIndex* const pindex{m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash())};
+    if (pindex != nullptr && pindex->nHeight == clsig.getHeight()) ret.signed_block = pindex;
+    if (!llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+        ret.start = llmq::SelectQuorumForSigningStartBlock(m_chainman.ActiveChain(), clsig.getHeight());
+        return ret;
+    }
+    if (ret.signed_block != nullptr) {
+        ret.start = clsig.getHeight() >= llmq::SIGN_HEIGHT_OFFSET ? ret.signed_block->GetAncestor(clsig.getHeight() - llmq::SIGN_HEIGHT_OFFSET) : nullptr;
+        ret.authoritative = ret.start != nullptr && m_chainman.ActiveChain().Contains(ret.start);
+    } else {
+        // A block this node does not have: taken to extend the active chain, which it may not
+        ret.start = llmq::SelectQuorumForSigningStartBlock(m_chainman.ActiveChain(), clsig.getHeight());
+        ret.authoritative = false;
+    }
+    return ret;
+}
+
+llmq::VerifyRecSigStatus ChainlockHandler::VerifyFrom(const VerificationStart& start, const chainlock::ChainLockSig& clsig,
+                                                       const llmq::CQuorumManager& qman) const
+{
+    try {
+        return chainlock::VerifyChainLock(Params().GetConsensus(), qman, clsig, start.start);
+    } catch (const llmq::P384SwitchRecordError&) {
+        // The start block is on a chain whose switch checks this node has not made
+        if (start.authoritative) throw;
+        return llmq::VerifyRecSigStatus::NoQuorum;
+    }
+}
+
+bool ChainlockHandler::AllowUnjudgedChainLock(const NodeId from)
+{
+    if (from == -1) return true;
+    const auto now{GetTime<std::chrono::seconds>()};
+    LOCK(cs);
+    if (m_unjudged_from.size() > 1000) m_unjudged_from.clear();
+    const auto [it, inserted]{m_unjudged_from.try_emplace(from, now)};
+    if (inserted) return true;
+    if (now - it->second < UNJUDGED_CHAINLOCK_INTERVAL) return false;
+    it->second = now;
+    return true;
+}
+
 MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from, const chainlock::ChainLockSig& clsig,
                                                               const llmq::CQuorumManager& qman, const uint256& hash)
+{
+    return ProcessChainLock(from, clsig, qman, hash, /*held=*/false);
+}
+
+void ChainlockHandler::ReprocessHeldChainLocks(const uint256* block_hash)
+{
+    for (const auto& [hash, clsig] : m_chainlocks.TakeHeldChainlocks(block_hash)) {
+        // announced when it was held; what is still undecided is held again
+        (void)ProcessChainLock(/*from=*/-1, clsig, *m_chainman.ActiveEvo().qman, hash, /*held=*/true);
+    }
+}
+
+MessageProcessingResult ChainlockHandler::ProcessChainLock(const NodeId from, const chainlock::ChainLockSig& clsig,
+                                                           const llmq::CQuorumManager& qman, const uint256& hash,
+                                                           const bool held)
 {
     CheckActiveState();
 
     // Which scheme decides for the block this ChainLock signs. BLS decides until the P-384
     // deployment reaches its exclusive stage; from its shadow stage on, P-384 ChainLocks exist
     // next to the BLS ones without deciding anything. The stage is that of the signed block on
-    // its own chain: two chains can start the exclusive stage at different heights. A block
-    // this node does not have yet is taken to extend the active chain, and its header, when it
-    // comes, must agree (AcceptedBlockHeader).
-    const CBlockIndex* pindex{nullptr};
+    // its own chain: two chains can start the exclusive stage at different heights.
+    //
+    // Where the deployment can activate, a ChainLock gets a role only once its block is known
+    // and the stage of that block's chain is. Until then a ChainLock that verified is held, and
+    // looked at again when the header comes or the tip moves: a role that was guessed from the
+    // active chain could be wrong, and a ChainLock with a wrong role would keep later ones out.
+    const bool p384_possible{llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())};
+    const VerificationStart start{SelectVerificationStart(clsig)};
+    const CBlockIndex* pindex{start.signed_block};
     std::optional<llmq::P384Stage> known_stage;
     {
         LOCK(::cs_main);
-        pindex = m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash());
-        if (pindex != nullptr && pindex->nHeight == clsig.getHeight()) {
+        if (pindex != nullptr) {
             known_stage = llmq::TryGetP384Stage(pindex->pprev, m_chainman);
         } else {
             try {
@@ -186,35 +254,41 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
             }
         }
     }
-    if (!known_stage) {
+    // The role is decided now, or the ChainLock is held for later, or it is of no use
+    const bool role_known{known_stage.has_value() && (pindex != nullptr || !p384_possible)};
+    if (!known_stage && !(p384_possible && pindex != nullptr && clsig.IsP384())) {
         // The chain of the signed block has passed a switch check that this node has not made
-        // (it never connected that chain). Nothing is concluded from the ChainLock, and nothing
-        // about the peer; it is not remembered, so it is looked at again when it comes again.
+        // (it never connected that chain), and whether BLS quorums still sign there is not
+        // known. Nothing is concluded from the ChainLock, and nothing about the peer; it is not
+        // remembered, so it is looked at again when it comes again.
         LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- CLSIG (%s) for a block on a chain whose stage is not known here, peer=%d\n",
                  __func__, clsig.ToString(), from);
         return {};
     }
-    const llmq::P384Stage stage{*known_stage};
+    const llmq::P384Stage stage{known_stage.value_or(llmq::P384Stage::SHADOW)};
     const bool decides{clsig.IsP384() == (stage >= llmq::P384Stage::EXCLUSIVE)};
-    if (clsig.IsP384() ? stage < llmq::P384Stage::SHADOW : !decides) {
+    if (known_stage && (clsig.IsP384() ? stage < llmq::P384Stage::SHADOW : !decides)) {
         LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- CLSIG (%s) of a scheme that does not sign at its height, stage=%s peer=%d\n",
                  __func__, clsig.ToString(), std::string{llmq::ToString(stage)}, from);
         return {};
     }
     // A BLS ChainLock is compared with the best BLS one: once a P-384 ChainLock decides, the last
-    // BLS one (which the coinbase goes on carrying) can still be learned.
+    // BLS one (which the coinbase goes on carrying) can still be learned. A P-384 ChainLock whose
+    // role is not known is compared with the lower of the two it could replace.
     const int32_t best_height{!clsig.IsP384() ? m_chainlocks.GetBestBLSChainlock().getHeight()
+                              : !role_known   ? std::min(m_chainlocks.GetBestChainLockHeight(), m_chainlocks.GetBestP384Chainlock().first.getHeight())
                               : decides       ? m_chainlocks.GetBestChainLockHeight()
                                               : m_chainlocks.GetBestP384Chainlock().first.getHeight()};
 
+    // A ChainLock is remembered before it is verified only where its hash covers its signature
+    // and this node can judge it: a bad one must not hide the good one.
+    const bool remember_first{!clsig.IsP384() && start.authoritative};
     {
         LOCK(cs);
-        if (seenChainLocks.count(hash) != 0) {
+        if (!held && seenChainLocks.count(hash) != 0) {
             return {};
         }
-        // The hash of a P-384 ChainLock does not cover its certificate, so it is remembered only
-        // once the certificate has verified: a bad one must not hide the good one.
-        if (!clsig.IsP384()) {
+        if (remember_first) {
             seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
         }
 
@@ -227,31 +301,37 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
         }
     }
 
-    const CBlockIndex* pindex_start = WITH_LOCK(::cs_main,
-        return llmq::SelectQuorumForSigningStartBlock(m_chainman.ActiveChain(), clsig.getHeight()));
-    if (const auto ret = chainlock::VerifyChainLock(Params().GetConsensus(), qman, clsig, pindex_start);
-        ret != llmq::VerifyRecSigStatus::Valid) {
-        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- invalid CLSIG (%s), status=%d peer=%d\n", __func__,
-                 clsig.ToString(), std23::to_underlying(ret), from);
-        if (from != -1) {
+    if (!start.authoritative && !held && !AllowUnjudgedChainLock(from)) {
+        return {};
+    }
+    if (const auto ret = VerifyFrom(start, clsig, qman); ret != llmq::VerifyRecSigStatus::Valid) {
+        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- invalid CLSIG (%s), status=%d peer=%d%s\n", __func__,
+                 clsig.ToString(), std23::to_underlying(ret), from, start.authoritative ? "" : " (not judged: its chain is not this node's)");
+        if (from != -1 && start.authoritative) {
             return MisbehavingError{10};
         }
         return {};
     }
-    if (pindex == nullptr) {
+    if (!remember_first) {
+        // Remembered only once it has verified: what is dropped above is looked at again when
+        // it is offered again
+        LOCK(cs);
+        seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
+    }
+    if (!p384_possible && pindex == nullptr) {
         // The block may have arrived meanwhile, and then no header notification follows
         LOCK(::cs_main);
         pindex = m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash());
-        if (pindex != nullptr && pindex->nHeight == clsig.getHeight() &&
-            llmq::TryGetP384Stage(pindex->pprev, m_chainman) != known_stage) {
-            return {};
-        }
     }
-    if (clsig.IsP384()) {
-        // Remembered only once it has both verified and kept its role: what is dropped above
-        // is looked at again when it is offered again
-        LOCK(cs);
-        seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
+    if (!role_known) {
+        m_chainlocks.HoldChainlock(hash, clsig);
+        LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- CLSIG (%s) verified and held: %s, peer=%d\n", __func__, clsig.ToString(),
+                 pindex == nullptr ? "its block is not known" : "the stage of its block's chain is not known", from);
+        if (pindex == nullptr && WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(clsig.getBlockHash()) != nullptr)) {
+            // the header came while this ChainLock was being verified, and its notification found nothing held
+            scheduler->scheduleFromNow([&, block_hash = clsig.getBlockHash()]() { ReprocessHeldChainLocks(&block_hash); }, std::chrono::seconds{0});
+        }
+        return held ? MessageProcessingResult{} : MessageProcessingResult{CInv{clsig.IsP384() ? MSG_P384_CLSIG : MSG_CLSIG, hash}};
     }
 
     if (!decides) {
@@ -294,6 +374,7 @@ void ChainlockHandler::UpdatedBlockTip(const CBlockIndex* pindexNew, const CBloc
         scheduler->scheduleFromNow(
             [&]() {
                 CheckActiveState();
+                ReprocessHeldChainLocks(nullptr);
                 EnforceBestChainLock();
                 Cleanup();
                 tryLockChainTipScheduled = false;
@@ -329,26 +410,12 @@ void ChainlockHandler::TransactionAddedToMempool(const CTransactionRef& tx, int6
 
 void ChainlockHandler::AcceptedBlockHeader(const CBlockIndex* pindexNew)
 {
-    if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
-        // A ChainLock that came before its block was given its role as if the block extended the
-        // active chain. It is attached to the block only if the block's own chain gives it the
-        // same role.
-        const uint256 hash{pindexNew->GetBlockHash()};
-        const auto best{m_chainlocks.GetBestChainLock()};
-        const auto shadow{m_chainlocks.GetBestP384Chainlock().first};
-        const bool is_best{!best.IsNull() && best.getBlockHash() == hash};
-        const bool is_shadow{!shadow.IsNull() && shadow.getBlockHash() == hash && !(is_best && best.IsP384())};
-        if (is_best || is_shadow) {
-            const auto stage{llmq::TryGetP384Stage(pindexNew->pprev, m_chainman)};
-            if (!stage || (is_best && best.IsP384() != (*stage >= llmq::P384Stage::EXCLUSIVE)) ||
-                (is_shadow && *stage != llmq::P384Stage::SHADOW)) {
-                LogPrintf("ChainlockHandler::%s -- the ChainLock held for block %s does not have that role on the block's own chain, not attached\n",
-                          __func__, hash.ToString());
-                return;
-            }
-        }
-    }
     m_chainlocks.AcceptedBlockHeader(pindexNew);
+    if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+        // A ChainLock that came before its block was held without a role. Now its chain is known.
+        scheduler->scheduleFromNow([&, block_hash = pindexNew->GetBlockHash()]() { ReprocessHeldChainLocks(&block_hash); },
+                                   std::chrono::seconds{0});
+    }
 }
 
 void ChainlockHandler::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)

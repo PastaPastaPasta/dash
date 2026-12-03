@@ -12,8 +12,11 @@
 #include <tvrf/tvrf.h>
 #include <uint256.h>
 
+#include <map>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 class CBlockIndex;
 class CSporkManager;
@@ -112,6 +115,11 @@ private:
     //! go into bestChainLock.
     chainlock::ChainLockSig m_shadow_p384_chainlock GUARDED_BY(cs);
     const CBlockIndex* m_shadow_p384_chainlock_index GUARDED_BY(cs){nullptr};
+    //! ChainLocks that verified and whose role is not known yet, by their hash: the block is not
+    //! known, or the chain of the block has passed a switch check this node has not made. Only
+    //! where the P-384 deployment can activate, where the role of a ChainLock depends on the
+    //! chain its block is on.
+    std::map<uint256, chainlock::ChainLockSig> m_held GUARDED_BY(cs);
 
 public:
     explicit Chainlocks(const CSporkManager& sporkman);
@@ -153,6 +161,12 @@ public:
     void AcceptedBlockHeader(gsl::not_null<const CBlockIndex*> pindexNew) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     void ResetChainlock() EXCLUSIVE_LOCKS_REQUIRED(!cs);
+
+    //! Keeps a verified ChainLock whose role is not known yet. The lowest is dropped when there are too many.
+    void HoldChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! Hands out the held ChainLocks of `block_hash`, or all of them, to be looked at again.
+    std::vector<std::pair<uint256, chainlock::ChainLockSig>> TakeHeldChainlocks(const uint256* block_hash = nullptr)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs);
 };
 
 } // namespace chainlock

@@ -33,6 +33,7 @@ struct MessageProcessingResult;
 
 namespace llmq {
 class CQuorumManager;
+enum class VerifyRecSigStatus : uint8_t;
 } // namespace llmq
 
 namespace chainlock {
@@ -61,6 +62,8 @@ private:
     Uint256HashMap<std::chrono::seconds> txFirstSeenTime GUARDED_BY(cs);
 
     unordered_limitedmap<uint256, std::chrono::seconds, StaticSaltedHasher> seenChainLocks GUARDED_BY(cs);
+    //! When a peer last sent a ChainLock that this node could not judge (see SelectVerificationStart)
+    std::map<NodeId, std::chrono::seconds> m_unjudged_from GUARDED_BY(cs);
 
     CleanupThrottler<NodeClock> cleanupThrottler;
 
@@ -93,6 +96,24 @@ public:
 
                                                               const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
+    /**
+     * The block from which the quorum that verifies `clsig` is selected, and whether this node
+     * can tell a bad ChainLock from one of a chain it does not know. Where the P-384 deployment
+     * can activate, the block is on the chain of the block the ChainLock signs, if this node has
+     * it: two chains can be in different stages, and so have different quorums in use. The
+     * commitments this node knows are those of its active chain, so it can judge only where
+     * that block is on the active chain.
+     */
+    struct VerificationStart {
+        const CBlockIndex* signed_block{nullptr};
+        const CBlockIndex* start{nullptr};
+        bool authoritative{true};
+    };
+    VerificationStart SelectVerificationStart(const chainlock::ChainLockSig& clsig) const;
+    //! Verifies `clsig` from that block. NoQuorum also where this node's state cannot answer.
+    llmq::VerifyRecSigStatus VerifyFrom(const VerificationStart& start, const chainlock::ChainLockSig& clsig,
+                                        const llmq::CQuorumManager& qman) const;
+
 public:
     void CheckActiveState() EXCLUSIVE_LOCKS_REQUIRED(!cs);
     void EnforceBestChainLock() EXCLUSIVE_LOCKS_REQUIRED(!cs);
@@ -114,6 +135,13 @@ protected:
 
 private:
     void Cleanup() EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    [[nodiscard]] MessageProcessingResult ProcessChainLock(NodeId from, const chainlock::ChainLockSig& clsig,
+                                                           const llmq::CQuorumManager& qman, const uint256& hash,
+                                                           bool held) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! Looks again at the ChainLocks that were held for `block_hash`, or at all that are held.
+    void ReprocessHeldChainLocks(const uint256* block_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! Whether a ChainLock that this node may not be able to judge is looked at for this peer now.
+    bool AllowUnjudgedChainLock(NodeId from) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 };
 } // namespace chainlock
 

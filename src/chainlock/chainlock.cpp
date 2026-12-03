@@ -4,6 +4,8 @@
 
 #include <chainlock/chainlock.h>
 
+#include <algorithm>
+
 #include <chain.h>
 #include <hash.h>
 #include <logging.h>
@@ -136,6 +138,32 @@ void Chainlocks::ResetChainlock()
     bestChainLockBlockIndex = nullptr;
     m_shadow_p384_chainlock = m_last_bls_chainlock = m_last_bls_chainlock_with_known_block = chainlock::ChainLockSig{};
     m_shadow_p384_chainlock_index = m_last_bls_chainlock_index = nullptr;
+    m_held.clear();
+}
+
+void Chainlocks::HoldChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig)
+{
+    static constexpr size_t MAX_HELD{16};
+    LOCK(cs);
+    m_held.insert_or_assign(hash, clsig);
+    while (m_held.size() > MAX_HELD) {
+        m_held.erase(std::ranges::min_element(m_held, {}, [](const auto& entry) { return entry.second.getHeight(); }));
+    }
+}
+
+std::vector<std::pair<uint256, chainlock::ChainLockSig>> Chainlocks::TakeHeldChainlocks(const uint256* block_hash)
+{
+    LOCK(cs);
+    std::vector<std::pair<uint256, chainlock::ChainLockSig>> taken;
+    for (auto it{m_held.begin()}; it != m_held.end();) {
+        if (block_hash == nullptr || it->second.getBlockHash() == *block_hash) {
+            taken.emplace_back(it->first, it->second);
+            it = m_held.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    return taken;
 }
 
 bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig, const CBlockIndex* pindex)
@@ -248,6 +276,10 @@ bool Chainlocks::GetChainLockByHash(const uint256& hash, chainlock::ChainLockSig
     }
     if (!m_shadow_p384_chainlock.IsNull() && m_shadow_p384_chainlock.GetHash() == hash) {
         ret = m_shadow_p384_chainlock;
+        return true;
+    }
+    if (const auto it{m_held.find(hash)}; it != m_held.end()) {
+        ret = it->second;
         return true;
     }
     // we only propagate the best one and ditch all the old ones

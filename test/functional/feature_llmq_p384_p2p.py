@@ -371,6 +371,23 @@ class LLMQP384P2PTest(DashTestFramework):
         self.log.info("Another certificate for the same block is the same ChainLock: the node does not ask for it")
         self.offer_chainlock(peer, height, block_hash, None, expect_request=False)
         assert_equal(target.getbestchainlock()['p384']['proof'], good.hex())
+
+        self.log.info("A ChainLock that comes before its block gets no role until the block's chain is known")
+        self.bump_mocktime(1)
+        tip = self.generate(node, 1, sync_fun=self.no_op)[0]
+        height = node.getblockcount()
+        self.wait_until(lambda: self.p384_chainlock_height(node) == height, timeout=30)
+        block_hash = int(tip, 16)
+        ahead = self.certificate(self.chainlock_sign_hash(height, block_hash), signers)
+        with target.assert_debug_log(["verified and held: its block is not known"]):
+            self.offer_chainlock(peer, height, block_hash, ahead)
+        assert_equal(self.p384_chainlock_height(target), height - 1)
+        assert peer.is_connected
+        # the same again is not asked for while it is held
+        self.offer_chainlock(peer, height, block_hash, None, expect_request=False)
+        assert_equal(target.submitblock(node.getblock(tip, 0)), None)
+        self.wait_until(lambda: self.p384_chainlock_height(target) == height, timeout=20)
+        assert_equal(target.getbestchainlock()['p384']['proof'], ahead.hex())
         target.disconnect_p2ps()
 
         self.log.info("Reconnected, the target relays nothing that the others refuse and follows new ChainLocks")
