@@ -1170,7 +1170,8 @@ std::vector<CFinalCommitment> ActiveDKGSession::FinalizeP384Commitments()
         fqc.p384Vvec = quorum_key->VerificationVector();
         fqc.quorumVvecHash = tvrf::HashVerificationVector(fqc.p384Vvec);
 
-        // One signature per signer in member order; the certificate takes the first threshold of them.
+        // One signature per signer in member order. The certificate takes the first threshold of
+        // the signers that the commitment calls valid.
         std::map<size_t, const CDKGPrematureCommitment*> by_signer;
         for (const auto& qc : cvec) {
             if (!(qc.p384QuorumPublicKey == quorum_key->PublicKey()) || qc.quorumVvecHash != fqc.quorumVvecHash) {
@@ -1189,15 +1190,20 @@ std::vector<CFinalCommitment> ActiveDKGSession::FinalizeP384Commitments()
             continue;
         }
 
+        // A member that the others excluded still holds a share of the quorum key and signs the
+        // commitment that excludes it. It stays a signer, as with BLS, but Verify() refuses a
+        // certificate that uses its evaluation.
         std::vector<std::pair<uint16_t, tvrf::PartialEval>> evals;
         for (const auto& [signer_index, qc] : by_signer) {
             fqc.signers[signer_index] = true;
             fqc.p384MembersSigs.push_back(qc->p384Sig);
-            evals.emplace_back(static_cast<uint16_t>(signer_index), qc->p384QuorumSig);
+            if (valid_members[signer_index]) {
+                evals.emplace_back(static_cast<uint16_t>(signer_index), qc->p384QuorumSig);
+            }
         }
         auto cert{tvrf::BuildCertificate(static_cast<size_t>(params.size), static_cast<size_t>(params.threshold), evals)};
         if (!cert) {
-            logger.Batch("failed to build the quorum certificate from %d signers", evals.size());
+            logger.Batch("%d of %d signers are valid members, too few for the quorum certificate", evals.size(), by_signer.size());
             continue;
         }
         fqc.p384QuorumCert = std::move(*cert);
