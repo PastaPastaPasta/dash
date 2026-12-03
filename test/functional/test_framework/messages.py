@@ -66,6 +66,7 @@ MSG_GOVERNANCE_OBJECT = 17
 MSG_GOVERNANCE_OBJECT_VOTE = 18
 MSG_CMPCT_BLOCK = 20
 MSG_ASSET_UNLOCK = 34
+MSG_P384_CLSIG = 120
 MSG_TYPE_MASK = 0xffffffff >> 2
 
 FILTER_TYPE_BASIC = 0
@@ -414,6 +415,7 @@ class CInv:
         MSG_GOVERNANCE_OBJECT_VOTE: "Governance Vote",
         MSG_CMPCT_BLOCK: "CompactBlock",
         MSG_ASSET_UNLOCK: "Asset Unlock",
+        MSG_P384_CLSIG: "P-384 ChainLock",
     }
 
     def __init__(self, t=0, h=0):
@@ -2493,6 +2495,32 @@ class msg_clsig:
 
     def __repr__(self):
         return "msg_clsig(height=%d, blockHash=%064x)" % (self.height, self.blockHash)
+
+
+class msg_p384clsig:
+    """A ChainLock of the P-384 quorum type: `cert` is the serialized certificate."""
+    __slots__ = ("height", "blockHash", "cert",)
+    msgtype = b"p384clsig"
+
+    def __init__(self, height=0, blockHash=0, cert=b''):
+        self.height = height
+        self.blockHash = blockHash
+        self.cert = cert
+
+    def deserialize(self, f):
+        self.height = int.from_bytes(f.read(4), "little", signed=True)
+        self.blockHash = deser_uint256(f)
+        self.cert = f.read()
+
+    def serialize(self):
+        r = b""
+        r += self.height.to_bytes(4, "little", signed=True)
+        r += ser_uint256(self.blockHash)
+        r += self.cert
+        return r
+
+    def __repr__(self):
+        return "msg_p384clsig(height=%d, blockHash=%064x, cert=%d bytes)" % (self.height, self.blockHash, len(self.cert))
 
 
 class msg_isdlock:

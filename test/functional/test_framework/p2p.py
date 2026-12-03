@@ -68,6 +68,7 @@ from test_framework.messages import (
     msg_mnlistdiff,
     msg_merkleblock,
     msg_notfound,
+    msg_p384clsig,
     msg_ping,
     msg_platformban,
     msg_pong,
@@ -176,7 +177,9 @@ MESSAGEMAP = {
     b"mnauth": None,
     b"mnlistdiff": msg_mnlistdiff,
     b"notfound": msg_notfound,
+    b"p384clsig": msg_p384clsig,
     b"platformban": msg_platformban,
+    b"qbp384sigs": None,
     b"qbsigs": None,
     b"qcomplaint": None,
     b"qcontrib": None,
@@ -630,6 +633,7 @@ class P2PInterface(P2PConnection):
 
     def on_mnlistdiff(self, message): pass
     def on_clsig(self, message): pass
+    def on_p384clsig(self, message): pass
     def on_islock(self, message): pass
     def on_isdlock(self, message): pass
 
