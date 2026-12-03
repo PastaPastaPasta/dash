@@ -51,28 +51,35 @@ Scalar ChallengeToScalar(const Challenge& c)
     return *Scalar::FromBytes(bytes);
 }
 
-/**
- * The proof nonce: derived from the key share, the message point and fresh randomness, so
- * that neither a broken random number generator nor a repeated message repeats it.
- */
-Scalar DeriveNonce(const Scalar& sk_share, const PointBytes& h)
+} // namespace
+
+namespace detail {
+Scalar DeriveNonce(const Scalar& sk_share, const Point& pk_share, const PointBytes& h, const std::array<uint8_t, 32>& randomness)
 {
-    std::array<uint8_t, p384::SCALAR_SIZE + 32 + p384::POINT_SIZE> input;
+    std::array<uint8_t, p384::SCALAR_SIZE + 32 + 2 * p384::POINT_SIZE + 1> input;
     std::array<uint8_t, p384::WIDE_SIZE> wide;
+    const auto sk_bytes{sk_share.ToBytes()};
+    const auto pk_bytes{pk_share.ToCompressed()};
+    auto out{input.begin()};
+    out = std::copy(sk_bytes.begin(), sk_bytes.end(), out);
+    out = std::copy(randomness.begin(), randomness.end(), out);
+    out = std::copy(pk_bytes.begin(), pk_bytes.end(), out);
+    out = std::copy(h.begin(), h.end(), out);
     Scalar k;
-    do {
-        const auto sk_bytes{sk_share.ToBytes()};
-        std::memcpy(input.data(), sk_bytes.data(), sk_bytes.size());
-        GetStrongRandBytes(Span{input}.subspan(p384::SCALAR_SIZE, 32));
-        std::memcpy(input.data() + p384::SCALAR_SIZE + 32, h.data(), h.size());
+    // The last byte counts the attempts: a zero nonce has probability 2^-384
+    for (uint8_t attempt{0};; ++attempt) {
+        *out = attempt;
         p384::ExpandMessageXmdSha384(input, MakeUCharSpan(DST_NONCE), wide);
         k = Scalar::FromWideBytes(wide);
-    } while (k.IsZero());
+        if (!k.IsZero()) break;
+    }
     memory_cleanse(input.data(), input.size());
     memory_cleanse(wide.data(), wide.size());
     return k;
 }
+} // namespace detail
 
+namespace {
 /** k * p for a small public k by double-and-add. Variable time. */
 Point MulSmallVartime(const Point& p, uint32_t k)
 {
@@ -123,7 +130,10 @@ PartialEval Evaluate(const Scalar& sk_share, const Point& pk_share, const Messag
 {
     PartialEval out;
     out.sigma = ctx.H().Mul(sk_share);
-    const Scalar k{DeriveNonce(sk_share, ctx.HBytes())};
+    std::array<uint8_t, 32> randomness;
+    GetStrongRandBytes(randomness);
+    const Scalar k{detail::DeriveNonce(sk_share, pk_share, ctx.HBytes(), randomness)};
+    memory_cleanse(randomness.data(), randomness.size());
     const Point r1{Point::MulGen(k)};
     const Point r2{ctx.H().Mul(k)};
     out.c = ComputeChallenge(ctx.HBytes(), pk_share, out.sigma, r1, r2);

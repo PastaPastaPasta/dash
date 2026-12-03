@@ -89,6 +89,18 @@ public:
 /** Evaluate with key share `sk_share`. `pk_share` must be sk_share * G. Constant time in the key share. */
 PartialEval Evaluate(const Scalar& sk_share, const Point& pk_share, const MessageContext& ctx);
 
+namespace detail {
+/**
+ * The nonce of a partial evaluation's proof, from the key share, 32 bytes of randomness and
+ * everything else the proof's challenge depends on (the public share and the message point).
+ * A nonce therefore never meets two challenges, even if the randomness repeats, as it does
+ * when a machine is restored from a snapshot: two proofs with one nonce and two challenges
+ * would give the key share away.
+ */
+Scalar DeriveNonce(const Scalar& sk_share, const Point& pk_share, const std::array<uint8_t, p384::POINT_SIZE>& h,
+                   const std::array<uint8_t, 32>& randomness);
+} // namespace detail
+
 /** Check one partial evaluation against the member's public share. */
 [[nodiscard]] bool VerifyPartial(const Point& pk_share, const MessageContext& ctx, const PartialEval& eval);
 

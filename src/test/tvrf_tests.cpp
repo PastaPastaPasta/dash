@@ -237,6 +237,37 @@ BOOST_AUTO_TEST_CASE(unique_output_at_quorum_shapes)
     }
 }
 
+// Two proofs with one nonce and two challenges give the key share away: z1 - z2 = (c1 - c2) * x.
+// The nonce is therefore a function of everything the challenge depends on, so that it cannot
+// meet a second challenge even when the randomness repeats (a machine restored from a snapshot).
+BOOST_AUTO_TEST_CASE(nonce_binds_everything_the_challenge_depends_on)
+{
+    const tvrf::Dealing dealing{tvrf::Deal(2, 3)};
+    const tvrf::QuorumKey key{dealing.vvec, 3};
+    const tvrf::MessageContext ctx{uint256S("11")};
+    const tvrf::MessageContext other_ctx{uint256S("12")};
+    std::array<uint8_t, 32> randomness{};
+    randomness.fill(0x5a);
+    std::array<uint8_t, 32> other_randomness{randomness};
+    other_randomness[31] ^= 1;
+
+    const auto nonce{tvrf::detail::DeriveNonce(dealing.shares[0], key.PublicShare(0), ctx.HBytes(), randomness)};
+    BOOST_CHECK(!nonce.IsZero());
+    // the same inputs: the same nonce, hence the same challenge and the same proof
+    BOOST_CHECK(nonce == tvrf::detail::DeriveNonce(dealing.shares[0], key.PublicShare(0), ctx.HBytes(), randomness));
+    // anything else: another nonce
+    BOOST_CHECK(nonce != tvrf::detail::DeriveNonce(dealing.shares[0], key.PublicShare(0), other_ctx.HBytes(), randomness));
+    BOOST_CHECK(nonce != tvrf::detail::DeriveNonce(dealing.shares[0], key.PublicShare(1), ctx.HBytes(), randomness));
+    BOOST_CHECK(nonce != tvrf::detail::DeriveNonce(dealing.shares[1], key.PublicShare(0), ctx.HBytes(), randomness));
+    BOOST_CHECK(nonce != tvrf::detail::DeriveNonce(dealing.shares[0], key.PublicShare(0), ctx.HBytes(), other_randomness));
+
+    // Signing the same message twice gives two valid proofs of one value, and no second value
+    const auto first{tvrf::Evaluate(dealing.shares[0], key.PublicShare(0), ctx)};
+    const auto second{tvrf::Evaluate(dealing.shares[0], key.PublicShare(0), ctx)};
+    BOOST_CHECK(first.sigma == second.sigma);
+    BOOST_CHECK(tvrf::VerifyPartial(key.PublicShare(0), ctx, first) && tvrf::VerifyPartial(key.PublicShare(0), ctx, second));
+}
+
 BOOST_AUTO_TEST_CASE(rejects_bad_partial_evaluations)
 {
     const TestQuorum quorum{3, 5};
