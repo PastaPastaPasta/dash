@@ -13,23 +13,45 @@
 #include <pqattest/keystore.h>
 #include <pqattest/manager.h>
 #include <tinyformat.h>
+#include <util/time.h>
 #include <validation.h>
+
+#include <algorithm>
+#include <optional>
 
 namespace pqattest {
 
-int Signer::RestartFloor(const CBlockIndex& tip) const
+std::optional<int> Signer::RestartFloor(const CBlockIndex& tip) const
 {
     // Anything a key signed before this process started may be missing from its journal (a
-    // restored backup), and whatever it was, it was a block this node knew. The best header is
-    // not the highest: a branch with less work can be longer, and a key that attested its tip
-    // would attest that height again on the other branch. Hence every header in the index, and
-    // a cycle on top for the headers a peer has not sent yet.
+    // restored backup). Whatever it was, it was the tip of this node's chain when it was signed:
+    // a block this node had connected. The floor has to lie above every such block.
+    //
+    // Those that are in the block index are known exactly: every block that was ever connected
+    // here, on whatever branch, and a branch with less work can be the longer one. Those that
+    // are not, because the block index was restored with the journal, were connected while this
+    // node followed the network, so they lie at most a little above the height the network has
+    // reached now. That is the tip once this node has caught up, and a tip is taken for that
+    // only if its block is recent. A block index that is hours behind says nothing about what
+    // the key signed since, and a node that has just been started on one may believe itself
+    // synchronised before its peers have told it otherwise.
+    const Consensus::Params& params{m_chainman.GetConsensus()};
+    const int cycle{params.pqcl.chainlocks.cycleLength};
+    const int64_t fresh_for{std::max<int64_t>(2, cycle / 4) * params.nPowTargetSpacing};
+    if (tip.GetBlockTime() < GetTime() - fresh_for) return std::nullopt;
+
+    // Headers of blocks this node never connected are blocks it never attested. They count
+    // only as a sign that the network is ahead of the tip, and only as far as a cycle: what a
+    // peer chooses to send must not decide for how long a restarted member is silent.
     LOCK(::cs_main);
-    int highest{tip.nHeight};
+    int connected{tip.nHeight};
+    int header{tip.nHeight};
     for (const auto& [_, index] : m_chainman.m_blockman.m_block_index) {
-        highest = std::max(highest, index.nHeight);
+        header = std::max(header, index.nHeight);
+        // Whether it is on the active chain or was declared invalid since does not matter
+        if ((index.nStatus & BLOCK_VALID_MASK) >= BLOCK_VALID_SCRIPTS) connected = std::max(connected, index.nHeight);
     }
-    return highest + 1 + m_chainman.GetConsensus().pqcl.chainlocks.cycleLength;
+    return 1 + cycle + std::max(connected, std::min(header, tip.nHeight + cycle));
 }
 
 void Signer::Attest(const CBlockIndex& tip)
@@ -60,10 +82,14 @@ void Signer::Attest(const CBlockIndex& tip)
         if (!key) continue;
         member = true;
         if (!key->Floor()) {
-            const int floor{RestartFloor(tip)};
-            key->SetFloor(floor);
+            const std::optional<int> floor{RestartFloor(tip)};
+            if (!floor) {
+                if (!attested) outcome = "not signed: waiting for a recent block before attesting after a restart";
+                continue;
+            }
+            key->SetFloor(*floor);
             LogPrintf("pqattest::Signer::%s -- key %s: attesting new heights from %d on\n", __func__,
-                      registered.GetId().ToString(), floor);
+                      registered.GetId().ToString(), *floor);
         }
 
         CAttestation attestation;

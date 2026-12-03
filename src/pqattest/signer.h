@@ -9,6 +9,7 @@
 #include <uint256.h>
 
 #include <functional>
+#include <optional>
 #include <string>
 
 class CActiveMasternodeManager;
@@ -37,8 +38,9 @@ class Signer
     uint256 m_last_hash GUARDED_BY(m_mutex);
     std::string m_last_status GUARDED_BY(m_mutex){"idle"};
 
-    //! The first height a key attests that this process has not used before
-    [[nodiscard]] int RestartFloor(const CBlockIndex& tip) const;
+    //! The first height a key attests that this process has not used before, once the tip is
+    //! recent enough to say
+    [[nodiscard]] std::optional<int> RestartFloor(const CBlockIndex& tip) const;
 
 public:
     Signer(const ChainstateManager& chainman, const CActiveMasternodeManager& nodeman, Manager& manager,
