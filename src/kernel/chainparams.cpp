@@ -205,8 +205,9 @@ static void ApplyPQCLOptions(Consensus::PQCLParams& pqcl, const CChainParams::PQ
     if (opts.chainlocks) apply_quorum(pqcl.chainlocks, *opts.chainlocks);
     if (opts.platform) apply_quorum(pqcl.platform, *opts.platform);
     if (opts.activation_height) pqcl.activationHeight = *opts.activation_height;
-    if (opts.enforce_delay) pqcl.enforceDelay = *opts.enforce_delay;
-    if (opts.freeze_delay) pqcl.freezeDelay = *opts.freeze_delay;
+    if (opts.enforce_height) pqcl.enforceHeight = *opts.enforce_height;
+    if (opts.freeze_height) pqcl.freezeHeight = *opts.freeze_height;
+    if (opts.freeze_contest_window) pqcl.freezeContestWindow = *opts.freeze_contest_window;
 }
 
 /**

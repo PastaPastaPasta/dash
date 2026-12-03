@@ -446,9 +446,19 @@ CDeterministicMNList CSpecialTxProcessor::BeginListForBlock(gsl::not_null<const 
         newList.ForEachMNShared(/*onlyValid=*/false, [&](const CDeterministicMNCPtr& dmn) {
             if (!dmn->pdmnState->attKeys.empty() && !dmn->pdmnState->attKeysFrozen) holders.push_back(dmn);
         });
+        // Until this block the operator key decided the slot, and whoever changed a slot last
+        // would own it for good. A slot that changed in the contest window is frozen empty: a
+        // key put into it that late by a forged signature denies the seat and does not take it,
+        // and an operator who finds a foreign key in its slot can void it the same way.
+        const int contested_from{nHeight - m_consensus_params.pqcl.freezeContestWindow};
         for (const auto& dmn : holders) {
             auto newState = std::make_shared<CDeterministicMNState>(*dmn->pdmnState);
             newState->attKeysFrozen = true;
+            for (const auto& key : dmn->pdmnState->attKeys.Keys()) {
+                if (dmn->pdmnState->attKeys.SinceHeight(key->SchemeByte()) >= contested_from) {
+                    newState->attKeys.Remove(key->SchemeByte());
+                }
+            }
             newList.UpdateMN(dmn->proTxHash, newState);
         }
     }

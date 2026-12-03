@@ -196,6 +196,12 @@ RPCHelpMan pqcl_status()
                  "Heights at which each stage begins on this chain; null if not reached or never",
                  {},
                  /*skip_type_check=*/true},
+                {RPCResult::Type::ANY, "configuredEnforcementHeight",
+                 "The enforcement height of the chain parameters, reached or not; null if none"},
+                {RPCResult::Type::ANY, "configuredFreezeHeight",
+                 "The freeze height of the chain parameters, reached or not; null if none"},
+                {RPCResult::Type::NUM, "freezeContestWindow",
+                 "Blocks before the freeze in which a key change voids its slot"},
                 {RPCResult::Type::STR, "scheme", "Signature scheme of ChainLock certificates"},
                 {RPCResult::Type::OBJ, "chainlocksQuorum", "Parameters of the ChainLock attestation quorum", {}, /*skip_type_check=*/true},
                 {RPCResult::Type::OBJ, "platformQuorum", "Parameters of the Platform attestation quorum", {}, /*skip_type_check=*/true},
@@ -234,6 +240,13 @@ RPCHelpMan pqcl_status()
             ret.pushKV("enforced", stages.Enforced(next_height));
             ret.pushKV("frozen", stages.Frozen(next_height));
             ret.pushKV("stages", StagesToJson(stages));
+            // What the chain parameters say, whether or not the deployment is active yet
+            const auto configured = [](int height) {
+                return height == Consensus::PQCLParams::NEVER ? UniValue{UniValue::VNULL} : UniValue{height};
+            };
+            ret.pushKV("configuredEnforcementHeight", configured(params.enforceHeight));
+            ret.pushKV("configuredFreezeHeight", configured(params.freezeHeight));
+            ret.pushKV("freezeContestWindow", params.freezeContestWindow);
             ret.pushKV("scheme", SchemeString(params.scheme));
             ret.pushKV("chainlocksQuorum", QuorumParamsToJson(params.chainlocks));
             ret.pushKV("platformQuorum", QuorumParamsToJson(params.platform));

@@ -1278,6 +1278,56 @@ BOOST_AUTO_TEST_CASE(retired_coinbase_field_is_checked_as_written)
     BOOST_CHECK(!chainlock::CoinbaseChainLockFieldIsNull({}));
 }
 
+BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
+{
+    // Enforcement and freeze are heights of the chain parameters, whenever the deployment became
+    // active. A stage whose height the activation did not precede is not reached at all.
+    const auto stages_with = [](const std::string& params, int activation) {
+        ArgsManager args;
+        args.ForceSetArg("-pqclparams", params);
+        args.ForceSetArg("-pqclactivationheight", ToString(activation));
+        const auto chain{CreateChainParams(args, ChainType::REGTEST)};
+        VersionBitsCache cache;
+        return GetStages(nullptr, chain->GetConsensus(), cache);
+    };
+    {
+        const Stages stages{stages_with("xmss:4:3:8:400:480", 300)};
+        BOOST_CHECK_EQUAL(stages.activation, 300);
+        BOOST_CHECK_EQUAL(stages.enforcement, 400);
+        BOOST_CHECK_EQUAL(stages.freeze, 480);
+        BOOST_CHECK(stages.Active(300) && !stages.Active(299));
+        BOOST_CHECK(stages.Enforced(400) && !stages.Enforced(399));
+        BOOST_CHECK(stages.Frozen(480) && !stages.Frozen(479));
+    }
+    {
+        // The same heights with another activation: they do not move with it
+        const Stages stages{stages_with("xmss:4:3:8:400:480", 350)};
+        BOOST_CHECK_EQUAL(stages.enforcement, 400);
+        BOOST_CHECK_EQUAL(stages.freeze, 480);
+    }
+    {
+        // Certificates may be enforced from the activation on; a freeze needs a block before it
+        // in which a key can be registered
+        const Stages stages{stages_with("xmss:4:3:8:400:400", 400)};
+        BOOST_CHECK_EQUAL(stages.enforcement, 400);
+        BOOST_CHECK_EQUAL(stages.freeze, Stages::NEVER);
+        BOOST_CHECK(!stages.Frozen(1000000));
+    }
+    {
+        // Active too late for both: neither stage is reached, whatever the height
+        const Stages stages{stages_with("xmss:4:3:8:400:480", 500)};
+        BOOST_CHECK_EQUAL(stages.activation, 500);
+        BOOST_CHECK_EQUAL(stages.enforcement, Stages::NEVER);
+        BOOST_CHECK_EQUAL(stages.freeze, Stages::NEVER);
+        BOOST_CHECK(!stages.Enforced(1000000) && !stages.Frozen(1000000));
+    }
+    {
+        const Stages stages{stages_with("xmss:4:3:8:-1:480", 300)};
+        BOOST_CHECK_EQUAL(stages.enforcement, Stages::NEVER);
+        BOOST_CHECK_EQUAL(stages.freeze, 480);
+    }
+}
+
 BOOST_AUTO_TEST_CASE(chain_parameters)
 {
     const auto main{CreateChainParams(ArgsManager{}, ChainType::MAIN)};
@@ -1288,8 +1338,9 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK_EQUAL(deployment.bit, 17);
         BOOST_CHECK_EQUAL(deployment.nStartTime, Consensus::BIP9Deployment::NEVER_ACTIVE);
         BOOST_CHECK_EQUAL(consensus.pqcl.activationHeight, Consensus::PQCLParams::NEVER);
-        BOOST_CHECK_EQUAL(consensus.pqcl.enforceDelay, Consensus::PQCLParams::NEVER);
-        BOOST_CHECK_EQUAL(consensus.pqcl.freezeDelay, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(consensus.pqcl.enforceHeight, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(consensus.pqcl.freezeHeight, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(consensus.pqcl.freezeContestWindow, 0);
         BOOST_CHECK_GE(consensus.pqcl.minXmssHeight, 16);
         for (const auto* quorum : {&consensus.pqcl.chainlocks, &consensus.pqcl.platform}) {
             BOOST_CHECK_GE(static_cast<int>(quorum->type), 130);
@@ -1317,14 +1368,15 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         return CreateChainParams(args, ChainType::REGTEST);
     };
     {
-        const auto params{regtest_with({"-pqclparams=mldsa65:6:5:16:40:80", "-pqclplatformparams=5:4:12"})};
+        const auto params{regtest_with({"-pqclparams=mldsa65:6:5:16:400:480:20", "-pqclplatformparams=5:4:12"})};
         const auto& pqcl{params->GetConsensus().pqcl};
         BOOST_CHECK_EQUAL(pqcl.scheme, 1);
         BOOST_CHECK_EQUAL(pqcl.chainlocks.size, 6);
         BOOST_CHECK_EQUAL(pqcl.chainlocks.threshold, 5);
         BOOST_CHECK_EQUAL(pqcl.chainlocks.cycleLength, 16);
-        BOOST_CHECK_EQUAL(pqcl.enforceDelay, 40);
-        BOOST_CHECK_EQUAL(pqcl.freezeDelay, 80);
+        BOOST_CHECK_EQUAL(pqcl.enforceHeight, 400);
+        BOOST_CHECK_EQUAL(pqcl.freezeHeight, 480);
+        BOOST_CHECK_EQUAL(pqcl.freezeContestWindow, 20);
         BOOST_CHECK_EQUAL(pqcl.platform.size, 5);
         BOOST_CHECK_EQUAL(pqcl.platform.threshold, 4);
         BOOST_CHECK_EQUAL(pqcl.platform.cycleLength, 12);
@@ -1333,14 +1385,16 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         const auto params{regtest_with({"-pqclparams=xmss:4:3:9"})};
         const auto& pqcl{params->GetConsensus().pqcl};
         BOOST_CHECK_EQUAL(pqcl.scheme, 2);
-        BOOST_CHECK_EQUAL(pqcl.enforceDelay, Consensus::PQCLParams::NEVER);
-        BOOST_CHECK_EQUAL(pqcl.freezeDelay, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(pqcl.enforceHeight, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(pqcl.freezeHeight, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(pqcl.freezeContestWindow, 0);
         BOOST_CHECK_EQUAL(pqcl.activationHeight, Consensus::PQCLParams::NEVER);
     }
     BOOST_CHECK_EQUAL(regtest_with({"-pqclactivationheight=120"})->GetConsensus().pqcl.activationHeight, 120);
     for (const std::string bad : {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9",
                                   "-pqclparams=xmss:0:0:9", "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0",
-                                  "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2", "-pqclparams=xmss:4:3:9:1:2:3",
+                                  "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2", "-pqclparams=xmss:4:3:9:1:2:3:4",
+                                  "-pqclparams=xmss:4:3:9:1:2:-1",
                                   "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3",
                                   "-pqclactivationheight=0", "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);

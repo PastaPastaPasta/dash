@@ -9,13 +9,6 @@
 #include <versionbits.h>
 
 namespace pqattest {
-namespace {
-int AddDelay(int activation, int delay)
-{
-    if (delay == Consensus::PQCLParams::NEVER) return Stages::NEVER;
-    return delay > Stages::NEVER - activation ? Stages::NEVER : activation + delay;
-}
-} // namespace
 
 Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params, VersionBitsCache& cache)
 {
@@ -26,8 +19,16 @@ Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params,
         if (cache.State(pindexPrev, params, Consensus::DEPLOYMENT_PQCL) != ThresholdState::ACTIVE) return stages;
         stages.activation = cache.StateSinceHeight(pindexPrev, params, Consensus::DEPLOYMENT_PQCL);
     }
-    stages.enforcement = AddDelay(stages.activation, params.pqcl.enforceDelay);
-    stages.freeze = AddDelay(stages.activation, params.pqcl.freezeDelay);
+    // The two later stages are heights of the chain parameters. A chain on which the deployment
+    // became active only after one of them does not reach that stage: certificates cannot be
+    // enforced from before there were any, and a freeze before any key was registered would
+    // freeze an empty set for good.
+    if (params.pqcl.enforceHeight != Consensus::PQCLParams::NEVER && stages.activation <= params.pqcl.enforceHeight) {
+        stages.enforcement = params.pqcl.enforceHeight;
+    }
+    if (params.pqcl.freezeHeight != Consensus::PQCLParams::NEVER && stages.activation < params.pqcl.freezeHeight) {
+        stages.freeze = params.pqcl.freezeHeight;
+    }
     return stages;
 }
 

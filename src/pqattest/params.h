@@ -31,7 +31,7 @@ struct PQQuorumParams {
 
 /** Parameters of ChainLock certificates (DEPLOYMENT_PQCL). */
 struct PQCLParams {
-    //! No delay configured: the stage is never reached.
+    //! No height configured: the stage is never reached.
     static constexpr int NEVER{-1};
 
     //! Scheme byte of ChainLock certificates. Masternodes need a key of this scheme to be eligible.
@@ -43,10 +43,19 @@ struct PQCLParams {
     //! Devnet and regtest only: the height at which the deployment is active whatever the
     //! version bit says, or NEVER. A devnet evaluates no version bit below MinBIP9WarningHeight.
     int activationHeight{NEVER};
-    //! Blocks from activation until ChainLocks are certificates, or NEVER
-    int enforceDelay{NEVER};
-    //! Blocks from activation until operator-BLS authorisation of attestation keys ends, or NEVER
-    int freezeDelay{NEVER};
+    //! The block height from which ChainLocks are certificates, or NEVER. A height of the chain
+    //! parameters and not a distance from activation: when the version bit locks in is up to
+    //! miners, and when certificates take over must not be. Reached only if the deployment is
+    //! active by then.
+    int enforceHeight{NEVER};
+    //! The block height from which the operator BLS key no longer authorises attestation keys
+    //! and the holders of keys keep their seats, or NEVER. Absolute for the same reason, and
+    //! reached only if the deployment was active before it: a freeze of no keys ends ChainLocks.
+    int freezeHeight{NEVER};
+    //! A slot whose key entered it in the last this many blocks before the freeze is frozen
+    //! empty (0: none is). Whoever changes a key that late, with whatever key, takes the seat
+    //! from everybody.
+    int freezeContestWindow{0};
     PQQuorumParams chainlocks;
     PQQuorumParams platform;
 

@@ -19,13 +19,16 @@ namespace pqattest {
 /** The three stages of DEPLOYMENT_PQCL as block heights on one chain.
  *
  *  activation:  attestation keys can be registered; certificates are produced
- *               and relayed but nothing depends on them.
+ *               and relayed but nothing depends on them. By version bit, or
+ *               on a devnet or regtest at a configured height.
  *  enforcement: a ChainLock of a block at or above this height is a
  *               certificate; the coinbase carries no ChainLock.
  *  freeze:      attestation keys are no longer authorised by the operator BLS
  *               key, only by the key they replace.
  *
- *  A stage that is not reached on the chain, or never will be, is NEVER. */
+ *  Enforcement and freeze are heights of the chain parameters, known in
+ *  advance whatever miners signal. A stage that is not reached on the chain,
+ *  or never will be, is NEVER. */
 struct Stages {
     static constexpr int NEVER{std::numeric_limits<int>::max()};
     int activation{NEVER};
