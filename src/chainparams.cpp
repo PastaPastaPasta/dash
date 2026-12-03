@@ -30,7 +30,8 @@
 
 static void ReadVersionBitsArgs(
     const ArgsManager& args,
-    std::unordered_map<Consensus::DeploymentPos, CChainParams::VersionBitsParameters>& version_bits_parameters);
+    std::unordered_map<Consensus::DeploymentPos, CChainParams::VersionBitsParameters>& version_bits_parameters,
+    std::string_view only_deployment = {});
 
 static int ParsePQCLInt(const std::string& value, const std::string& what)
 {
@@ -112,11 +113,14 @@ static void ReadRegTestActivationArgs(const ArgsManager& args, CChainParams::Reg
 
 static void ReadVersionBitsArgs(
     const ArgsManager& args,
-    std::unordered_map<Consensus::DeploymentPos, CChainParams::VersionBitsParameters>& version_bits_parameters)
+    std::unordered_map<Consensus::DeploymentPos, CChainParams::VersionBitsParameters>& version_bits_parameters,
+    std::string_view only_deployment)
 {
     if (!args.IsArgSet("-vbparams")) return;
 
     for (const std::string& strDeployment : args.GetArgs("-vbparams")) {
+        // Entries for other deployments are not looked at, well formed or not
+        if (!only_deployment.empty() && !strDeployment.starts_with(std::string{only_deployment} + ":")) continue;
         std::vector<std::string> vDeploymentParams = SplitString(strDeployment, ':');
         if (vDeploymentParams.size() != 3 && vDeploymentParams.size() != 4 && vDeploymentParams.size() != 6 && vDeploymentParams.size() != 9) {
             throw std::runtime_error("Version bits parameters malformed, expecting "
@@ -361,10 +365,8 @@ void ReadDevNetArgs(const ArgsManager& args, CChainParams::DevNetOptions& option
     ReadDevNetLLMQDevnetParamsArgs(args, options);
     ReadDevNetPowTargetSpacingArgs(args, options);
     // On a devnet -vbparams sets the pqcl deployment and nothing else: for every other
-    // deployment it is ignored there, as it always was.
-    ReadVersionBitsArgs(args, options.version_bits_parameters);
-    std::erase_if(options.version_bits_parameters,
-                  [](const auto& entry) { return entry.first != Consensus::DEPLOYMENT_PQCL; });
+    // deployment it is not read there, as it never was.
+    ReadVersionBitsArgs(args, options.version_bits_parameters, "pqcl");
     ReadPQCLArgs(args, options.pqcl);
 }
 
