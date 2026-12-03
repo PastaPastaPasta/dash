@@ -4,6 +4,7 @@ src/batchedlogger.*
 src/bench/blockfilter_index.cpp
 src/bench/bls*.cpp
 src/bench/net_processing.cpp
+src/bench/tvrf.cpp
 src/bls/*.cpp
 src/bls/*.h
 src/cachemap.h

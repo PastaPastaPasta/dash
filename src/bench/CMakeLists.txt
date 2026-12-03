@@ -51,6 +51,7 @@ add_executable(bench_bitcoin
   streams_findbyte.cpp
   strencodings.cpp
   string_cast.cpp
+  tvrf.cpp
   util_time.cpp
   verify_script.cpp
   xor.cpp
