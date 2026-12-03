@@ -801,7 +801,7 @@ private:
                                bool via_compact_block)
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex, g_msgproc_mutex);
     //! Whether the tip is in the exclusive stage of the P-384 deployment, in which a BLS signature authorises nothing
-    [[nodiscard]] bool IsBLSRetiredAtTip() const EXCLUSIVE_LOCKS_REQUIRED(!::cs_main)
+    [[nodiscard]] bool IsBLSRetiredAtTip() const
     {
         if (!Consensus::P384Possible()) return false;
         LOCK(::cs_main);
