@@ -36,6 +36,8 @@ class Chainlocks;
 
 namespace pqattest {
 
+class KeyStore;
+
 using CertCPtr = std::shared_ptr<const CChainLockCert>;
 
 //! Default of -pqclkeepcerts: one day of blocks
@@ -66,6 +68,8 @@ public:
     /** The handler is created after this object; without one, certificates are
      *  verified and stored but never enforced. */
     void SetChainlockHandler(chainlock::ChainlockHandler* handler) { m_clhandler = handler; }
+    /** This node's keys, which are told of every valid attestation a peer sends under one of them. */
+    void SetKeyStore(KeyStore* keystore) { m_keystore = keystore; }
 
     /** Loads the stored best certificate and, if certificates are enforced at
      *  its height, restores the ChainLock. Call once the chain is loaded. */
@@ -80,13 +84,15 @@ public:
     /** A quorum of any attestation quorum type for `height` on the chain of `pindex`. */
     [[nodiscard]] QuorumCPtr GetQuorum(const Consensus::PQQuorumParams& params, const CBlockIndex* pindex, int height) const;
 
-    /** An attestation from a peer, or from this node's signer with from == -1. */
-    [[nodiscard]] MessageProcessingResult ProcessAttestation(NodeId from, const CAttestation& attestation)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    /** An attestation from a peer, or from this node's signer with from == -1. `outbound` says
+     *  that this node chose the peer: what such a peer makes this node wait for is not pushed
+     *  out by peers that chose this node. */
+    [[nodiscard]] MessageProcessingResult ProcessAttestation(NodeId from, const CAttestation& attestation,
+                                                             bool outbound = false) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     /** A certificate from a peer, or from RPC with from == -1. `error` receives
      *  why a certificate was not accepted, for RPC. */
     [[nodiscard]] MessageProcessingResult ProcessCertificate(NodeId from, const CChainLockCert& cert,
-                                                             std::string* error = nullptr)
+                                                             std::string* error = nullptr, bool outbound = false)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /** Verifies a certificate without storing it. */
@@ -142,6 +148,8 @@ private:
         CertCPtr cert;
         uint256 block_hash;
         std::chrono::seconds added;
+        //! From a peer this node connected to, or from this node itself
+        bool outbound{false};
     };
 
     enum class Outcome {
@@ -172,6 +180,7 @@ private:
     CDeterministicMNManager& m_dmnman;
     chainlock::Chainlocks& m_chainlocks;
     chainlock::ChainlockHandler* m_clhandler{nullptr};
+    KeyStore* m_keystore{nullptr};
     const int m_keep_certificates;
     const Options m_options;
     QuorumManager m_quorums;

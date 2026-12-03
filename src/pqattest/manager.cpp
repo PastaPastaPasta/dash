@@ -11,10 +11,13 @@
 #include <chainparams.h>
 #include <dbwrapper.h>
 #include <evo/deterministicmns.h>
+#include <kernel/notifications_interface.h>
 #include <logging.h>
 #include <node/blockstorage.h>
+#include <pqattest/keystore.h>
 #include <protocol.h>
 #include <util/time.h>
+#include <util/translation.h>
 #include <validation.h>
 
 #include <univalue.h>
@@ -138,11 +141,11 @@ void Manager::Start()
         }
         best = std::make_shared<const CChainLockCert>(std::move(cert));
     }
-    // What is on disk was verified when it was stored. It still has to name a block of this
-    // node's block index, and a certificate from before a deeper reorg of an unenforced
-    // height is simply no longer the best.
+    // What is on disk was verified when it was stored. Its block may be one this node was still
+    // waiting for when it stopped: it is the lock all the same, and without it the node would
+    // come back holding no lock at all and take a lower certificate for the best.
     const CBlockIndex* const pindex{LookupBlock(best->blockHash)};
-    if (pindex == nullptr || pindex->nHeight != best->nHeight) return;
+    if (pindex != nullptr && pindex->nHeight != best->nHeight) return;
     {
         LOCK(m_mutex);
         m_best_cert = best;
@@ -167,6 +170,14 @@ void Manager::CheckReplacedLock(const CBlockIndex* best_index)
         ++m_displaced_locks;
         LogPrintf("pqattest::Manager::%s -- CONFLICTING CERTIFICATES: %s is locked and %s is not its ancestor\n",
                   __func__, m_best_cert->ToString(), m_replaced_lock->ToString());
+        // A block that was reported as ChainLocked no longer is. Whoever acted on that has to
+        // hear of it where warnings are read: the RPCs that carry them, the GUI, and the command
+        // of -alertnotify (which the node runs for the first warning of a run).
+        m_chainman.GetNotifications().warning(
+            Untranslated(strprintf("A ChainLock was displaced: block %s at height %d was locked by a certificate and "
+                                   "is not on the chain of the certificate at height %d. Transactions in it may have "
+                                   "been reorganised out.",
+                                   m_replaced_lock->blockHash.ToString(), m_replaced_lock->nHeight, m_best_cert->nHeight)));
     }
     m_replaced_lock = nullptr;
 }
@@ -189,7 +200,15 @@ void Manager::AddPending(Pending&& pending)
         m_pending.erase(std::ranges::find_if(m_pending, from_peer));
     }
     if (static_cast<size_t>(std::ranges::count_if(m_pending, same_kind)) >= max_total) {
-        m_pending.erase(std::ranges::find_if(m_pending, same_kind));
+        // The oldest from a peer that chose this node goes first. What the peers this node chose
+        // make it wait for is displaced only by more of the same: a number of fresh inbound
+        // connections does not flush it.
+        auto victim{std::ranges::find_if(m_pending, [&](const Pending& other) { return same_kind(other) && !other.outbound; })};
+        if (victim == m_pending.end()) {
+            if (!pending.outbound) return;
+            victim = std::ranges::find_if(m_pending, same_kind);
+        }
+        m_pending.erase(victim);
     }
     m_pending.push_back(std::move(pending));
 }
@@ -247,7 +266,7 @@ void Manager::Prune(int tip_height)
     DropAgedPending(GetTime<std::chrono::seconds>());
 }
 
-MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestation& attestation)
+MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestation& attestation, bool outbound)
 {
     const uint256 hash{attestation.GetInvId()};
     MessageProcessingResult ret;
@@ -278,7 +297,7 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
     const CBlockIndex* const pindex{LookupBlock(attestation.blockHash)};
     if (pindex == nullptr) {
         LOCK(m_mutex);
-        AddPending({from, attestation, nullptr, attestation.blockHash, {}});
+        AddPending({from, attestation, nullptr, attestation.blockHash, {}, outbound || from == -1});
         return ret;
     }
     if (pindex->nHeight != attestation.nHeight) return invalid("height does not match the block");
@@ -289,6 +308,10 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
     int member{-1};
     if (const CertError error{VerifyAttestationMessage(attestation, *quorum, m_chain_id, member)}; error != CertError::OK) {
         return invalid(CertErrorString(error));
+    }
+    // A valid attestation by a key of this node that this node did not make: a second signer
+    if (from != -1 && m_keystore != nullptr) {
+        m_keystore->ObserveAttestation(quorum->members[member].key->GetId(), attestation.nHeight, attestation.blockHash);
     }
 
     CertCPtr assembled;
@@ -403,7 +426,8 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified,
     return result(Outcome::ACCEPTED, "");
 }
 
-MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLockCert& cert, std::string* error)
+MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLockCert& cert, std::string* error,
+                                                    bool outbound)
 {
     const uint256 hash{cert.GetInvId()};
     MessageProcessingResult ret;
@@ -436,7 +460,7 @@ MessageProcessingResult Manager::ProcessCertificate(NodeId from, const CChainLoc
         break;
     case Outcome::PENDING: {
         LOCK(m_mutex);
-        AddPending({from, std::nullopt, shared, cert.blockHash, {}});
+        AddPending({from, std::nullopt, shared, cert.blockHash, {}, outbound || from == -1});
         break;
     }
     case Outcome::INVALID:
@@ -593,8 +617,10 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::RetryPending()
             AddPending(std::move(pending));
     }
     for (const auto& pending : ready) {
-        results.emplace_back(pending.from, pending.attestation ? ProcessAttestation(pending.from, *pending.attestation)
-                                                               : ProcessCertificate(pending.from, *pending.cert));
+        results.emplace_back(pending.from,
+                             pending.attestation
+                                 ? ProcessAttestation(pending.from, *pending.attestation, pending.outbound)
+                                 : ProcessCertificate(pending.from, *pending.cert, nullptr, pending.outbound));
     }
     return results;
 }

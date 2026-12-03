@@ -2214,6 +2214,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     node.pqcl_manager->SetChainlockHandler(node.clhandler.get());
     node.pqcl_keystore = std::make_unique<pqattest::KeyStore>(args.GetDataDirNet() / "pqcl" / "keys",
                                                               pqattest::ChainId(chainman.GetConsensus()));
+    node.pqcl_manager->SetKeyStore(node.pqcl_keystore.get());
     for (const std::string& key_error : node.pqcl_keystore->LoadAll(pqattest::DefaultKeyThreads())) {
         InitWarning(strprintf(_("Attestation key not loaded: %s"), key_error));
     }

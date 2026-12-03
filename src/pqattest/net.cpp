@@ -79,8 +79,9 @@ void NetPQCL::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStre
                  hash.ToString(), pfrom.GetId());
         return;
     }
-    PostProcess(pfrom.GetId(), is_attestation ? m_manager.ProcessAttestation(pfrom.GetId(), attestation)
-                                              : m_manager.ProcessCertificate(pfrom.GetId(), cert));
+    const bool outbound{!pfrom.IsInboundConn()};
+    PostProcess(pfrom.GetId(), is_attestation ? m_manager.ProcessAttestation(pfrom.GetId(), attestation, outbound)
+                                              : m_manager.ProcessCertificate(pfrom.GetId(), cert, nullptr, outbound));
 }
 
 bool NetPQCL::AlreadyHave(const CInv& inv)

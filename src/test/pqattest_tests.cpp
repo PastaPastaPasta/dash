@@ -1278,6 +1278,61 @@ BOOST_AUTO_TEST_CASE(retired_coinbase_field_is_checked_as_written)
     BOOST_CHECK(!chainlock::CoinbaseChainLockFieldIsNull({}));
 }
 
+namespace {
+struct PqclActiveSetup : public TestChainSetup {
+    PqclActiveSetup() :
+        TestChainSetup(100, ChainType::REGTEST, {"-pqclactivationheight=1", "-pqclparams=mldsa65:4:3:8"})
+    {
+    }
+};
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(waiting_certificates_of_chosen_peers_stay, PqclActiveSetup)
+{
+    // A certificate for a block this node does not have waits for it, and the room for waiting
+    // certificates is bounded. Peers that connected to this node push out what other such peers
+    // made it wait for, not what the peers it chose itself did.
+    Manager::Options options;
+    options.memory_only = true;
+    Manager manager{*Assert(m_node.chainman), *m_node.chainman->ActiveEvo().dmnman, *Assert(m_node.chainlocks), options};
+    const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    (void)manager.UpdatedBlockTip(tip);
+    const auto offer = [&](NodeId from, uint32_t n, bool outbound) {
+        CChainLockCert cert;
+        cert.scheme = 1;
+        cert.nHeight = tip->nHeight + 1;
+        cert.blockHash = TestHash(9000 + n);
+        cert.signers = {true, true, true, false};
+        cert.sigs.assign(3, std::vector<uint8_t>(mldsa65::SIG_SIZE, static_cast<uint8_t>(n)));
+        (void)manager.ProcessCertificate(from, cert, nullptr, outbound);
+        return manager.HasPending(cert.blockHash);
+    };
+    const auto waiting = [&](uint32_t n) { return manager.HasPending(TestHash(9000 + n)); };
+    const auto count = [&] { return manager.GetInfo()["pending"].getInt<int>(); };
+
+    BOOST_CHECK(offer(/*from=*/1, 0, /*outbound=*/true));
+    for (uint32_t i = 1; i <= 20; ++i)
+        BOOST_CHECK(offer(100 + i, i, /*outbound=*/false));
+    BOOST_CHECK_EQUAL(count(), 16);
+    BOOST_CHECK(waiting(0));
+    BOOST_CHECK(!waiting(1) && !waiting(5) && waiting(6) && waiting(20));
+    // A peer has room for two; its third displaces its own first
+    BOOST_CHECK(offer(120, 21, false) && offer(120, 22, false));
+    BOOST_CHECK(!waiting(20) && waiting(21) && waiting(22) && waiting(0));
+
+    // The peers this node chose displace the others, and then each other
+    for (uint32_t i = 2; i <= 16; ++i)
+        BOOST_CHECK(offer(i, 30 + i, /*outbound=*/true));
+    BOOST_CHECK_EQUAL(count(), 16);
+    BOOST_CHECK(waiting(0) && !waiting(21) && !waiting(22));
+    BOOST_CHECK(!offer(200, 60, /*outbound=*/false));
+    BOOST_CHECK_EQUAL(count(), 16);
+    BOOST_CHECK(waiting(0));
+    BOOST_CHECK(offer(17, 61, /*outbound=*/true));
+    BOOST_CHECK(!waiting(0) && waiting(32));
+    BOOST_CHECK_EQUAL(count(), 16);
+}
+
 BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
 {
     // Enforcement and freeze are heights of the chain parameters, whenever the deployment became
