@@ -70,6 +70,8 @@ from test_framework.messages import (
     msg_notfound,
     msg_ping,
     msg_platformban,
+    msg_attkeys,
+    msg_getattkeys,
     msg_pqclatt,
     msg_pqclcert,
     msg_pong,
@@ -179,6 +181,8 @@ MESSAGEMAP = {
     b"mnlistdiff": msg_mnlistdiff,
     b"notfound": msg_notfound,
     b"platformban": msg_platformban,
+    b"attkeys": msg_attkeys,
+    b"getattkeys": msg_getattkeys,
     b"pqclatt": msg_pqclatt,
     b"pqclcert": msg_pqclcert,
     b"qbsigs": None,
@@ -636,6 +640,8 @@ class P2PInterface(P2PConnection):
     def on_clsig(self, message): pass
     def on_islock(self, message): pass
     def on_isdlock(self, message): pass
+    def on_attkeys(self, message): pass
+    def on_getattkeys(self, message): pass
     def on_pqclatt(self, message): pass
     def on_pqclcert(self, message): pass
 

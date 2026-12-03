@@ -5,6 +5,9 @@
 #include <consensus/validation.h>
 #include <evo/deterministicmns.h>
 #include <evo/dmnstate.h>
+#include <evo/simplifiedmns.h>
+#include <node/protocol_version.h>
+#include <protocol_ser_params.h>
 #include <pqattest/attkey.h>
 #include <pqattest/certificate.h>
 #include <pqattest/keystore.h>
@@ -113,7 +116,7 @@ FUZZ_TARGET(pqattest_deserialize)
     if (buffer.empty()) return;
     const uint8_t which{buffer[0]};
     const auto data{buffer.subspan(1)};
-    switch (which % 6) {
+    switch (which % 8) {
     case 0:
         if (const auto key{ReadCanonical<CAttestationKey>(data)}) TouchKey(*key);
         break;
@@ -156,7 +159,9 @@ FUZZ_TARGET(pqattest_deserialize)
         TxValidationState state;
         if (payload.IsTriviallyValid(state)) {
             assert(payload.key.IsWellFormed());
-            assert(payload.vchPopSig.size() == payload.key.SignatureSize());
+            assert(payload.vchPopSig.size() ==
+                   (payload.authType == CProUpAttTx::AUTH_EXIT ? 0 : payload.key.SignatureSize()));
+            assert((payload.nAuthExpiry == 0) == (payload.authType == CProUpAttTx::AUTH_OPERATOR));
         }
         (void)payload.ToString();
         (void)payload.ToJson();
@@ -166,6 +171,30 @@ FUZZ_TARGET(pqattest_deserialize)
     case 5:
         if (const auto registration{ReadCanonical<Registration>(data)}) TouchKey(registration->key);
         break;
+    case 6:
+        if (const auto authorization{ReadCanonical<Authorization>(data)}) {
+            assert(authorization->vchSig.size() <= MAX_SIGNATURE_SIZE);
+        }
+        break;
+    case 7: {
+        // A simplified masternode list entry as a peer sends it, with the keys it names by id
+        DataStream stream{data};
+        CSimplifiedMNListEntry entry;
+        const auto network{ProtocolSerParams::Network(PROTOCOL_VERSION)};
+        try {
+            stream >> network(entry);
+        } catch (const std::exception&) {
+            break;
+        }
+        assert(entry.attKeys.size() <= CAttestationKeySet::MAX_KEYS);
+        DataStream again{};
+        again << network(entry);
+        CSimplifiedMNListEntry reread;
+        again >> network(reread);
+        assert(reread.attKeys == entry.attKeys);
+        (void)entry.CalcHash();
+        break;
+    }
     }
 }
 

@@ -15,12 +15,33 @@ One run per signature scheme (--scheme=mldsa65 or --scheme=xmss):
   and a BLS signature locks nothing;
 - a certificate forms with exactly the threshold online and not below it;
 - invalid, replayed and wrong-quorum certificates are rejected;
+- two certificates on conflicting branches, at one height and the next, leave
+  no two nodes apart: the higher one wins everywhere, and the displaced lock
+  is on record;
 - the best certificate survives a restart, a signer restarted mid-cycle
-  continues without signing a height twice, and a new node learns the lock.
+  continues without signing a height twice, and a new node learns the lock;
+- a light client gets the keys a list entry names by id.
 """
 
+from test_framework.messages import (
+    CInv,
+    MSG_PQCL_ATT,
+    msg_attkeys,
+    msg_generic,
+    msg_getattkeys,
+    msg_getdata,
+    msg_pqclatt,
+    msg_pqclcert,
+)
+from test_framework.p2p import P2PInterface
 from test_framework.pqcl import PQCLTestFramework, ZERO_SIG
-from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error, softfork_active
+from test_framework.util import (
+    assert_equal,
+    assert_greater_than,
+    assert_raises_rpc_error,
+    force_finish_mnsync,
+    softfork_active,
+)
 
 QUORUM_SIZE = 4
 THRESHOLD = 3
@@ -29,8 +50,45 @@ ENFORCE_DELAY = 60
 MIN_ACTIVATION_HEIGHT = 250
 
 
+class CollectingPeer(P2PInterface):
+    def __init__(self):
+        super().__init__()
+        self.attestations = []
+        self.keys = None
+
+    def on_pqclatt(self, message):
+        self.attestations.append(message)
+
+    def on_attkeys(self, message):
+        self.keys = message.keys
+
+
 class PQCLTest(PQCLTestFramework):
     CYCLE = CYCLE
+
+    def certificate_from_signers(self, block_hash, signers):
+        """What any node can do with a threshold of attestations: ask each signer for its
+        attestation of the block and put them together."""
+        node0 = self.nodes[0]
+        height = signers[0].get_node(self).getblock(block_hash)["height"]
+        quorum = signers[0].get_node(self).pqcl("quorum", height)
+        order = [member["proTxHash"] for member in quorum["members"]]
+        cert = msg_pqclcert(quorum["schemeId"], height, int(block_hash, 16), [False] * len(order), [])
+        sigs = {}
+        for mn in signers:
+            node = mn.get_node(self)
+            node.setnetworkactive(True)
+            peer = node.add_p2p_connection(CollectingPeer())
+            wanted = msg_pqclatt(height, int(block_hash, 16), int(mn.proTxHash, 16))
+            peer.send_message(msg_getdata([CInv(MSG_PQCL_ATT, wanted.inv_id())]))
+            peer.wait_until(lambda: len(peer.attestations) == 1)
+            sigs[order.index(mn.proTxHash)] = peer.attestations[0].sig
+            node.disconnect_p2ps()
+        for index in sorted(sigs):
+            cert.signers[index] = True
+            cert.sigs.append(sigs[index])
+        assert node0.pqcl("verifycert", cert.serialize().hex()) is not None
+        return cert.serialize().hex()
 
     def set_test_params(self):
         # node 0: controller and miner. 4 masternodes. node 5: a plain full node.
@@ -74,6 +132,16 @@ class PQCLTest(PQCLTestFramework):
         self.register_key(self.mninfo[0], expect_error="bad-proupatt-too-early")
         assert_raises_rpc_error(-8, "pqcl is not active at this height", node0.pqcl, "quorum")
         assert "pq_test" not in node0.quorum("listextended")
+        self.log.info("Its messages are unknown message types: not read, not answered, not held against the sender")
+        peer = node0.add_p2p_connection(CollectingPeer())
+        with node0.assert_debug_log([], unexpected_msgs=["Misbehaving", "unrequested pqcl", "pqattest"]):
+            for msgtype in (b"pqclatt", b"pqclcert", b"getattkeys"):
+                peer.send_message(msg_generic(msgtype, b"\x01\x02\x03"))
+            peer.send_message(msg_pqclatt(node0.getblockcount(), int(tip, 16), 0x1234, 1, b"\x05" * 3309))
+            peer.send_message(msg_getattkeys([0x1234]))
+            peer.sync_with_ping()
+        assert peer.is_connected and peer.keys is None
+        node0.disconnect_p2ps()
 
         self.log.info("Activate pqcl: keys can be registered")
         self.activate_by_name("pqcl")
@@ -96,26 +164,29 @@ class PQCLTest(PQCLTestFramework):
             assert_equal(registered[0]["keyId"], keys[mn.proTxHash]["keyId"])
             assert_equal(registered[0]["scheme"], self.options.scheme)
             assert_equal(registered[0]["pubKey"], keys[mn.proTxHash]["pubKey"])
+            assert "attestationKeysFrozen" not in info["state"]
         assert "attestationKeys" not in node0.protx("info", self.mninfo[3].proTxHash)["state"]
         assert_equal(node0.pqcl("status")["registeredKeys"], THRESHOLD)
 
-        self.log.info("A key cannot be registered twice, for any masternode")
+        self.log.info("A key is registered once on a chain: its signer and the chain both refuse a second time")
         first = self.mninfo[0]
-        again = first.get_node(self).pqcl("registration", first.proTxHash, keys[first.proTxHash]["keyId"])
-        # Asked again, an XMSS key gives the same registration (and spends no further leaf) and keeps
-        # the start height it was given. ML-DSA signatures differ from one call to the next.
-        repeated = first.get_node(self).pqcl("registration", first.proTxHash, keys[first.proTxHash]["keyId"])
-        assert_equal(repeated["startHeight"], again["startHeight"])
-        if self.options.scheme == "xmss":
-            assert_equal(repeated, again)
-            assert_raises_rpc_error(-8, "bound to start height", first.get_node(self).pqcl, "registration",
-                                    first.proTxHash, keys[first.proTxHash]["keyId"], again["startHeight"] + 1)
+        assert_raises_rpc_error(-8, "has been registered on this chain before", first.get_node(self).pqcl,
+                                "registration", first.proTxHash, keys[first.proTxHash]["keyId"])
         assert_raises_rpc_error(-1, "bad-proupatt-dup-key", node0.protx, "pqcl_register", first.proTxHash,
-                                again["registration"], first.keyOperator, self.fee_addr)
+                                keys[first.proTxHash]["registration"], first.keyOperator, self.fee_addr)
         self.log.info("A registration needs the operator key of its masternode")
         other = self.mninfo[3]
         new_key = other.get_node(self).pqcl("keygen", self.options.scheme, 10)
         registration = other.get_node(self).pqcl("registration", other.proTxHash, new_key["keyId"])
+        # Until it is on the chain, asking again gives an XMSS key's registration back as it was
+        # (and spends no further leaf) with the start height it was given. ML-DSA signatures
+        # differ from one call to the next.
+        repeated = other.get_node(self).pqcl("registration", other.proTxHash, new_key["keyId"])
+        assert_equal(repeated["startHeight"], registration["startHeight"])
+        if self.options.scheme == "xmss":
+            assert_equal(repeated, registration)
+            assert_raises_rpc_error(-8, "bound to start height", other.get_node(self).pqcl, "registration",
+                                    other.proTxHash, new_key["keyId"], registration["startHeight"] + 1)
         assert_raises_rpc_error(-8, "the operator key does not belong", node0.protx, "pqcl_register", other.proTxHash,
                                 registration["registration"], first.keyOperator, self.fee_addr)
         assert_raises_rpc_error(-8, "made for another masternode", node0.protx, "pqcl_register", first.proTxHash,
@@ -203,6 +274,63 @@ class PQCLTest(PQCLTestFramework):
         assert node0.quorum("verify", 100, request_id, msg_hash, rec_sig["sig"], quorum_hash)
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
 
+        self.log.info("Members attest a block and, before any of them has its certificate, a heavier branch")
+        # No member attests two blocks at one height, and yet there is a certificate for a block
+        # and one for a block that is not its child. It takes a threshold of members who are kept
+        # from seeing each other's attestations and are shown the other branch in time.
+        plain = self.plain_node()
+        signers = self.mninfo[:THRESHOLD]
+        for node in self.nodes:
+            node.setnetworkactive(False)
+        for mn in signers:
+            force_finish_mnsync(mn.get_node(self))
+        self.bump_mocktime(1)
+        first_block = self.generate(node0, 1, sync_fun=self.no_op)[0]
+        first_height = node0.getblockcount()
+        for mn in signers:
+            mn.get_node(self).submitblock(node0.getblock(first_block, 0))
+        first_cert = self.certificate_from_signers(first_block, signers)
+        branch = self.generate(plain, 2, sync_fun=self.no_op)
+        assert branch[0] != first_block
+        for mn in signers:
+            for block_hash in branch:
+                mn.get_node(self).submitblock(plain.getblock(block_hash, 0))
+            assert_equal(mn.get_node(self).getbestblockhash(), branch[1])
+        second_cert = self.certificate_from_signers(branch[1], signers)
+        self.log.info("One node has the first certificate, another the second: each has locked its block")
+        assert node0.pqcl("submitcert", first_cert)["accepted"]
+        assert plain.pqcl("submitcert", second_cert)["accepted"]
+        assert_equal(node0.getbestchainlock()["blockhash"], first_block)
+        assert_equal(plain.getbestchainlock()["blockhash"], branch[1])
+        assert_equal(node0.getbestchainlock()["height"] + 1, plain.getbestchainlock()["height"])
+        self.log.info("When they meet, the higher certificate wins on both and the lower lock is given up")
+        for node in (node0, plain):
+            node.setnetworkactive(True)
+        self.connect_running(node0.index, plain.index)
+        # The certificate is judged without its block, by the quorum both branches share
+        self.wait_until(lambda: node0.getbestchainlock()["blockhash"] == branch[1], timeout=30)
+        assert_equal(plain.getbestchainlock()["blockhash"], branch[1])
+        assert not plain.pqcl("submitcert", first_cert)["accepted"]
+        # The headers of the other branch were refused while the first lock held: the next block
+        # brings them again
+        self.bump_mocktime(1, nodes=[node0, plain])
+        tip = self.generate(plain, 1, sync_fun=self.no_op)[0]
+        self.wait_until(lambda: node0.getbestblockhash() == tip, timeout=30)
+        assert_equal(node0.getblock(first_block)["confirmations"], -1)
+        assert_equal(node0.pqcl("status")["displacedLocks"], 1)
+        assert_equal(plain.pqcl("status")["displacedLocks"], 0)
+        assert_equal(first_height + 2, node0.getblockcount())
+        for node in self.nodes:
+            node.setnetworkactive(True)
+        for i in range(1, len(self.nodes)):
+            self.connect_running(i, 0)
+            if i > 1:
+                self.connect_running(i, 1)
+        for node in self.nodes:
+            force_finish_mnsync(node)
+        self.sync_blocks()
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+
         self.log.info("Invalid certificates are rejected")
         good = node0.pqcl("getcert")
         mangled = good["hex"][:-2] + ("00" if good["hex"][-2:] != "00" else "01")
@@ -288,7 +416,8 @@ class PQCLTest(PQCLTestFramework):
             assert not restarted.pqcl("listkeys")[0]["journalLost"]
             assert_raises_rpc_error(-1, "older than the chain", restarted.pqcl, "registration", second.proTxHash, key_id)
             assert restarted.pqcl("listkeys")[0]["journalLost"]
-            assert_raises_rpc_error(-1, "no usable management leaf", restarted.pqcl, "registration", second.proTxHash, key_id)
+            assert_raises_rpc_error(-8, "has been registered on this chain before", restarted.pqcl, "registration",
+                                    second.proTxHash, key_id)
             self.log.info("It still attests, from above everything it may have signed")
             self.wait_for_chainlocked_block(node0, self.mine_until_attested(nodes=online))
             assert_greater_than(restarted.pqcl("listkeys")[0]["attestedHeights"], 0)
@@ -303,12 +432,24 @@ class PQCLTest(PQCLTestFramework):
         self.connect_running(plain.index, 1 if stopped.nodeIdx != 1 else 2)
         self.connect_running(plain.index, 0)
 
-        self.log.info("Masternode list diffs carry the keys, and the list root commits to them")
+        self.log.info("Masternode list diffs name the keys by id, and the list root commits to the ids")
         diff = node0.protx("diff", 1, node0.getblockcount())
         with_keys = [entry for entry in diff["mnList"] if "attestationKeys" in entry]
         assert_equal(len(with_keys), QUORUM_SIZE)
         for entry in with_keys:
             assert_equal(entry["attestationKeys"][0]["keyId"], keys[entry["proRegTxHash"]]["keyId"])
+            assert "pubKey" not in entry["attestationKeys"][0]
+        self.log.info("A client fetches the keys by id and checks them against the ids")
+        peer = node0.add_p2p_connection(CollectingPeer())
+        wanted = [entry["attestationKeys"][0]["keyId"] for entry in with_keys]
+        peer.send_message(msg_getattkeys([int(key_id, 16) for key_id in wanted] + [0x1234]))
+        peer.wait_until(lambda: peer.keys is not None)
+        assert_equal(sorted(msg_attkeys.key_id(scheme, pubkey) for scheme, _, pubkey in peer.keys), sorted(wanted))
+        assert_equal(sorted(pubkey.hex() for _, _, pubkey in peer.keys), sorted(key["pubKey"] for key in keys.values()))
+        with node0.assert_debug_log(["oversized getattkeys"]):
+            peer.send_message(msg_getattkeys([1] * 401))
+            peer.sync_with_ping()
+        node0.disconnect_p2ps()
 
         self.log.info("A general signature by an attestation key verifies against the registered key")
         signer = self.mninfo[2]

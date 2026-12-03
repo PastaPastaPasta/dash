@@ -20,6 +20,7 @@ fixed height with -pqclactivationheight:
   list and learns the ChainLock.
 """
 
+from decimal import Decimal
 from io import BytesIO
 
 from test_framework.messages import (
@@ -84,6 +85,10 @@ class PQCLNetworkTest(PQCLTestFramework):
             step = min(count, 40)
             self.mine(step, nodes)
             count -= step
+
+    def attested_heights(self, mn):
+        listed = {key["keyId"]: key for key in mn.get_node(self).pqcl("listkeys")}
+        return sum(key["attestedHeights"] for key in listed.values())
 
     def offer(self, node, peer, message, inv_type, expected_log):
         """Announce an object, wait to be asked for it, deliver it."""
@@ -225,12 +230,13 @@ class PQCLNetworkTest(PQCLTestFramework):
             cert.signers[cert.signers.index(True)] = False
             del cert.sigs[0]
         self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "below-threshold"])
+        # The size of the quorum and its scheme are the chain's: no block is needed to see these off
         cert = forged()
         cert.signers.append(False)
-        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "malformed"])
+        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["is not a certificate of this chain's quorum"])
         cert = forged()
         cert.scheme = 3 - cert.scheme
-        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "wrong-scheme"])
+        self.offer(node0, peer, cert, MSG_PQCL_CERT, ["is not a certificate of this chain's quorum"])
         cert = forged()
         cert.sigs[0] = cert.sigs[0][:-1]
         self.offer(node0, peer, cert, MSG_PQCL_CERT, ["invalid CChainLockCert", "bad-signature"])
@@ -275,7 +281,30 @@ class PQCLNetworkTest(PQCLTestFramework):
         peer.send_message(unknown)
         peer.sync_with_ping()
         assert peer.is_connected
+        assert_equal(node0.pqcl("status")["pending"], 1)
+
+        self.log.info("A peer keeps two certificates waiting for blocks that may not exist, and not for long")
+        def offer_waiting(cert):
+            peer.send_message(msg_inv([CInv(MSG_PQCL_CERT, cert.inv_id())]))
+            peer.wait_until(lambda: cert.inv_id() in peer.requested)
+            peer.send_message(cert)
+            peer.sync_with_ping()
+        for i in range(5):
+            cert = forged()
+            cert.blockHash = 0xabc000 + i
+            offer_waiting(cert)
+        assert_equal(node0.pqcl("status")["pending"], 3)
+        # Far above every header this node has: not kept at all
+        cert = forged()
+        cert.blockHash = 0xabcfff
+        cert.height = node0.getblockcount() + 100
+        offer_waiting(cert)
+        assert_equal(node0.pqcl("status")["pending"], 3)
+        assert peer.is_connected
         node0.disconnect_p2ps()
+        self.bump_mocktime(11 * 60, nodes=online)
+        self.mine(1, online)
+        assert_equal(node0.pqcl("status")["pending"], 0)
 
         self.log.info("With the members back, certificates resume")
         for mn in stopped:
@@ -323,11 +352,32 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert self.registered_key(victim) is None
         assert_equal(node0.pqcl("status")["registeredKeys"], len(self.mninfo) - 1)
         self.stop_node(victim.nodeIdx)
+        cleared_key = keys[victim.proTxHash]
+        if self.options.scheme == "xmss":
+            # The operator puts back the journal as it was copied right after key generation
+            journal = self.key_dir(victim.get_node(self), cleared_key["keyId"]) / "journal.dat"
+            journal.write_bytes(cleared_key["journalAfterKeygen"])
         self.start_node(victim.nodeIdx, extra_args=self.extra_args[victim.nodeIdx])
         force_finish_mnsync(victim.get_node(self))
         for other in (0, plain.index):
             self.connect_running(victim.nodeIdx, other)
         self.sync_blocks()
+        self.log.info("A key that was registered once is not registered again, whatever its journal says")
+        victim_node = victim.get_node(self)
+        if self.options.scheme == "xmss":
+            listed = {key["keyId"]: key for key in victim_node.pqcl("listkeys")}[cleared_key["keyId"]]
+            assert not listed["journalLost"]
+            assert_equal(listed["managementLeavesUsed"], 0)
+            # The chain knows the key and the start height it was registered with: a journal that
+            # does not is older than the chain, and its management leaves are not used again
+            assert_raises_rpc_error(-1, "older than the chain", victim_node.pqcl, "registration", victim.proTxHash,
+                                    cleared_key["keyId"])
+            assert {key["keyId"]: key for key in victim_node.pqcl("listkeys")}[cleared_key["keyId"]]["journalLost"]
+        assert_raises_rpc_error(-8, "has been registered on this chain before", victim_node.pqcl, "registration",
+                                victim.proTxHash, cleared_key["keyId"])
+        # And if a signer did sign for it again, the chain would not take it
+        assert_raises_rpc_error(-1, "bad-proupatt-dup-key", node0.protx, "pqcl_register", victim.proTxHash,
+                                cleared_key["registration"], victim_operator["secret"], self.fee_addr)
         self.log.info("The quorum is now the four that are left, with the rotated key")
         self.mine(2 * CYCLE)
         quorum = node0.pqcl("quorum")
@@ -394,12 +444,13 @@ class PQCLNetworkTest(PQCLTestFramework):
             assert_greater_than(node0.getblockcount(), listed[keys[exhausted[0].proTxHash]["keyId"]]["lastHeight"])
 
             self.log.info("Their management leaves still authorise the successors, and certificates resume")
-            for mn in exhausted:
+            # The other two keys are as old and are replaced with them
+            for mn in self.mninfo[:4]:
                 keys[mn.proTxHash], registration = self.new_registration(mn)
                 authorization = mn.get_node(self).pqcl("authorize", registration)
                 node0.protx("pqcl_register", mn.proTxHash, registration, authorization, self.fee_addr)
             self.mine_transactions()
-            for mn in exhausted:
+            for mn in self.mninfo[:4]:
                 assert_equal(self.registered_key(mn)["keyId"], keys[mn.proTxHash]["keyId"])
             self.mine(2 * CYCLE)
             assert node0.pqcl("status")["tipQuorum"]["valid"]
@@ -426,15 +477,122 @@ class PQCLNetworkTest(PQCLTestFramework):
         locked = self.mine_until_attested()
         self.wait_for_chainlocked_block(fresh, locked)
 
-        self.log.info("After the freeze a new operator key keeps the attestation keys")
-        kept = self.mninfo[3]
-        before = self.registered_key(kept)
-        kept.update_registrar(node0, True, pubKeyOperator=node0.bls("generate")["public"], votingAddr="",
-                              rewards_address="", fundsAddr=self.fee_addr)
-        # Its peers drop the masternode once its operator key is no longer the registered one
-        self.mine_transactions(nodes=[n for n in self.nodes if n.index != kept.nodeIdx])
-        assert_equal(self.registered_key(kept), before)
-        assert_equal(self.registered_key(kept, fresh), before)
+        self.log.info("From the freeze on, nothing an operator, owner or collateral key signs changes who attests")
+        holders = self.mninfo[:4]
+        revoked, serviced, departed, reassigned = holders
+        for mn in holders:
+            assert node0.protx("info", mn.proTxHash)["state"]["attestationKeysFrozen"]
+        assert "attestationKeysFrozen" not in node0.protx("info", victim.proTxHash)["state"]
+        self.mine(2 * CYCLE)
+        seats = sorted(mn.proTxHash for mn in holders)
+        assert_equal(sorted(m["proTxHash"] for m in node0.pqcl("quorum")["members"]), seats)
+        attested_before = {mn.proTxHash: self.attested_heights(mn) for mn in holders}
+
+        # The operator key (BLS) revokes one masternode and moves another to a new address
+        node0.protx("revoke", revoked.proTxHash, revoked.keyOperator, 0, self.fee_addr)
+        serviced.update_service(node0, True, addrs_core_p2p=f"127.0.0.2:{serviced.nodePort}", fundsAddr=self.fee_addr)
+        # The owner key (ECDSA) gives a third to another operator
+        reassigned.update_registrar(node0, True, pubKeyOperator=node0.bls("generate")["public"], votingAddr="",
+                                    rewards_address="", fundsAddr=self.fee_addr)
+        # The collateral key (ECDSA) spends the collateral of a fourth
+        info = node0.protx("info", departed.proTxHash)
+        collateral = {"txid": info["collateralHash"], "vout": info["collateralIndex"]}
+        spend = node0.createrawtransaction([collateral], {node0.getnewaddress(): departed.get_collateral_value() - Decimal("0.001")})
+        node0.sendrawtransaction(node0.signrawtransactionwithwallet(spend)["hex"])
+        # Their peers drop masternodes that are no longer what they were registered as, some of
+        # them before the block that says so has reached them. The nodes go on as they are: what
+        # attests is the key in the keystore.
+        dropped = {mn.nodeIdx for mn in (revoked, reassigned, departed)}
+        self.mine_transactions(nodes=[n for n in self.nodes if n.index not in dropped])
+        for mn in holders:
+            for other in (0, plain.index):
+                self.ensure_connected(mn.nodeIdx, other)
+        self.sync_blocks()
+
+        states = {mn.proTxHash: node0.protx("info", mn.proTxHash)["state"] for mn in (revoked, serviced, reassigned)}
+        assert states[revoked.proTxHash]["PoSeBanHeight"] != -1
+        assert states[reassigned.proTxHash]["PoSeBanHeight"] != -1
+        assert_equal(states[serviced.proTxHash]["PoSeBanHeight"], -1)
+        for mn in (revoked, serviced, reassigned):
+            assert_equal(states[mn.proTxHash]["attestationKeys"][0]["keyId"], keys[mn.proTxHash]["keyId"])
+        assert_raises_rpc_error(-8, "not found", node0.protx, "info", departed.proTxHash)
+        assert_equal(node0.pqcl("status")["departedAttesters"], 1)
+        assert_equal(node0.pqcl("status")["registeredKeys"], 4)
+        # In the simplified list the one that left stays, as an entry that is not valid, with its key
+        listed = {entry["proRegTxHash"]: entry for entry in node0.protx("diff", 1, node0.getblockcount())["mnList"]}
+        assert not listed[departed.proTxHash]["isValid"]
+        assert_equal(listed[departed.proTxHash]["attestationKeys"][0]["keyId"], keys[departed.proTxHash]["keyId"])
+
+        self.mine(2 * CYCLE)
+        quorum = node0.pqcl("quorum")
+        assert quorum["valid"]
+        assert_equal(sorted(m["proTxHash"] for m in quorum["members"]), seats)
+        locked = self.mine_until_attested()
+        self.wait_for_chainlocked_block_all_nodes(locked)
+        for _ in range(CYCLE):
+            self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+        for mn in holders:
+            assert_greater_than(self.attested_heights(mn), attested_before[mn.proTxHash])
+
+        self.log.info("The holder that is no longer a masternode replaces its key with that key, and with nothing else")
+        new_key, registration = self.new_registration(departed)
+        assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", departed.proTxHash,
+                                registration, departed.keyOperator, self.fee_addr)
+        authorization = departed.get_node(self).pqcl("authorize", registration, node0.getblockcount() + 20)
+        node0.protx("pqcl_register", departed.proTxHash, registration, authorization, self.fee_addr)
+        self.mine_transactions()
+        keys[departed.proTxHash] = new_key
+        self.mine(2 * CYCLE)
+        quorum = node0.pqcl("quorum")
+        assert_equal(sorted(m["proTxHash"] for m in quorum["members"]), seats)
+        assert_equal(next(m for m in quorum["members"] if m["proTxHash"] == departed.proTxHash)["attestationKey"]["keyId"],
+                     new_key["keyId"])
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+        self.log.info("An authorisation is good until the height it names")
+        expiring_key, registration = self.new_registration(departed)
+        authorization = departed.get_node(self).pqcl("authorize", registration, node0.getblockcount() + 2)
+        self.mine(2)
+        assert_raises_rpc_error(-1, "bad-proupatt-auth-expiry", node0.protx, "pqcl_register", departed.proTxHash,
+                                registration, authorization, self.fee_addr)
+        assert_raises_rpc_error(-8, "expiry_height must be above the tip", departed.get_node(self).pqcl, "authorize",
+                                registration, node0.getblockcount() + 5000)
+
+        self.log.info("A masternode registered after the freeze gets no seat")
+        newcomer = self.dynamically_prepare_masternode(len(self.nodes) + 2)
+        self.mninfo.remove(newcomer)
+        newcomer_key = node0.pqcl("keygen", self.options.scheme, 10)
+        registration = node0.pqcl("registration", newcomer.proTxHash, newcomer_key["keyId"])["registration"]
+        assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", newcomer.proTxHash,
+                                registration, newcomer.keyOperator, self.fee_addr)
+        self.mine(2 * CYCLE)
+        assert_equal(sorted(m["proTxHash"] for m in node0.pqcl("quorum")["members"]), seats)
+
+        self.log.info("A node that was not there and a node that restarts see the same quorum")
+        self.sync_blocks([node0, fresh], timeout=120)
+        self.restart_node(plain.index)
+        for node in (fresh, plain):
+            assert_equal(node.pqcl("quorum")["members"], node0.pqcl("quorum")["members"])
+            assert_equal(node.pqcl("status")["departedAttesters"], 1)
+        for i in range(len(self.nodes)):
+            if i != plain.index:
+                self.ensure_connected(i, plain.index)
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
+
+        self.log.info("A key leaves its slot when it says so itself, and the slot stays empty")
+        leaving = serviced.get_node(self).pqcl("exit", serviced.proTxHash, keys[serviced.proTxHash]["keyId"])
+        node0.protx("pqcl_register", serviced.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr)
+        self.mine_transactions()
+        state = node0.protx("info", serviced.proTxHash)["state"]
+        assert "attestationKeys" not in state and state["attestationKeysFrozen"]
+        assert_equal(node0.pqcl("status")["registeredKeys"], 3)
+        _, registration = self.new_registration(serviced)
+        assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", serviced.proTxHash,
+                                registration, serviced.keyOperator, self.fee_addr)
+        assert_raises_rpc_error(-8, "no key of this scheme to replace", serviced.get_node(self).pqcl, "authorize",
+                                registration)
+        # One seat short of a quorum: the network said so itself, nobody took it away
+        self.mine(2 * CYCLE)
+        assert not node0.pqcl("status")["tipQuorum"]["valid"]
 
 
 if __name__ == '__main__':

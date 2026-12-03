@@ -43,6 +43,11 @@ class PQCLTestFramework(DashTestFramework):
         """connect_nodes() of the Dash framework talks to every masternode, also a stopped one."""
         BitcoinTestFramework.connect_nodes(self, a, b)
 
+    def ensure_connected(self, a, b):
+        """Connect a to b unless they are connected, in either direction."""
+        if not any(f"testnode{b}" in peer["subver"] for peer in self.nodes[a].getpeerinfo()):
+            self.connect_running(a, b)
+
     def mine_transactions(self, nodes=None):
         """Mine what is in the mempool. With ChainLocks on, miners leave out transactions that
         are neither InstantSend-locked nor ten minutes old."""
@@ -51,12 +56,19 @@ class PQCLTestFramework(DashTestFramework):
         assert_equal(self.nodes[0].getrawmempool(), [])
         return block_hash
 
+    def key_dir(self, node, key_id):
+        return node.datadir_path / self.chain / "pqcl" / "keys" / key_id
+
     def new_registration(self, mn, start_height=None):
-        """Generate a key on the masternode and its registration. Returns (key, registration hex)."""
+        """Generate a key on the masternode and its registration. Returns (key, registration hex).
+        The key carries its journal as it was right after generation: the copy an operator would
+        make as a backup, and must never put back."""
         node = mn.get_node(self)
         key = node.pqcl("keygen", self.options.scheme, 10)
+        key["journalAfterKeygen"] = (self.key_dir(node, key["keyId"]) / "journal.dat").read_bytes()
         args = [mn.proTxHash, key["keyId"]] + ([start_height] if start_height is not None else [])
-        return key, node.pqcl("registration", *args)["registration"]
+        key["registration"] = node.pqcl("registration", *args)["registration"]
+        return key, key["registration"]
 
     def register_key(self, mn, expect_error=None):
         """Generate a key on the masternode, register it from the controller wallet with the operator key."""

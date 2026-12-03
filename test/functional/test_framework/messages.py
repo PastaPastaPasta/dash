@@ -2569,6 +2569,54 @@ class msg_pqclatt:
                (self.height, self.blockHash, self.proTxHash, self.scheme)
 
 
+class msg_getattkeys:
+    """Asks for registered attestation keys by id."""
+    __slots__ = ("key_ids",)
+    msgtype = b"getattkeys"
+
+    def __init__(self, key_ids=None):
+        self.key_ids = key_ids if key_ids is not None else []
+
+    def deserialize(self, f):
+        self.key_ids = deser_uint256_vector(f)
+
+    def serialize(self):
+        return ser_uint256_vector(self.key_ids)
+
+    def __repr__(self):
+        return "msg_getattkeys(%d ids)" % len(self.key_ids)
+
+
+class msg_attkeys:
+    """Attestation keys: (scheme, start height, public key) each."""
+    __slots__ = ("keys",)
+    msgtype = b"attkeys"
+
+    def __init__(self, keys=None):
+        self.keys = keys if keys is not None else []
+
+    def deserialize(self, f):
+        self.keys = []
+        for _ in range(deser_compact_size(f)):
+            scheme = int.from_bytes(f.read(1), "little")
+            start_height = int.from_bytes(f.read(4), "little", signed=True)
+            self.keys.append((scheme, start_height, deser_string(f)))
+
+    def serialize(self):
+        r = ser_compact_size(len(self.keys))
+        for scheme, start_height, pubkey in self.keys:
+            r += scheme.to_bytes(1, "little") + start_height.to_bytes(4, "little", signed=True) + ser_string(pubkey)
+        return r
+
+    @staticmethod
+    def key_id(scheme, pubkey):
+        """The id a simplified masternode list names a key by."""
+        return hash256(scheme.to_bytes(1, "little") + ser_string(pubkey))[::-1].hex()
+
+    def __repr__(self):
+        return "msg_attkeys(%d keys)" % len(self.keys)
+
+
 class msg_pqclcert:
     """A ChainLock as a certificate of attestations. `signers` has one bool per quorum member."""
     __slots__ = ("version", "scheme", "height", "blockHash", "signers", "sigs")
