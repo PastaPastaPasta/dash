@@ -6,6 +6,7 @@
 
 #include <evo/deterministicmns.h>
 #include <llmq/commitment.h>
+#include <llmq/p384_cert.h>
 #include <util/helpers.h>
 
 #include <dbwrapper.h>
@@ -192,6 +193,16 @@ std::optional<p384::Scalar> CQuorum::GetP384SkShare() const
 {
     LOCK(cs_vvec_shShare);
     return m_p384_sk_share;
+}
+
+bool CQuorum::VerifyP384(const uint256& sign_hash, const tvrf::Certificate& cert) const
+{
+    return m_p384_key != nullptr && VerifyP384Certificate(*m_p384_key, sign_hash, cert);
+}
+
+void CQuorum::NoteVerifiedP384(const uint256& sign_hash, const tvrf::Certificate& cert) const
+{
+    if (m_p384_key != nullptr) NoteVerifiedP384Certificate(*m_p384_key, sign_hash, cert);
 }
 
 bool CQuorum::HasSkShare() const

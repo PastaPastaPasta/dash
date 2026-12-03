@@ -117,6 +117,9 @@ std::string CBatchedSigShares::ToInvString() const
     for (const auto& sigShare : sigShares) {
         inv.inv[sigShare.first] = true;
     }
+    for (const auto& [member, _] : p384Shares) {
+        inv.inv[member] = true;
+    }
     return inv.ToString();
 }
 
@@ -384,9 +387,14 @@ static bool PreVerifySigShareQuorum(const CActiveMasternodeManager& mn_activeman
 // Ban node if PreVerifyBatchedSigShares failed
 bool PreVerifyBatchedSigShares(const CSigSharesNodeState::SessionInfo& session, const CBatchedSigShares& batchedSigShares)
 {
-    std::unordered_set<uint16_t> dupMembers;
+    // A batch carries the kind of share its session's quorum signs with
+    if (session.quorum->IsP384() ? !batchedSigShares.sigShares.empty() : !batchedSigShares.p384Shares.empty()) {
+        LogPrint(BCLog::LLMQ_SIGS, "%s -- shares of the wrong scheme\n", __func__);
+        return false;
+    }
 
-    for (const auto& [quorumMember, _] : batchedSigShares.sigShares) {
+    std::unordered_set<uint16_t> dupMembers;
+    const auto check_member = [&](uint16_t quorumMember) {
         if (!dupMembers.emplace(quorumMember).second) {
             return false;
         }
@@ -399,8 +407,10 @@ bool PreVerifyBatchedSigShares(const CSigSharesNodeState::SessionInfo& session, 
             LogPrint(BCLog::LLMQ_SIGS, "%s -- quorumMember not valid\n", __func__);
             return false;
         }
-    }
-    return true;
+        return true;
+    };
+    return std::ranges::all_of(batchedSigShares.sigShares, [&](const auto& share) { return check_member(share.first); }) &&
+           std::ranges::all_of(batchedSigShares.p384Shares, [&](const auto& share) { return check_member(share.first); });
 }
 
 bool CSigSharesManager::ProcessMessageBatchedSigShares(const CNode& pfrom, const CBatchedSigShares& batchedSigShares)
@@ -418,15 +428,19 @@ bool CSigSharesManager::ProcessMessageBatchedSigShares(const CNode& pfrom, const
         return false; // ban node
     }
 
+    std::vector<CSigShare> received;
+    received.reserve(batchedSigShares.Count());
+    for (const auto& share : batchedSigShares.sigShares) received.push_back(RebuildSigShare(sessionInfo, share));
+    for (const auto& share : batchedSigShares.p384Shares) received.push_back(RebuildSigShare(sessionInfo, share));
+
     std::vector<CSigShare> sigSharesToProcess;
-    sigSharesToProcess.reserve(batchedSigShares.sigShares.size());
+    sigSharesToProcess.reserve(received.size());
 
     {
         LOCK(cs);
         auto& nodeState = nodeStates[pfrom.GetId()];
 
-        for (const auto& sigSharetmp : batchedSigShares.sigShares) {
-            CSigShare sigShare = RebuildSigShare(sessionInfo, sigSharetmp);
+        for (const auto& sigShare : received) {
             nodeState.requestedSigShares.Erase(sigShare.GetKey());
 
             // TODO track invalid sig shares received for PoSe?
@@ -447,7 +461,7 @@ bool CSigSharesManager::ProcessMessageBatchedSigShares(const CNode& pfrom, const
     }
 
     LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- signHash=%s, shares=%d, new=%d, inv={%s}, node=%d\n", __func__,
-             sessionInfo.signHash.ToString(), batchedSigShares.sigShares.size(), sigSharesToProcess.size(), batchedSigShares.ToInvString(), pfrom.GetId());
+             sessionInfo.signHash.ToString(), batchedSigShares.Count(), sigSharesToProcess.size(), batchedSigShares.ToInvString(), pfrom.GetId());
 
     if (sigSharesToProcess.empty()) {
         return true;
@@ -708,6 +722,10 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverSig(const CQuorum& q
         return nullptr;
     }
 
+    if (quorum.IsP384()) {
+        return TryRecoverP384Sig(quorum, id, msgHash);
+    }
+
     std::vector<CBLSSignature> sigSharesForRecovery;
     std::vector<CBLSId> idsForRecovery;
     {
@@ -782,6 +800,43 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverSig(const CQuorum& q
         }
     }
     return rs;
+}
+
+std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuorum& quorum, const uint256& id,
+                                                                    const uint256& msgHash)
+{
+    const size_t threshold{static_cast<size_t>(quorum.params.threshold)};
+    const uint256 sign_hash{SignHash(quorum.params.type, quorum.qc->quorumHash, id, msgHash).Get()};
+
+    // The shares were verified one by one on arrival, so any `threshold` of them make a valid
+    // certificate. Taking the lowest member indexes makes members that hold the same shares
+    // build the same certificate.
+    std::vector<std::pair<uint16_t, tvrf::PartialEval>> evals;
+    {
+        LOCK(cs);
+        const auto* shares_for_sign_hash = sigShares.GetAllForSignHash(sign_hash);
+        if (shares_for_sign_hash == nullptr || shares_for_sign_hash->size() < threshold) {
+            return nullptr;
+        }
+        evals.reserve(shares_for_sign_hash->size());
+        for (const auto& [member, share] : *shares_for_sign_hash) {
+            if (share.p384Share) evals.emplace_back(member, *share.p384Share);
+        }
+    }
+    if (evals.size() < threshold) return nullptr;
+    std::ranges::sort(evals, {}, [](const auto& entry) { return entry.first; });
+    evals.resize(threshold);
+
+    const auto cert{tvrf::BuildCertificate(quorum.members.size(), threshold, evals)};
+    if (!cert) {
+        LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- failed to build certificate. id=%s, msgHash=%s\n", __func__,
+                 id.ToString(), msgHash.ToString());
+        return nullptr;
+    }
+    LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- built certificate. id=%s, msgHash=%s\n", __func__,
+             id.ToString(), msgHash.ToString());
+    quorum.NoteVerifiedP384(sign_hash, *cert);
+    return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, *cert);
 }
 
 std::vector<CDeterministicMNCPtr> CSigSharesManager::GetRecoveryMemberOrder(const CQuorum& quorum, const uint256& id)
@@ -1038,10 +1093,14 @@ void CSigSharesManager::CollectSigSharesToSend(std::unordered_map<NodeId, Uint25
                     continue;
                 }
 
-                batchedSigShares.sigShares.emplace_back(static_cast<uint16_t>(i), sigShare->sigShare);
+                if (sigShare->p384Share) {
+                    batchedSigShares.p384Shares.emplace_back(static_cast<uint16_t>(i), *sigShare->p384Share);
+                } else {
+                    batchedSigShares.sigShares.emplace_back(static_cast<uint16_t>(i), sigShare->sigShare);
+                }
             }
 
-            if (!batchedSigShares.sigShares.empty()) {
+            if (batchedSigShares.Count() != 0) {
                 if (sigSharesToSend2 == nullptr) {
                     // only create the map if we actually add a batched sig
                     sigSharesToSend2 = &sigSharesToSend[nodeId];
@@ -1270,10 +1329,26 @@ bool CSigSharesManager::SendMessages()
         if (const auto jt = sigShareBatchesToSend.find(pnode->GetId()); jt != sigShareBatchesToSend.end()) {
             size_t totalSigsCount = 0;
             std::vector<CBatchedSigShares> msgs;
+            size_t p384_shares_count{0};
+            std::vector<CBatchedSigShares> p384_msgs;
+            const auto push_p384 = [&] {
+                m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QBP384SHARES,
+                                                          Using<VectorFormatter<P384BatchedSigSharesFormatter>>(p384_msgs)));
+                p384_msgs.clear();
+                p384_shares_count = 0;
+                didSend = true;
+            };
             for (const auto& [signHash, inv] : jt->second) {
-                assert(!inv.sigShares.empty());
-                LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::SendMessages -- QBSIGSHARES signHash=%s, inv={%s}, node=%d\n",
+                assert(inv.Count() != 0);
+                LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::SendMessages -- %s signHash=%s, inv={%s}, node=%d\n",
+                         inv.p384Shares.empty() ? NetMsgType::QBSIGSHARES : NetMsgType::QBP384SHARES,
                          signHash.ToString(), inv.ToInvString(), pnode->GetId());
+                if (!inv.p384Shares.empty()) {
+                    if (p384_shares_count + inv.p384Shares.size() > MAX_MSGS_TOTAL_BATCHED_SIGS) push_p384();
+                    p384_shares_count += inv.p384Shares.size();
+                    p384_msgs.emplace_back(inv);
+                    continue;
+                }
                 if (totalSigsCount + inv.sigShares.size() > MAX_MSGS_TOTAL_BATCHED_SIGS) {
                     m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QBSIGSHARES, msgs));
                     msgs.clear();
@@ -1287,6 +1362,7 @@ bool CSigSharesManager::SendMessages()
                 m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QBSIGSHARES, std::move(msgs)));
                 didSend = true;
             }
+            if (!p384_msgs.empty()) push_p384();
         }
 
         if (const auto kt = sigSharesToAnnounce.find(pnode->GetId()); kt != sigSharesToAnnounce.end()) {
@@ -1341,6 +1417,14 @@ CSigShare CSigSharesManager::RebuildSigShare(const CSigSharesNodeState::SessionI
 {
     const auto& [member, sig] = in;
     CSigShare sigShare(session.llmqType, session.quorumHash, session.id, session.msgHash, member, sig);
+    sigShare.UpdateKey();
+    return sigShare;
+}
+
+CSigShare CSigSharesManager::RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::PartialEval>& in)
+{
+    const auto& [member, eval] = in;
+    CSigShare sigShare(session.llmqType, session.quorumHash, session.id, session.msgHash, member, eval);
     sigShare.UpdateKey();
     return sigShare;
 }
@@ -1559,7 +1643,7 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::SignAndProcessSingleShare(Pend
 {
     auto opt_sigShare = CreateSigShare(*work.quorum, work.id, work.msgHash);
 
-    if (opt_sigShare.has_value() && opt_sigShare->sigShare.Get().IsValid()) {
+    if (opt_sigShare.has_value() && (opt_sigShare->p384Share || opt_sigShare->sigShare.Get().IsValid())) {
         auto& sigShare = *opt_sigShare;
         auto rs = ProcessSigShare(sigShare, work.quorum);
 
@@ -1595,7 +1679,7 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShareForSingleMember(const 
         return std::nullopt;
     }
 
-    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(memberIdx), {});
+    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(memberIdx), CBLSLazySignature{});
     uint256 signHash = sigShare.buildSignHash().Get();
 
     // TODO: This one should be SIGN by QUORUM key, not by OPERATOR key
@@ -1635,6 +1719,9 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShare(const CQuorum& quorum
         return std::nullopt;
     }
 
+    if (quorum.IsP384()) {
+        return CreateP384SigShare(quorum, id, msgHash);
+    }
     if (quorum.params.is_single_member()) {
         return CreateSigShareForSingleMember(quorum, id, msgHash);
     }
@@ -1651,7 +1738,7 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShare(const CQuorum& quorum
         return std::nullopt;
     }
 
-    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(memberIdx), {});
+    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(memberIdx), CBLSLazySignature{});
     uint256 signHash = sigShare.buildSignHash().Get();
 
     sigShare.sigShare.Set(skShare.Sign(signHash));
@@ -1666,6 +1753,29 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShare(const CQuorum& quorum
     LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- created sigShare. signHash=%s, id=%s, msgHash=%s, llmqType=%d, quorum=%s, time=%s\n", __func__,
               signHash.ToString(), sigShare.getId().ToString(), sigShare.getMsgHash().ToString(), std23::to_underlying(quorum.params.type), quorum.qc->quorumHash.ToString(), t.count());
 
+    return sigShare;
+}
+
+std::optional<CSigShare> CSigSharesManager::CreateP384SigShare(const CQuorum& quorum, const uint256& id, const uint256& msgHash) const
+{
+    cxxtimer::Timer t(true);
+    const int member_idx{quorum.GetMemberIndex(m_mn_activeman.GetProTxHash())};
+    const auto sk_share{quorum.GetP384SkShare()};
+    const auto pk_share{member_idx < 0 ? std::nullopt : quorum.GetP384PubKeyShare(static_cast<size_t>(member_idx))};
+    if (!sk_share || !pk_share) {
+        LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- we don't have our key share for quorum %s\n", __func__,
+                 quorum.qc->quorumHash.ToString());
+        return std::nullopt;
+    }
+
+    const uint256 sign_hash{SignHash(quorum.params.type, quorum.qc->quorumHash, id, msgHash).Get()};
+    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(member_idx),
+                       tvrf::Evaluate(*sk_share, *pk_share, tvrf::MessageContext{sign_hash}));
+    sigShare.UpdateKey();
+
+    LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- created sigShare. signHash=%s, id=%s, msgHash=%s, llmqType=%d, quorum=%s, time=%s\n",
+             __func__, sign_hash.ToString(), id.ToString(), msgHash.ToString(), std23::to_underlying(quorum.params.type),
+             quorum.qc->quorumHash.ToString(), t.count());
     return sigShare;
 }
 

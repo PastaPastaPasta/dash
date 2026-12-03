@@ -5,6 +5,7 @@
 #include <llmq/commitment.h>
 
 #include <evo/deterministicmns.h>
+#include <llmq/p384_cert.h>
 #include <llmq/utils.h>
 #include <util/helpers.h>
 #include <util/std23.h>
@@ -13,6 +14,7 @@
 #include <checkqueue.h>
 #include <consensus/validation.h>
 #include <deploymentstatus.h>
+#include <hash.h>
 #include <logging.h>
 #include <validation.h>
 
@@ -124,6 +126,11 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
         return false;
     }
 
+    // The members and their operator keys follow from quorumHash, so the result depends only on
+    // the commitment's bytes. A commitment is checked when relayed, when mined and when connected.
+    const uint256 check_id{(HashWriter{} << std::string{"p384-commitment"} << *this).GetHash()};
+    if (IsP384CheckRemembered(check_id)) return true;
+
     const auto members{utils::GetAllQuorumMembers(llmqType, util_params)};
     const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec[0], quorumVvecHash)};
 
@@ -143,6 +150,7 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
         LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate\n", quorumHash.ToString());
         return false;
     }
+    RememberP384Check(check_id);
     return true;
 }
 

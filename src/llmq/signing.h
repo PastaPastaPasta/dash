@@ -11,7 +11,9 @@
 #include <net_types.h>
 #include <random.h>
 #include <saltedhasher.h>
+#include <hash.h>
 #include <sync.h>
+#include <tvrf/tvrf.h>
 #include <unordered_lru_cache.h>
 
 #include <memory>
@@ -77,6 +79,8 @@ class CRecoveredSig : virtual public CSigBase
 {
 public:
     const CBLSLazySignature sig;
+    //! What a P-384 quorum produces in place of sig: the partial evaluations of a threshold of members
+    const std::shared_ptr<const tvrf::Certificate> p384Cert;
 
     CRecoveredSig() = default;
 
@@ -89,6 +93,15 @@ public:
         const_cast<CBLSLazySignature&>(sig).Set(_sig);
         UpdateHash();
     };
+    CRecoveredSig(Consensus::LLMQType _llmqType, const uint256& _quorumHash, const uint256& _id,
+                  const uint256& _msgHash, const tvrf::Certificate& cert) :
+        CSigBase(_llmqType, _quorumHash, _id, _msgHash),
+        p384Cert(std::make_shared<const tvrf::Certificate>(cert))
+    {
+        UpdateHash();
+    }
+
+    [[nodiscard]] bool IsP384() const { return Consensus::IsLLMQTypeP384(llmqType); }
 
 private:
     // only in-memory
@@ -96,15 +109,40 @@ private:
 
     void UpdateHash()
     {
+        if (IsP384()) {
+            // Any threshold of members makes a certificate, so there are many for one request.
+            // All of them are the same recovered signature and share one hash, which keeps a node
+            // from fetching and relaying each variant.
+            hash = (HashWriter{} << std::string{"p384-recovered-sig"} << llmqType << quorumHash << id << msgHash).GetHash();
+            return;
+        }
         hash = ::SerializeHash(*this);
     }
 
 public:
-    SERIALIZE_METHODS(CRecoveredSig, obj)
+    template <typename Stream>
+    void Serialize(Stream& s) const
     {
-        READWRITE(const_cast<Consensus::LLMQType&>(obj.llmqType), const_cast<uint256&>(obj.quorumHash), const_cast<uint256&>(obj.id),
-                  const_cast<uint256&>(obj.msgHash), const_cast<CBLSLazySignature&>(obj.sig));
-        SER_READ(obj, obj.UpdateHash());
+        s << llmqType << quorumHash << id << msgHash;
+        if (IsP384()) {
+            s << (p384Cert ? *p384Cert : tvrf::Certificate{});
+        } else {
+            s << sig;
+        }
+    }
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        s >> const_cast<Consensus::LLMQType&>(llmqType) >> const_cast<uint256&>(quorumHash) >> const_cast<uint256&>(id) >>
+            const_cast<uint256&>(msgHash);
+        if (IsP384()) {
+            auto cert{std::make_shared<tvrf::Certificate>()};
+            s >> *cert;
+            const_cast<std::shared_ptr<const tvrf::Certificate>&>(p384Cert) = std::move(cert);
+        } else {
+            s >> const_cast<CBLSLazySignature&>(sig);
+        }
+        UpdateHash();
     }
 
     const uint256& GetHash() const
@@ -230,7 +268,7 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pending);
     [[nodiscard]] bool CollectPendingRecoveredSigsToVerify(
         size_t maxUniqueSessions, std::unordered_map<NodeId, std::list<std::shared_ptr<const CRecoveredSig>>>& retSigShares,
-        std::unordered_map<std::pair<Consensus::LLMQType, uint256>, CBLSPublicKey, StaticSaltedHasher>& ret_pubkeys)
+        std::unordered_map<std::pair<Consensus::LLMQType, uint256>, CQuorumCPtr, StaticSaltedHasher>& ret_quorums)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pending);
     // Drop pending (not-yet-verified) recovered sigs queued by this peer (called eagerly by
     // NetSigning::BanNode and finally by PeerManagerImpl::FinalizeNode once a discouraged peer

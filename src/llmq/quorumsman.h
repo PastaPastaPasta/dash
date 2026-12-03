@@ -268,6 +268,14 @@ VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain
                                       int signedAtHeight, const uint256& id, const uint256& msgHash, const CBLSSignature& sig,
                                       int signOffset = SIGN_HEIGHT_OFFSET);
 
+// The same for a quorum type that signs with the P-384 threshold VRF
+VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CQuorumManager& qman,
+                                      const CBlockIndex* pindexStart, const uint256& id, const uint256& msgHash,
+                                      const tvrf::Certificate& cert);
+VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain& active_chain, const CQuorumManager& qman,
+                                      int signedAtHeight, const uint256& id, const uint256& msgHash,
+                                      const tvrf::Certificate& cert, int signOffset = SIGN_HEIGHT_OFFSET);
+
 /**
  * Base class providing the interface used by CQuorumManager and NetQuorum.
  * Both ObserverContext and ActiveContext inherit from this class.

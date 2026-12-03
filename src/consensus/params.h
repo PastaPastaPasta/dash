@@ -212,6 +212,11 @@ struct Params {
     LLMQType llmqTypeInstantSendP384{LLMQType::LLMQ_NONE};
     LLMQType llmqTypePlatformP384{LLMQType::LLMQ_NONE};
     LLMQType llmqTypeMnhfP384{LLMQType::LLMQ_NONE};
+    /** Whether `type` holds the Platform role under either scheme: Evo members only, any number of messages per request. */
+    [[nodiscard]] bool IsPlatformLLMQType(LLMQType type) const
+    {
+        return type != LLMQType::LLMQ_NONE && (type == llmqTypePlatform || type == llmqTypePlatformP384);
+    }
     /**
      * Stages of DEPLOYMENT_P384TVRF, in blocks after its activation height. Operator P-384 keys
      * can be registered from activation. From nP384DkgDelay the P-384 quorum types run their

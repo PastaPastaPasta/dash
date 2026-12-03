@@ -315,7 +315,7 @@ QuorumMembers ComputeQuorumMembers(Consensus::LLMQType llmqType, const CChainPar
                                    const CDeterministicMNList& mn_list, const CBlockIndex* pQuorumBaseBlockIndex,
                                    const llmq::CQuorumSnapshotManager& qsnapman)
 {
-    bool EvoOnly = (chainparams.GetConsensus().llmqTypePlatform == llmqType) &&
+    bool EvoOnly = chainparams.GetConsensus().IsPlatformLLMQType(llmqType) &&
                    DeploymentActiveAfter(pQuorumBaseBlockIndex, chainparams.GetConsensus(), Consensus::DEPLOYMENT_V19);
     const auto& llmq_params_opt = chainparams.GetLLMQ(llmqType);
     assert(llmq_params_opt.has_value());
@@ -740,7 +740,7 @@ std::optional<std::vector<CDeterministicMNCPtr>> ComputeQuorumMembersFromWorkBlo
         // Canonical member selection gates EvoOnly on V19 at the future quorum base block; V19
         // is a buried deployment, so that state is a pure height check even though the block
         // itself is not mined yet.
-        const bool EvoOnly = llmq_params.type == consensus.llmqTypePlatform &&
+        const bool EvoOnly = consensus.IsPlatformLLMQType(llmq_params.type) &&
                              quorumHeight + 1 >= consensus.DeploymentHeight(Consensus::DEPLOYMENT_V19);
         return CalculateQuorum(util_params.m_dmnman.GetListForBlock(pWorkBlockIndex), modifier, llmq_params.size,
                                EvoOnly);

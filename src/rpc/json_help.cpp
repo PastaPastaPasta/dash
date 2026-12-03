@@ -558,8 +558,10 @@ RPCResult CRecoveredSig::GetJsonHelp(const std::string& key, bool optional)
         GetRpcResult("quorumHash"),
         {RPCResult::Type::STR_HEX, "id", "Signing session ID"},
         {RPCResult::Type::STR_HEX, "msgHash", "Hash of message"},
-        {RPCResult::Type::STR_HEX, "sig", "BLS signature recovered"},
-        {RPCResult::Type::STR_HEX, "hash", "Hash of the BLS signature recovered"},
+        {RPCResult::Type::STR_HEX, "sig", "BLS signature recovered, or the certificate of a P-384 quorum"},
+        {RPCResult::Type::STR_HEX, "hash", "Hash of the BLS signature recovered, or of the certificate"},
+        {RPCResult::Type::STR, "scheme", /*optional=*/true, "\"p384tvrf\" for a P-384 quorum. Absent for a BLS quorum."},
+        {RPCResult::Type::STR_HEX, "vrfOutput", /*optional=*/true, "For a P-384 quorum, the value every certificate of this request combines to. A request has many valid certificates and one output."},
     }};
 }
 } // namespace llmq

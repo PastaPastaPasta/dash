@@ -5,6 +5,7 @@
 #include <llmq/net_signing.h>
 
 #include <bls/bls_batchverifier.h>
+#include <llmq/commitment.h>
 #include <llmq/quorums.h>
 #include <llmq/signhash.h>
 #include <llmq/signing.h>
@@ -25,7 +26,7 @@
 #include <unordered_map>
 
 namespace llmq {
-std::vector<CBatchedSigShares> UnserializeBatchedSigShares(DataStream& vRecv)
+std::vector<CBatchedSigShares> UnserializeBatchedSigShares(DataStream& vRecv, bool p384)
 {
     std::vector<CBatchedSigShares> msgs;
     const uint64_t msgs_size{ReadCompactSize(vRecv, /*range_check=*/false)};
@@ -36,8 +37,12 @@ std::vector<CBatchedSigShares> UnserializeBatchedSigShares(DataStream& vRecv)
     size_t total_sigs_count{0};
     while (msgs.size() < msgs_size) {
         msgs.emplace_back();
-        vRecv >> msgs.back();
-        total_sigs_count += msgs.back().sigShares.size();
+        if (p384) {
+            vRecv >> Using<P384BatchedSigSharesFormatter>(msgs.back());
+        } else {
+            vRecv >> msgs.back();
+        }
+        total_sigs_count += msgs.back().Count();
         if (total_sigs_count > MAX_MSGS_TOTAL_BATCHED_SIGS) {
             throw std::ios_base::failure("QBSIGSHARES sig share count too large");
         }
@@ -131,10 +136,10 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
             BanNode(pfrom.GetId());
             return;
         }
-    } else if (msg_type == NetMsgType::QBSIGSHARES) {
+    } else if (msg_type == NetMsgType::QBSIGSHARES || msg_type == NetMsgType::QBP384SHARES) {
         std::vector<CBatchedSigShares> msgs;
         try {
-            msgs = UnserializeBatchedSigShares(vRecv);
+            msgs = UnserializeBatchedSigShares(vRecv, /*p384=*/msg_type == NetMsgType::QBP384SHARES);
         } catch (const std::ios_base::failure& e) {
             LogPrint(BCLog::LLMQ_SIGS, "NetSigning::%s -- rejected %s from peer=%d: %s\n",
                      __func__, msg_type, pfrom.GetId(), e.what());
@@ -227,10 +232,10 @@ bool NetSigning::ProcessPendingRecoveredSigs()
     }
 
     std::unordered_map<NodeId, std::list<std::shared_ptr<const CRecoveredSig>>> recSigsByNode;
-    std::unordered_map<std::pair<Consensus::LLMQType, uint256>, CBLSPublicKey, StaticSaltedHasher> pubkeys;
+    std::unordered_map<std::pair<Consensus::LLMQType, uint256>, CQuorumCPtr, StaticSaltedHasher> quorums;
 
     const size_t nMaxBatchSize{32};
-    bool more_work = m_sig_manager.CollectPendingRecoveredSigsToVerify(nMaxBatchSize, recSigsByNode, pubkeys);
+    bool more_work = m_sig_manager.CollectPendingRecoveredSigsToVerify(nMaxBatchSize, recSigsByNode, quorums);
     if (recSigsByNode.empty()) {
         return false;
     }
@@ -242,14 +247,24 @@ bool NetSigning::ProcessPendingRecoveredSigs()
     size_t verifyCount = 0;
     for (const auto& [nodeId, v] : recSigsByNode) {
         for (const auto& recSig : v) {
+            const auto& quorum = quorums.at(std::make_pair(recSig->getLlmqType(), recSig->getQuorumHash()));
+            if (recSig->IsP384()) {
+                // A certificate is checked on its own, and a peer's first bad one ends its turn
+                verifyCount++;
+                if (recSig->p384Cert == nullptr || !quorum->VerifyP384(recSig->buildSignHash().Get(), *recSig->p384Cert)) {
+                    batchVerifier.badSources.emplace(nodeId);
+                    break;
+                }
+                continue;
+            }
             // we didn't verify the lazy signature until now
             if (!recSig->sig.Get().IsValid()) {
                 batchVerifier.badSources.emplace(nodeId);
                 break;
             }
 
-            const auto& pubkey = pubkeys.at(std::make_pair(recSig->getLlmqType(), recSig->getQuorumHash()));
-            batchVerifier.PushMessage(nodeId, recSig->GetHash(), recSig->buildSignHash().Get(), recSig->sig.Get(), pubkey);
+            batchVerifier.PushMessage(nodeId, recSig->GetHash(), recSig->buildSignHash().Get(), recSig->sig.Get(),
+                                      quorum->qc->quorumPublicKey);
             verifyCount++;
         }
     }
@@ -405,9 +420,24 @@ void NetSigning::ProcessPendingSigShares(
 
     cxxtimer::Timer prepareTimer(true);
     size_t verifyCount = 0;
+    // The hash-to-curve of each P-384 message in this batch, shared by its shares
+    Uint256HashMap<tvrf::MessageContext> p384_contexts;
     for (const auto& [nodeId, v] : sigSharesByNodes) {
         for (const auto& sigShare : v) {
             if (m_sig_manager.HasRecoveredSigForSigning(sigShare.getLlmqType(), sigShare.getId(), sigShare.getMsgHash())) {
+                continue;
+            }
+
+            if (Consensus::IsLLMQTypeP384(sigShare.getLlmqType())) {
+                // A partial evaluation is checked on its own against the member's public share
+                const auto& p384_quorum = quorums.at(std::make_pair(sigShare.getLlmqType(), sigShare.getQuorumHash()));
+                const auto pub_share{p384_quorum->GetP384PubKeyShare(sigShare.getQuorumMember())};
+                const auto& ctx{p384_contexts.try_emplace(sigShare.GetSignHash(), sigShare.GetSignHash()).first->second};
+                verifyCount++;
+                if (sigShare.p384Share == nullptr || !pub_share || !tvrf::VerifyPartial(*pub_share, ctx, *sigShare.p384Share)) {
+                    batchVerifier.badSources.emplace(nodeId);
+                    break;
+                }
                 continue;
             }
 

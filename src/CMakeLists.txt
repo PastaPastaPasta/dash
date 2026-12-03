@@ -385,6 +385,7 @@ add_library(bitcoin_node STATIC EXCLUDE_FROM_ALL
   llmq/net_signing.cpp
   llmq/observer.cpp
   llmq/options_args.cpp
+  llmq/p384_cert.cpp
   llmq/p384_stage.cpp
   llmq/quorumproofs.cpp
   llmq/quorums.cpp

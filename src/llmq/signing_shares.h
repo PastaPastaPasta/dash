@@ -11,12 +11,14 @@
 #include <llmq/params.h>
 #include <llmq/signhash.h>
 #include <llmq/signing.h>
+#include <tvrf/tvrf.h>
 
 #include <random.h>
 #include <saltedhasher.h>
 #include <serialize.h>
 #include <sync.h>
 #include <uint256.h>
+#include <util/check.h>
 #include <util/time.h>
 
 #include <atomic>
@@ -53,6 +55,8 @@ protected:
     uint16_t quorumMember{std::numeric_limits<uint16_t>::max()};
 public:
     CBLSLazySignature sigShare;
+    //! The share of a member of a P-384 quorum, used in place of sigShare
+    std::shared_ptr<const tvrf::PartialEval> p384Share;
 
     SigShareKey key;
 
@@ -65,6 +69,13 @@ public:
                     CSigBase(_llmqType, _quorumHash, _id, _msgHash),
                     quorumMember(_quorumMember),
                     sigShare(_sigShare) {};
+    CSigShare(Consensus::LLMQType _llmqType, const uint256& _quorumHash, const uint256& _id, const uint256& _msgHash,
+              uint16_t _quorumMember, const tvrf::PartialEval& p384_share) :
+        CSigBase(_llmqType, _quorumHash, _id, _msgHash),
+        quorumMember(_quorumMember),
+        p384Share(std::make_shared<const tvrf::PartialEval>(p384_share))
+    {
+    }
 
     // This should only be used for serialization
     CSigShare() = default;
@@ -82,10 +93,28 @@ public:
         return key.first;
     }
 
-    SERIALIZE_METHODS(CSigShare, obj)
+    template <typename Stream>
+    void Serialize(Stream& s) const
     {
-        READWRITE(obj.llmqType, obj.quorumHash, obj.quorumMember, obj.id, obj.msgHash, obj.sigShare);
-        SER_READ(obj, obj.UpdateKey());
+        s << llmqType << quorumHash << quorumMember << id << msgHash;
+        if (Consensus::IsLLMQTypeP384(llmqType)) {
+            s << *Assert(p384Share);
+        } else {
+            s << sigShare;
+        }
+    }
+    template <typename Stream>
+    void Unserialize(Stream& s)
+    {
+        s >> llmqType >> quorumHash >> quorumMember >> id >> msgHash;
+        if (Consensus::IsLLMQTypeP384(llmqType)) {
+            tvrf::PartialEval eval;
+            s >> eval;
+            p384Share = std::make_shared<const tvrf::PartialEval>(eval);
+        } else {
+            s >> sigShare;
+        }
+        UpdateKey();
     }
 };
 
@@ -159,6 +188,8 @@ class CBatchedSigShares
 public:
     uint32_t sessionId{UNINITIALIZED_SESSION_ID};
     std::vector<std::pair<uint16_t, CBLSLazySignature>> sigShares;
+    //! For a session of a P-384 quorum, in place of sigShares. Such a batch travels in QBP384SHARES.
+    std::vector<std::pair<uint16_t, tvrf::PartialEval>> p384Shares;
 
 public:
     SERIALIZE_METHODS(CBatchedSigShares, obj)
@@ -166,7 +197,22 @@ public:
         READWRITE(VARINT(obj.sessionId), LIMITED_VECTOR(obj.sigShares, MAX_MSGS_TOTAL_BATCHED_SIGS));
     }
 
+    [[nodiscard]] size_t Count() const { return sigShares.size() + p384Shares.size(); }
     [[nodiscard]] std::string ToInvString() const;
+};
+
+//! The wire form of a CBatchedSigShares in QBP384SHARES
+struct P384BatchedSigSharesFormatter {
+    template <typename Stream>
+    void Ser(Stream& s, const CBatchedSigShares& batch)
+    {
+        s << VARINT(batch.sessionId) << batch.p384Shares;
+    }
+    template <typename Stream>
+    void Unser(Stream& s, CBatchedSigShares& batch)
+    {
+        s >> VARINT(batch.sessionId) >> LIMITED_VECTOR(batch.p384Shares, MAX_MSGS_TOTAL_BATCHED_SIGS);
+    }
 };
 
 /**
@@ -561,6 +607,10 @@ private:
     bool GetSessionInfoByRecvId(NodeId nodeId, uint32_t sessionId, CSigSharesNodeState::SessionInfo& retInfo)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
     static CSigShare RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, CBLSLazySignature>& in);
+    static CSigShare RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::PartialEval>& in);
+    std::shared_ptr<CRecoveredSig> TryRecoverP384Sig(const CQuorum& quorum, const uint256& id, const uint256& msgHash)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    std::optional<CSigShare> CreateP384SigShare(const CQuorum& quorum, const uint256& id, const uint256& msgHash) const;
     bool TryAddPendingIncomingSigShare(NodeId nodeId, CSigSharesNodeState& nodeState, const CSigShare& sigShare)
         EXCLUSIVE_LOCKS_REQUIRED(cs);
 

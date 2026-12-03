@@ -947,6 +947,21 @@ VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CQuoru
     return ret ? VerifyRecSigStatus::Valid : VerifyRecSigStatus::Invalid;
 }
 
+VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CQuorumManager& qman,
+                                      const CBlockIndex* pindexStart, const uint256& id, const uint256& msgHash,
+                                      const tvrf::Certificate& cert)
+{
+    const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
+    assert(llmq_params_opt.has_value());
+    auto quorum = SelectQuorumForSigning(llmq_params_opt.value(), qman, id, pindexStart);
+    if (!quorum) {
+        return VerifyRecSigStatus::NoQuorum;
+    }
+
+    SignHash signHash{llmqType, quorum->qc->quorumHash, id, msgHash};
+    return quorum->VerifyP384(signHash.Get(), cert) ? VerifyRecSigStatus::Valid : VerifyRecSigStatus::Invalid;
+}
+
 std::optional<CFinalCommitment> SelectCommitmentForSigning(const Consensus::LLMQParams& llmq_params, const CQuorumManager& qman,
                                                            const uint256& selectionHash, const CBlockIndex* pindexStart)
 {
@@ -965,5 +980,13 @@ VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain
 {
     const CBlockIndex* pindexStart = WITH_LOCK(::cs_main, return SelectQuorumForSigningStartBlock(active_chain, signedAtHeight, signOffset));
     return VerifyRecoveredSig(llmqType, qman, pindexStart, id, msgHash, sig);
+}
+
+VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain& active_chain, const CQuorumManager& qman,
+                                      int signedAtHeight, const uint256& id, const uint256& msgHash,
+                                      const tvrf::Certificate& cert, const int signOffset)
+{
+    const CBlockIndex* pindexStart = WITH_LOCK(::cs_main, return SelectQuorumForSigningStartBlock(active_chain, signedAtHeight, signOffset));
+    return VerifyRecoveredSig(llmqType, qman, pindexStart, id, msgHash, cert);
 }
 } // namespace llmq

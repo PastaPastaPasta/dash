@@ -564,7 +564,7 @@ static UniValue quorum_sign_helper(const JSONRPCRequest& request, Consensus::LLM
     if (fSubmit) {
         // Platform re-signs expired withdrawals under the same request id with a new message
         // hash, so platform-type sessions must not refuse a changed message
-        const bool allow_diff_msghash{llmqType == Params().GetConsensus().llmqTypePlatform};
+        const bool allow_diff_msghash{Params().GetConsensus().IsPlatformLLMQType(llmqType)};
         return CHECK_NONFATAL(node.active_ctx)
             ->shareman->AsyncSignIfMember(llmqType, id, msgHash, quorumHash, /*allowReSign=*/false,
                                           /*allowDiffMsgHashSigning=*/allow_diff_msghash);
@@ -584,7 +584,7 @@ static UniValue quorum_sign_helper(const JSONRPCRequest& request, Consensus::LLM
 
         auto sigShare = CHECK_NONFATAL(node.active_ctx)->shareman->CreateSigShare(*pQuorum, id, msgHash);
 
-        if (!sigShare.has_value() || !sigShare->sigShare.Get().IsValid()) {
+        if (!sigShare.has_value() || !(sigShare->p384Share || sigShare->sigShare.Get().IsValid())) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "failed to create sigShare");
         }
 
@@ -595,7 +595,13 @@ static UniValue quorum_sign_helper(const JSONRPCRequest& request, Consensus::LLM
         obj.pushKV("id", id.ToString());
         obj.pushKV("msgHash", msgHash.ToString());
         obj.pushKV("signHash", sigShare->GetSignHash().ToString());
-        obj.pushKV("signature", sigShare->sigShare.Get().ToString());
+        if (sigShare->p384Share) {
+            DataStream share_bytes{};
+            share_bytes << *sigShare->p384Share;
+            obj.pushKV("signature", HexStr(share_bytes));
+        } else {
+            obj.pushKV("signature", sigShare->sigShare.Get().ToString());
+        }
 
         return obj;
     }
@@ -612,7 +618,7 @@ const RPCResults quorum_sign_result{
             {RPCResult::Type::STR_HEX, "id", "Request ID"},
             {RPCResult::Type::STR_HEX, "msgHash", "Hash of message"},
             {RPCResult::Type::STR_HEX, "signHash", "Hash of signature"},
-            {RPCResult::Type::STR_HEX, "signature", "Hex encoded signature"},
+            {RPCResult::Type::STR_HEX, "signature", "Hex encoded signature share, or the partial evaluation of a member of a P-384 quorum"},
         },
     },
 };
@@ -669,8 +675,25 @@ static RPCHelpMan quorum_platformsign()
     };
 }
 
+//! A P-384 quorum's certificate from its hex serialisation, or nothing if it is not exactly one certificate
+static std::optional<tvrf::Certificate> ParseP384Certificate(const std::string& hex)
+{
+    const auto bytes{TryParseHex<uint8_t>(hex)};
+    if (!bytes) return std::nullopt;
+    try {
+        DataStream stream{*bytes};
+        tvrf::Certificate cert;
+        stream >> cert;
+        if (!stream.empty()) return std::nullopt;
+        return cert;
+    } catch (const std::ios_base::failure&) {
+        return std::nullopt;
+    }
+}
+
+template <typename Sig>
 static bool VerifyRecoveredSigLatestQuorums(const Consensus::LLMQParams& llmq_params, const CChain& active_chain, const llmq::CQuorumManager& qman,
-                                            int signHeight, const uint256& id, const uint256& msgHash, const CBLSSignature& sig)
+                                            int signHeight, const uint256& id, const uint256& msgHash, const Sig& sig)
 {
     // First check against the current active set, if it fails check against the last active set
     for (int signOffset : {0, llmq_params.dkgInterval}) {
@@ -689,7 +712,7 @@ static RPCHelpMan quorum_verify()
             {"llmqType", RPCArg::Type::NUM, RPCArg::Optional::NO, "LLMQ type."},
             {"id", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Request id."},
             {"msgHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "Message hash."},
-            {"signature", RPCArg::Type::STR, RPCArg::Optional::NO, "Quorum signature to verify."},
+            {"signature", RPCArg::Type::STR, RPCArg::Optional::NO, "Quorum signature to verify. For a P-384 quorum type, the certificate."},
             {"quorumHash", RPCArg::Type::STR_HEX, RPCArg::Default{""},
                 "The quorum identifier.\n"
                 "Set to \"\" if you want to specify signHeight instead."},
@@ -711,6 +734,23 @@ static RPCHelpMan quorum_verify()
 
     const uint256 id(ParseHashV(request.params[1], "id"));
     const uint256 msgHash(ParseHashV(request.params[2], "msgHash"));
+
+    if (Consensus::IsLLMQTypeP384(llmqType)) {
+        const auto cert{ParseP384Certificate(request.params[3].get_str())};
+        if (!cert) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid signature format");
+        }
+        if (request.params[4].isNull() || (request.params[4].get_str().empty() && !request.params[5].isNull())) {
+            const int sign_height{request.params[5].isNull() ? -1 : request.params[5].getInt<int>()};
+            const CChain& active_chain = *WITH_LOCK(::cs_main, return &chainman.ActiveChain());
+            return VerifyRecoveredSigLatestQuorums(*llmq_params_opt, active_chain, *EnsureActiveEvo(node).qman, sign_height, id, msgHash, *cert);
+        }
+        const auto quorum{EnsureActiveEvo(node).qman->GetQuorum(llmqType, ParseHashV(request.params[4], "quorumHash"))};
+        if (!quorum) {
+            throw JSONRPCError(RPC_INVALID_PARAMETER, "quorum not found");
+        }
+        return quorum->VerifyP384(llmq::SignHash{llmqType, quorum->qc->quorumHash, id, msgHash}.Get(), *cert);
+    }
 
     CBLSSignature sig;
     if (!sig.SetHexStr(request.params[3].get_str())) {

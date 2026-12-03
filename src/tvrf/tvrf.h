@@ -160,6 +160,7 @@ class QuorumKey
 {
     const std::vector<Point> m_vvec;
     const size_t m_members;
+    const uint256 m_id;
     mutable Mutex m_mutex;
     mutable std::vector<std::optional<Point>> m_shares GUARDED_BY(m_mutex);
 
@@ -172,6 +173,8 @@ public:
     const std::vector<Point>& VerificationVector() const { return m_vvec; }
     /** The quorum public key V_0. */
     const Point& PublicKey() const { return m_vvec.front(); }
+    /** A hash of the verification vector and the member count, which fix every public share. */
+    const uint256& Id() const { return m_id; }
     /** Y_i for member `index`, which must be below Members(). */
     Point PublicShare(size_t index) const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 };

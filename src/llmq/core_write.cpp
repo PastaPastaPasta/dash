@@ -123,6 +123,17 @@ UniValue CRecoveredSig::ToJson() const
     ret.pushKV("quorumHash", quorumHash.ToString());
     ret.pushKV("id", id.ToString());
     ret.pushKV("msgHash", msgHash.ToString());
+    if (IsP384()) {
+        const tvrf::Certificate cert{p384Cert ? *p384Cert : tvrf::Certificate{}};
+        DataStream cert_bytes{};
+        cert_bytes << cert;
+        const auto vrf_output{tvrf::Combine(cert)};
+        ret.pushKV("sig", HexStr(cert_bytes));
+        ret.pushKV("hash", Hash(cert_bytes).ToString());
+        ret.pushKV("scheme", "p384tvrf");
+        ret.pushKV("vrfOutput", vrf_output ? vrf_output->ToString() : "");
+        return ret;
+    }
     ret.pushKV("sig", sig.Get().ToString());
     ret.pushKV("hash", sig.Get().GetHash().ToString());
     return ret;

@@ -160,7 +160,11 @@ size_t CertificateSize(size_t members, size_t threshold)
     return GetSizeOfCompactSize(members) + (members + 7) / 8 + threshold * PartialEval::SIZE;
 }
 
-QuorumKey::QuorumKey(std::vector<Point> vvec, size_t members) : m_vvec{std::move(vvec)}, m_members{members}, m_shares(members)
+QuorumKey::QuorumKey(std::vector<Point> vvec, size_t members) :
+    m_vvec{std::move(vvec)},
+    m_members{members},
+    m_id{(HashWriter{} << HashVerificationVector(m_vvec) << uint64_t{m_members}).GetHash()},
+    m_shares(members)
 {
     assert(!m_vvec.empty() && m_members <= MAX_MEMBERS);
 }
