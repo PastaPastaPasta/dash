@@ -25,7 +25,8 @@ bool CProUpAttTx::IsTriviallyValid(TxValidationState& state) const
     if (authType != AUTH_OPERATOR && authType != AUTH_ATTESTATION_KEY) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-type");
     }
-    if (authType == AUTH_OPERATOR && vchAuthSig.size() != CBLSSignature::SerSize) {
+    // The size of a rotation signature depends on the key it replaces: only its absence is known here.
+    if (authType == AUTH_OPERATOR ? vchAuthSig.size() != CBLSSignature::SerSize : vchAuthSig.empty()) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-size");
     }
     return true;

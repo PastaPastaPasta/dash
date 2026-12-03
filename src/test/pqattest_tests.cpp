@@ -1,0 +1,866 @@
+// Copyright (c) 2026 The Dash Core developers
+// Distributed under the MIT software license, see the accompanying
+// file COPYING or http://www.opensource.org/licenses/mit-license.php.
+
+#include <chainparams.h>
+#include <consensus/validation.h>
+#include <evo/deterministicmns.h>
+#include <evo/dmnstate.h>
+#include <evo/netinfo.h>
+#include <evo/simplifiedmns.h>
+#include <hash.h>
+#include <net.h>
+#include <node/protocol_version.h>
+#include <pqattest/attkey.h>
+#include <pqattest/certificate.h>
+#include <pqattest/keystore.h>
+#include <pqattest/params.h>
+#include <pqattest/protx.h>
+#include <pqattest/quorum.h>
+#include <pqattest/registration.h>
+#include <protocol_ser_params.h>
+#include <streams.h>
+#include <test/util/setup_common.h>
+#include <util/chaintype.h>
+#include <util/fs.h>
+
+#include <boost/test/unit_test.hpp>
+
+#include <algorithm>
+#include <memory>
+#include <set>
+#include <string>
+#include <vector>
+
+using namespace pqattest;
+
+namespace {
+constexpr int XMSS_TEST_HEIGHT{10};
+const uint256 CHAIN_ID{uint256S("c0ffee")};
+
+uint256 TestHash(uint32_t n) { return (HashWriter{} << std::string{"pqattest_tests"} << n).GetHash(); }
+
+struct TestKey {
+    std::unique_ptr<SigningKey> signer;
+    CAttestationKey registered;
+};
+
+TestKey MakeKey(const fs::path& root, Scheme scheme, int index, int32_t start_height = 0)
+{
+    const SecureVector seed(scheme == Scheme::XMSS ? xmss::SEED_SIZE : mldsa65::SEED_SIZE, static_cast<uint8_t>(index + 1));
+    std::string error;
+    auto signer{SigningKey::GenerateFromSeed(root / fs::u8path(strprintf("key-%d-%d", static_cast<int>(scheme), index)), scheme,
+                                             XMSS_TEST_HEIGHT, seed, /*threads=*/2, error)};
+    BOOST_REQUIRE_MESSAGE(signer, error);
+    CAttestationKey registered{static_cast<uint8_t>(scheme), scheme == Scheme::XMSS ? start_height : 0, signer->PubKey()};
+    BOOST_REQUIRE(registered.IsWellFormed());
+    return {std::move(signer), std::move(registered)};
+}
+
+std::vector<uint8_t> Attest(TestKey& key, int32_t height, const uint256& block_hash, const uint256& chain_id = CHAIN_ID)
+{
+    std::vector<uint8_t> sig;
+    BOOST_REQUIRE_EQUAL(SignErrorString(key.signer->SignAttestation(key.registered, chain_id, height, block_hash, sig)),
+                        "ok");
+    return sig;
+}
+
+Quorum MakeQuorum(const Consensus::PQQuorumParams& params, Scheme scheme, int cycle_height,
+                  const std::vector<TestKey>& keys)
+{
+    Quorum quorum;
+    quorum.params = params;
+    quorum.scheme = static_cast<uint8_t>(scheme);
+    quorum.cycleHeight = cycle_height;
+    for (size_t i = 0; i < keys.size(); ++i) {
+        auto dmn{std::make_shared<CDeterministicMN>(i)};
+        dmn->proTxHash = TestHash(1000 + i);
+        dmn->pdmnState = std::make_shared<CDeterministicMNState>();
+        quorum.members.push_back({dmn, std::make_shared<const CAttestationKey>(keys[i].registered)});
+    }
+    return quorum;
+}
+
+CChainLockCert MakeCert(const Quorum& quorum, std::vector<TestKey>& keys, const std::vector<int>& signer_indexes,
+                        int32_t height, const uint256& block_hash)
+{
+    CChainLockCert cert;
+    cert.scheme = quorum.scheme;
+    cert.nHeight = height;
+    cert.blockHash = block_hash;
+    cert.signers.assign(quorum.members.size(), false);
+    for (const int index : signer_indexes) {
+        cert.signers[index] = true;
+        cert.sigs.push_back(Attest(keys[index], height, block_hash));
+    }
+    return cert;
+}
+
+template <typename T>
+std::vector<uint8_t> Ser(const T& obj)
+{
+    DataStream stream{};
+    stream << obj;
+    const auto bytes{MakeUCharSpan(stream)};
+    return {bytes.begin(), bytes.end()};
+}
+
+template <typename T>
+bool Deserializes(Span<const uint8_t> bytes)
+{
+    try {
+        DataStream stream{bytes};
+        T obj;
+        stream >> obj;
+        return stream.empty();
+    } catch (const std::ios_base::failure&) {
+        return false;
+    }
+}
+} // namespace
+
+BOOST_FIXTURE_TEST_SUITE(pqattest_tests, BasicTestingSetup)
+
+BOOST_AUTO_TEST_CASE(attestation_key_rules)
+{
+    const std::vector<uint8_t> mldsa_pub(mldsa65::PUBKEY_SIZE, 0x11);
+    BOOST_CHECK(CAttestationKey(1, 0, mldsa_pub).IsWellFormed());
+    BOOST_CHECK(!CAttestationKey(1, 1, mldsa_pub).IsWellFormed());
+    BOOST_CHECK(!CAttestationKey(1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE - 1, 0x11)).IsWellFormed());
+    BOOST_CHECK(!CAttestationKey(0, 0, mldsa_pub).IsWellFormed());
+    BOOST_CHECK(!CAttestationKey(3, 0, mldsa_pub).IsWellFormed());
+    BOOST_CHECK(!CAttestationKey().IsWellFormed());
+    BOOST_CHECK(CAttestationKey().IsNull());
+
+    const CAttestationKey mldsa{1, 0, mldsa_pub};
+    BOOST_CHECK(!mldsa.XmssHeight());
+    BOOST_CHECK_EQUAL(mldsa.SignatureSize(), mldsa65::SIG_SIZE);
+    BOOST_CHECK(mldsa.CoversHeights(0, std::numeric_limits<int>::max()));
+    BOOST_CHECK(!mldsa.LeafForHeight(5));
+
+    for (const int height : {10, 16, 20}) {
+        std::vector<uint8_t> pub(xmss::PUBKEY_SIZE, 0x22);
+        const uint32_t oid{*xmss::OidForHeight(height)};
+        pub[0] = 0;
+        pub[1] = 0;
+        pub[2] = 0;
+        pub[3] = static_cast<uint8_t>(oid);
+        const CAttestationKey key{2, 1000, pub};
+        BOOST_REQUIRE(key.IsWellFormed());
+        BOOST_CHECK_EQUAL(*key.XmssHeight(), height);
+        BOOST_CHECK_EQUAL(key.SignatureSize(), xmss::SigSize(height));
+        const int64_t heights{(int64_t{1} << height) - XMSS_MANAGEMENT_LEAVES};
+        BOOST_CHECK_EQUAL(key.LastHeight(), 1000 + heights - 1);
+        BOOST_CHECK(!key.LeafForHeight(999));
+        BOOST_CHECK_EQUAL(*key.LeafForHeight(1000), XMSS_MANAGEMENT_LEAVES);
+        BOOST_CHECK_EQUAL(*key.LeafForHeight(static_cast<int>(key.LastHeight())), (uint32_t{1} << height) - 1);
+        BOOST_CHECK(!key.LeafForHeight(static_cast<int>(key.LastHeight()) + 1));
+        BOOST_CHECK(key.CoversHeights(1000, static_cast<int>(key.LastHeight())));
+        BOOST_CHECK(!key.CoversHeights(999, 1000));
+        BOOST_CHECK(!key.CoversHeights(1000, static_cast<int>(key.LastHeight()) + 1));
+
+        BOOST_CHECK(!CAttestationKey(2, -1, pub).IsWellFormed());
+        // The start height is where the key is used, not what the key is.
+        BOOST_CHECK(CAttestationKey(2, 5, pub).GetId() == key.GetId());
+        BOOST_CHECK(CAttestationKey(2, 5, pub) != key);
+        pub[3] = 0x7f;
+        BOOST_CHECK(!CAttestationKey(2, 1000, pub).IsWellFormed());
+    }
+    // A key near the end of the height range must not overflow.
+    std::vector<uint8_t> pub(xmss::PUBKEY_SIZE, 0x22);
+    pub[0] = pub[1] = pub[2] = 0;
+    pub[3] = static_cast<uint8_t>(*xmss::OidForHeight(20));
+    const CAttestationKey late{2, std::numeric_limits<int32_t>::max() - 5, pub};
+    BOOST_CHECK(late.IsWellFormed());
+    BOOST_CHECK(late.CoversHeights(std::numeric_limits<int32_t>::max() - 5, std::numeric_limits<int32_t>::max()));
+    BOOST_CHECK_EQUAL(*late.LeafForHeight(std::numeric_limits<int32_t>::max()), XMSS_MANAGEMENT_LEAVES + 5);
+
+    // The same bytes under another scheme are another key.
+    BOOST_CHECK(CAttestationKey(1, 0, mldsa_pub).GetId() != CAttestationKey(2, 0, mldsa_pub).GetId());
+}
+
+BOOST_AUTO_TEST_CASE(attestation_key_serialization)
+{
+    const CAttestationKey mldsa{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)};
+    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
+    xmss_pub[3] = 1;
+    const CAttestationKey xmss_key{2, 77, xmss_pub};
+
+    for (const auto& key : {mldsa, xmss_key}) {
+        const auto bytes{Ser(key)};
+        DataStream stream{bytes};
+        CAttestationKey read;
+        stream >> read;
+        BOOST_CHECK(read == key);
+        BOOST_CHECK(read.GetId() == key.GetId());
+        for (size_t cut = 0; cut < bytes.size(); cut += 97) {
+            BOOST_CHECK(!Deserializes<CAttestationKey>(Span{bytes}.first(cut)));
+        }
+    }
+    // A public key longer than any scheme has is refused before it is read.
+    DataStream oversized{};
+    oversized << uint8_t{1} << int32_t{0};
+    WriteCompactSize(oversized, MAX_PUBKEY_SIZE + 1);
+    oversized << std::vector<uint8_t>(MAX_PUBKEY_SIZE + 1, 0);
+    BOOST_CHECK(!Deserializes<CAttestationKey>(MakeUCharSpan(oversized)));
+    DataStream huge{};
+    huge << uint8_t{1} << int32_t{0};
+    WriteCompactSize(huge, uint64_t{1} << 31);
+    BOOST_CHECK(!Deserializes<CAttestationKey>(MakeUCharSpan(huge)));
+
+    CAttestationKeySet set;
+    BOOST_CHECK(set.empty());
+    set.Set(xmss_key);
+    set.Set(mldsa);
+    BOOST_REQUIRE_EQUAL(set.size(), 2U);
+    BOOST_CHECK_EQUAL(set.Keys()[0]->SchemeByte(), 1);
+    BOOST_CHECK_EQUAL(set.Keys()[1]->SchemeByte(), 2);
+    BOOST_CHECK(*set.Get(2) == xmss_key);
+    BOOST_CHECK(set.Get(3) == nullptr);
+    const CAttestationKey replacement{2, 99, xmss_pub};
+    set.Set(replacement);
+    BOOST_REQUIRE_EQUAL(set.size(), 2U);
+    BOOST_CHECK(*set.Get(2) == replacement);
+
+    const auto set_bytes{Ser(set)};
+    DataStream stream{set_bytes};
+    CAttestationKeySet read;
+    stream >> read;
+    BOOST_CHECK(read == set);
+
+    // One encoding per set: neither reordered, nor with a scheme twice, nor more than MAX_KEYS.
+    DataStream reordered{};
+    WriteCompactSize(reordered, 2);
+    reordered << xmss_key << mldsa;
+    BOOST_CHECK(!Deserializes<CAttestationKeySet>(MakeUCharSpan(reordered)));
+    DataStream repeated{};
+    WriteCompactSize(repeated, 2);
+    repeated << mldsa << mldsa;
+    BOOST_CHECK(!Deserializes<CAttestationKeySet>(MakeUCharSpan(repeated)));
+    DataStream many{};
+    WriteCompactSize(many, CAttestationKeySet::MAX_KEYS + 1);
+    for (uint8_t scheme = 1; scheme <= CAttestationKeySet::MAX_KEYS + 1; ++scheme) {
+        many << CAttestationKey{scheme, 0, {}};
+    }
+    BOOST_CHECK(!Deserializes<CAttestationKeySet>(MakeUCharSpan(many)));
+}
+
+BOOST_AUTO_TEST_CASE(signed_messages_are_domain_separated)
+{
+    const uint256 a{TestHash(1)}, b{TestHash(2)}, c{TestHash(3)};
+    const CAttestationKey key{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)};
+    const CAttestationKey other_key{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x12)};
+
+    std::set<uint256> hashes;
+    const auto distinct = [&](const uint256& hash) { BOOST_CHECK(hashes.insert(hash).second); };
+    distinct(AttestationHash(a, 7, b));
+    distinct(AttestationHash(c, 7, b));
+    distinct(AttestationHash(a, 8, b));
+    distinct(AttestationHash(a, 7, c));
+    distinct(PopHash(a, b, key));
+    distinct(PopHash(c, b, key));
+    distinct(PopHash(a, c, key));
+    distinct(PopHash(a, b, other_key));
+    distinct(RotateHash(a, b, key.GetId(), other_key));
+    distinct(RotateHash(c, b, key.GetId(), other_key));
+    distinct(RotateHash(a, c, key.GetId(), other_key));
+    distinct(RotateHash(a, b, other_key.GetId(), other_key));
+    distinct(RotateHash(a, b, key.GetId(), key));
+    distinct(DomainSignHash(a, "platform/vote", b, c));
+    distinct(DomainSignHash(c, "platform/vote", b, c));
+    distinct(DomainSignHash(a, "platform/votf", b, c));
+    distinct(DomainSignHash(a, "platform/vote", c, c));
+    distinct(DomainSignHash(a, "platform/vote", b, b));
+    // A domain cannot be chosen so that it collides with the fixed messages.
+    distinct(DomainSignHash(a, "DashPQCL/attest/v1", b, c));
+
+    // The start height of an XMSS key decides its leaves, so both proofs bind it.
+    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
+    xmss_pub[3] = 1;
+    distinct(PopHash(a, b, CAttestationKey{2, 100, xmss_pub}));
+    distinct(PopHash(a, b, CAttestationKey{2, 101, xmss_pub}));
+    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 100, xmss_pub}));
+    distinct(RotateHash(a, b, key.GetId(), CAttestationKey{2, 101, xmss_pub}));
+
+    BOOST_CHECK(ChainId(Params().GetConsensus()) == Params().GenesisBlock().GetHash());
+    const auto regtest{CreateChainParams(ArgsManager{}, ChainType::REGTEST)};
+    BOOST_CHECK(ChainId(regtest->GetConsensus()) == regtest->GenesisBlock().GetHash());
+    BOOST_CHECK(ChainId(regtest->GetConsensus()) != ChainId(Params().GetConsensus()));
+}
+
+BOOST_AUTO_TEST_CASE(signature_rules_per_scheme)
+{
+    const fs::path root{m_args.GetDataDirBase() / "pqattest_signature_rules"};
+    const uint256 block{TestHash(10)}, other_block{TestHash(11)};
+
+    for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
+        TestKey key{MakeKey(root, scheme, 0, /*start_height=*/500)};
+        const auto sig{Attest(key, 600, block)};
+        BOOST_CHECK_EQUAL(sig.size(), key.registered.SignatureSize());
+        BOOST_CHECK(VerifyAttestation(key.registered, CHAIN_ID, 600, block, sig));
+        BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 601, block, sig));
+        BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, other_block, sig));
+        BOOST_CHECK(!VerifyAttestation(key.registered, TestHash(12), 600, block, sig));
+        auto bad{sig};
+        bad.back() ^= 1;
+        BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, block, bad));
+        bad = sig;
+        bad.pop_back();
+        BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, block, bad));
+        BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, block, {}));
+
+        // An attestation is not a management or a domain signature, and the reverse.
+        const uint256 attest_msg{AttestationHash(CHAIN_ID, 600, block)};
+        BOOST_CHECK(!VerifyDomainSignature(key.registered, DomainSignHash(CHAIN_ID, "x", attest_msg, attest_msg), sig));
+        const uint256 pop{PopHash(CHAIN_ID, TestHash(13), key.registered)};
+        std::vector<uint8_t> pop_sig;
+        BOOST_REQUIRE(key.signer->SignManagement(pop, pop_sig) == SignError::OK);
+        BOOST_CHECK(VerifyManagement(key.registered, pop, pop_sig));
+        BOOST_CHECK(!VerifyManagement(key.registered, PopHash(CHAIN_ID, TestHash(14), key.registered), pop_sig));
+
+        const uint256 domain_msg{DomainSignHash(CHAIN_ID, "platform/vote", TestHash(15), TestHash(16))};
+        std::vector<uint8_t> domain_sig;
+        if (scheme == Scheme::MLDSA65) {
+            BOOST_REQUIRE(key.signer->SignDomain(domain_msg, domain_sig) == SignError::OK);
+            BOOST_CHECK(VerifyDomainSignature(key.registered, domain_msg, domain_sig));
+            BOOST_CHECK(!VerifyDomainSignature(key.registered, attest_msg, domain_sig));
+        } else {
+            BOOST_CHECK(key.signer->SignDomain(domain_msg, domain_sig) == SignError::UNSUPPORTED);
+            BOOST_CHECK(!VerifyDomainSignature(key.registered, attest_msg, sig));
+
+            // The leaf is part of the statement: the same key registered from another start
+            // height binds this signature's leaf to another block height.
+            const CAttestationKey shifted{2, 499, key.registered.PubKey()};
+            BOOST_CHECK(!VerifyAttestation(shifted, CHAIN_ID, 600, block, sig));
+            BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), *key.registered.LeafForHeight(600));
+            // A management leaf cannot attest, an attestation leaf cannot manage.
+            BOOST_CHECK(xmss::Verify(key.registered.PubKey(), Span{attest_msg.begin(), 32}, sig));
+            BOOST_CHECK(!VerifyManagement(key.registered, attest_msg, sig));
+            BOOST_CHECK_LT(*xmss::LeafIndex(pop_sig), XMSS_MANAGEMENT_LEAVES);
+            BOOST_CHECK(!VerifyAttestation(key.registered, CHAIN_ID, 600, block, pop_sig));
+        }
+    }
+}
+
+BOOST_AUTO_TEST_CASE(certificate_serialization)
+{
+    CChainLockCert cert;
+    cert.scheme = 2;
+    cert.nHeight = 123456;
+    cert.blockHash = TestHash(20);
+    cert.signers = {true, false, true, true, false, false, false, false, true};
+    cert.sigs = {std::vector<uint8_t>(2500, 1), std::vector<uint8_t>(2500, 2), std::vector<uint8_t>(2500, 3),
+                 std::vector<uint8_t>(2500, 4)};
+    const auto bytes{Ser(cert)};
+    BOOST_CHECK_EQUAL(bytes.size(), 1U + 1 + 4 + 32 + 1 + 2 + 4 * (3 + 2500));
+    BOOST_CHECK_LE(bytes.size(), MaxCertificateSize(9));
+    BOOST_CHECK_EQUAL(bytes[38], 9);
+    BOOST_CHECK_EQUAL(bytes[39], 0x0d);
+    BOOST_CHECK_EQUAL(bytes[40], 0x01);
+
+    DataStream stream{bytes};
+    CChainLockCert read;
+    stream >> read;
+    BOOST_CHECK(stream.empty());
+    BOOST_CHECK(read.GetHash() == cert.GetHash());
+    BOOST_CHECK(read.signers == cert.signers);
+    BOOST_CHECK(read.sigs == cert.sigs);
+    BOOST_CHECK_EQUAL(read.CountSigners(), 4U);
+
+    for (size_t cut = 0; cut < bytes.size(); cut += 61) {
+        BOOST_CHECK(!Deserializes<CChainLockCert>(Span{bytes}.first(cut)));
+    }
+    BOOST_CHECK(!Deserializes<CChainLockCert>(Span{bytes}.first(bytes.size() - 1)));
+    auto trailing{bytes};
+    trailing.push_back(0);
+    BOOST_CHECK(!Deserializes<CChainLockCert>(trailing));
+
+    auto mutated{bytes};
+    mutated[0] = 2; // unknown version
+    BOOST_CHECK(!Deserializes<CChainLockCert>(mutated));
+    mutated = bytes;
+    mutated[40] = 0x03; // a signer bit beyond the member count
+    BOOST_CHECK(!Deserializes<CChainLockCert>(mutated));
+    mutated = bytes;
+    mutated[40] = 0x00; // one signer less than signatures follow
+    BOOST_CHECK(!Deserializes<CChainLockCert>(mutated));
+
+    // Neither the member count nor a signature length can make the reader allocate much.
+    DataStream too_many{};
+    too_many << uint8_t{1} << uint8_t{2} << int32_t{1} << uint256{};
+    WriteCompactSize(too_many, Consensus::MAX_PQ_QUORUM_SIZE + 1);
+    too_many << std::vector<uint8_t>(64, 0);
+    BOOST_CHECK(!Deserializes<CChainLockCert>(MakeUCharSpan(too_many)));
+    DataStream long_sig{};
+    long_sig << uint8_t{1} << uint8_t{2} << int32_t{1} << uint256{};
+    WriteCompactSize(long_sig, 1);
+    long_sig << uint8_t{1};
+    WriteCompactSize(long_sig, MAX_SIGNATURE_SIZE + 1);
+    long_sig << std::vector<uint8_t>(MAX_SIGNATURE_SIZE + 1, 0);
+    BOOST_CHECK(!Deserializes<CChainLockCert>(MakeUCharSpan(long_sig)));
+
+    // The largest certificate a quorum of the largest size can have fits the bound.
+    CChainLockCert full;
+    full.scheme = 1;
+    full.signers.assign(Consensus::MAX_PQ_QUORUM_SIZE, true);
+    full.sigs.assign(Consensus::MAX_PQ_QUORUM_SIZE, std::vector<uint8_t>(MAX_SIGNATURE_SIZE, 0));
+    BOOST_CHECK_LE(::GetSerializeSize(full), MaxCertificateSize(Consensus::MAX_PQ_QUORUM_SIZE));
+    BOOST_CHECK_LT(MaxCertificateSize(Consensus::MAX_PQ_QUORUM_SIZE), size_t{MAX_PROTOCOL_MESSAGE_LENGTH});
+
+    CAttestation attestation;
+    attestation.nHeight = 9;
+    attestation.blockHash = TestHash(21);
+    attestation.proTxHash = TestHash(22);
+    attestation.scheme = 1;
+    attestation.vchSig.assign(mldsa65::SIG_SIZE, 7);
+    const auto att_bytes{Ser(attestation)};
+    BOOST_CHECK_EQUAL(att_bytes.size(), 4U + 32 + 32 + 1 + 3 + mldsa65::SIG_SIZE);
+    BOOST_CHECK(Deserializes<CAttestation>(att_bytes));
+    BOOST_CHECK(!Deserializes<CAttestation>(Span{att_bytes}.first(att_bytes.size() - 1)));
+    DataStream long_att{};
+    long_att << int32_t{9} << uint256{} << uint256{} << uint8_t{1};
+    WriteCompactSize(long_att, MAX_SIGNATURE_SIZE + 1);
+    long_att << std::vector<uint8_t>(MAX_SIGNATURE_SIZE + 1, 0);
+    BOOST_CHECK(!Deserializes<CAttestation>(MakeUCharSpan(long_att)));
+}
+
+BOOST_AUTO_TEST_CASE(certificate_verification)
+{
+    const fs::path root{m_args.GetDataDirBase() / "pqattest_certificate"};
+    const Consensus::PQQuorumParams params{Consensus::LLMQType::LLMQ_PQ_TEST, "test", /*size=*/5, /*threshold=*/4,
+                                           /*cycleLength=*/8, 4, false};
+    const uint256 block{TestHash(30)};
+    constexpr int CYCLE{704};
+    constexpr int HEIGHT{706};
+
+    for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
+        std::vector<TestKey> keys;
+        for (int i = 0; i < params.size; ++i) keys.push_back(MakeKey(root, scheme, i, /*start_height=*/700));
+        const Quorum quorum{MakeQuorum(params, scheme, CYCLE, keys)};
+        const auto verify = [&](const CChainLockCert& cert) {
+            return CertErrorString(VerifyCertificate(cert, quorum, CHAIN_ID));
+        };
+
+        const CChainLockCert good{MakeCert(quorum, keys, {0, 1, 3, 4}, HEIGHT, block)};
+        BOOST_CHECK_EQUAL(verify(good), "ok");
+        BOOST_CHECK_EQUAL(verify(MakeCert(quorum, keys, {0, 1, 2, 3, 4}, HEIGHT, block)), "ok");
+        BOOST_CHECK_EQUAL(verify(MakeCert(quorum, keys, {0, 1, 3}, HEIGHT, block)), "below-threshold");
+        BOOST_CHECK_EQUAL(verify(MakeCert(quorum, keys, {}, HEIGHT, block)), "below-threshold");
+
+        // Round trip through the wire format
+        {
+            const auto bytes{Ser(good)};
+            DataStream stream{bytes};
+            CChainLockCert read;
+            stream >> read;
+            BOOST_CHECK_EQUAL(verify(read), "ok");
+        }
+
+        CChainLockCert cert{good};
+        cert.scheme = scheme == Scheme::XMSS ? 1 : 2;
+        BOOST_CHECK_EQUAL(verify(cert), "wrong-scheme");
+        cert = good;
+        cert.nHeight = CYCLE - 1;
+        BOOST_CHECK_EQUAL(verify(cert), "wrong-cycle");
+        cert.nHeight = CYCLE + params.cycleLength;
+        BOOST_CHECK_EQUAL(verify(cert), "wrong-cycle");
+        // Another height of the same cycle, or another block: the signatures are for neither.
+        cert = good;
+        cert.nHeight = HEIGHT + 1;
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+        cert = good;
+        cert.blockHash = TestHash(31);
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+        BOOST_CHECK_EQUAL(CertErrorString(VerifyCertificate(good, quorum, TestHash(32))), "bad-signature");
+
+        cert = good;
+        cert.signers.push_back(false);
+        BOOST_CHECK_EQUAL(verify(cert), "malformed");
+        cert = good;
+        cert.signers.pop_back();
+        BOOST_CHECK_EQUAL(verify(cert), "malformed");
+        cert = good;
+        cert.sigs.pop_back();
+        BOOST_CHECK_EQUAL(verify(cert), "malformed");
+        cert = good;
+        cert.sigs.push_back(cert.sigs.back());
+        BOOST_CHECK_EQUAL(verify(cert), "malformed");
+
+        // The bits say who signed: the same signatures claimed for other members are invalid.
+        cert = good;
+        cert.signers = {true, true, true, true, false};
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+        cert = good;
+        std::swap(cert.sigs[0], cert.sigs[1]);
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+        // A member counted twice is not expressible, and repeating a signature does not help.
+        cert = good;
+        cert.sigs[1] = cert.sigs[0];
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+
+        // Every signature carried must be valid, also beyond the threshold.
+        cert = MakeCert(quorum, keys, {0, 1, 2, 3, 4}, HEIGHT, block);
+        cert.sigs[4].back() ^= 1;
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+        cert = good;
+        cert.sigs[2].pop_back();
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+        cert = good;
+        cert.sigs[2].clear();
+        BOOST_CHECK_EQUAL(verify(cert), "bad-signature");
+
+        // A quorum without members certifies nothing.
+        Quorum empty{quorum};
+        empty.members.clear();
+        cert = good;
+        cert.signers.clear();
+        cert.sigs.clear();
+        BOOST_CHECK_EQUAL(CertErrorString(VerifyCertificate(cert, empty, CHAIN_ID)), "malformed");
+
+        // Single attestations
+        CAttestation attestation;
+        attestation.nHeight = HEIGHT;
+        attestation.blockHash = block;
+        attestation.proTxHash = quorum.members[3].dmn->proTxHash;
+        attestation.scheme = quorum.scheme;
+        attestation.vchSig = Attest(keys[3], HEIGHT, block);
+        int member{-1};
+        BOOST_CHECK(VerifyAttestationMessage(attestation, quorum, CHAIN_ID, member) == CertError::OK);
+        BOOST_CHECK_EQUAL(member, 3);
+        CAttestation wrong{attestation};
+        wrong.proTxHash = quorum.members[2].dmn->proTxHash;
+        BOOST_CHECK(VerifyAttestationMessage(wrong, quorum, CHAIN_ID, member) == CertError::BAD_SIGNATURE);
+        BOOST_CHECK_EQUAL(member, -1);
+        wrong.proTxHash = TestHash(33);
+        BOOST_CHECK(VerifyAttestationMessage(wrong, quorum, CHAIN_ID, member) == CertError::MALFORMED);
+        wrong = attestation;
+        wrong.scheme ^= 3;
+        BOOST_CHECK(VerifyAttestationMessage(wrong, quorum, CHAIN_ID, member) == CertError::WRONG_SCHEME);
+        wrong = attestation;
+        wrong.nHeight = CYCLE + params.cycleLength;
+        BOOST_CHECK(VerifyAttestationMessage(wrong, quorum, CHAIN_ID, member) == CertError::WRONG_CYCLE);
+        wrong = attestation;
+        wrong.vchSig.push_back(0);
+        BOOST_CHECK(VerifyAttestationMessage(wrong, quorum, CHAIN_ID, member) == CertError::BAD_SIGNATURE);
+    }
+}
+
+BOOST_AUTO_TEST_CASE(quorum_member_selection)
+{
+    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
+    xmss_pub[3] = 1; // height 10: 1008 block heights
+    const auto mldsa_key = [](uint8_t n) { return CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, n)}; };
+
+    constexpr int CYCLE{2400};
+    CDeterministicMNList list;
+    std::set<uint256> eligible_xmss, eligible_mldsa, eligible_evo_xmss;
+    const auto add = [&](int i, MnType type, bool confirmed, bool banned, std::optional<int32_t> xmss_start, bool mldsa) {
+        const uint256 protx{TestHash(2000 + i)};
+        auto state{std::make_shared<CDeterministicMNState>()};
+        state->netInfo = NetInfoInterface::MakeNetInfo(state->nVersion);
+        state->keyIDOwner.begin()[0] = static_cast<uint8_t>(i + 1);
+        if (confirmed) state->UpdateConfirmedHash(protx, TestHash(3000 + i));
+        if (banned) state->BanIfNotBanned(100);
+        if (xmss_start) {
+            auto pub{xmss_pub};
+            pub[10] = static_cast<uint8_t>(i);
+            state->attKeys.Set(CAttestationKey{2, *xmss_start, pub});
+        }
+        if (mldsa) state->attKeys.Set(mldsa_key(static_cast<uint8_t>(i)));
+        auto mn{std::make_shared<CDeterministicMN>(i, type)};
+        mn->proTxHash = protx;
+        mn->collateralOutpoint = COutPoint{protx, 0};
+        mn->pdmnState = state;
+        list.AddMN(mn);
+        return protx;
+    };
+    int index{0};
+    for (int i = 0; i < 6; ++i) eligible_xmss.insert(add(index++, MnType::Regular, true, false, CYCLE - 500, false));
+    for (int i = 0; i < 4; ++i) {
+        const uint256 protx{add(index++, MnType::Evo, true, false, CYCLE, true)};
+        eligible_xmss.insert(protx);
+        eligible_evo_xmss.insert(protx);
+        eligible_mldsa.insert(protx);
+    }
+    for (int i = 0; i < 3; ++i) eligible_mldsa.insert(add(index++, MnType::Regular, true, false, std::nullopt, true));
+    add(index++, MnType::Regular, true, false, std::nullopt, false);      // no key
+    add(index++, MnType::Regular, false, false, CYCLE, true);             // registration not confirmed
+    add(index++, MnType::Regular, true, true, CYCLE, true);               // banned
+    add(index++, MnType::Regular, true, false, CYCLE + 1, false);         // key starts after the cycle does
+    add(index++, MnType::Regular, true, false, CYCLE - 1008 + 23, false); // key ends one block before the cycle does
+    eligible_xmss.insert(add(index++, MnType::Regular, true, false, CYCLE - 1008 + 24, false)); // ends with the cycle
+
+    const uint256 modifier{QuorumModifier(Consensus::LLMQType::LLMQ_PQ_TEST, TestHash(40))};
+    const auto select = [&](int size, bool evo_only, uint8_t scheme, const uint256& mod) {
+        const Consensus::PQQuorumParams params{Consensus::LLMQType::LLMQ_PQ_TEST, "test", size, size, 24, 4, evo_only};
+        std::vector<uint256> members;
+        for (const auto& member : SelectMembers(params, scheme, list, mod, CYCLE)) {
+            BOOST_CHECK_EQUAL(member.key->SchemeByte(), scheme);
+            BOOST_CHECK(member.dmn->pdmnState->attKeys.Get(scheme) == member.key.get());
+            members.push_back(member.dmn->proTxHash);
+        }
+        return members;
+    };
+    const auto all_xmss{select(11, false, 2, modifier)};
+    BOOST_CHECK_EQUAL(all_xmss.size(), 11U);
+    BOOST_CHECK(std::set<uint256>(all_xmss.begin(), all_xmss.end()) == eligible_xmss);
+    // One masternode short: no quorum, not a smaller one.
+    BOOST_CHECK(select(12, false, 2, modifier).empty());
+
+    const auto all_mldsa{select(7, false, 1, modifier)};
+    BOOST_CHECK(std::set<uint256>(all_mldsa.begin(), all_mldsa.end()) == eligible_mldsa);
+    BOOST_CHECK(select(8, false, 1, modifier).empty());
+    const auto evo{select(4, true, 2, modifier)};
+    BOOST_CHECK(std::set<uint256>(evo.begin(), evo.end()) == eligible_evo_xmss);
+    BOOST_CHECK(select(5, true, 2, modifier).empty());
+    BOOST_CHECK(select(1, false, 3, modifier).empty());
+
+    // A smaller quorum is the head of the same ranking, and the ranking follows the modifier.
+    const auto five{select(5, false, 2, modifier)};
+    BOOST_REQUIRE_EQUAL(five.size(), 5U);
+    BOOST_CHECK(std::equal(five.begin(), five.end(), all_xmss.begin()));
+    BOOST_CHECK(select(5, false, 2, modifier) == five);
+    const uint256 other_modifier{QuorumModifier(Consensus::LLMQType::LLMQ_PQ_TEST, TestHash(41))};
+    BOOST_CHECK(select(11, false, 2, other_modifier) != all_xmss);
+    BOOST_CHECK(QuorumModifier(Consensus::LLMQType::LLMQ_PQ_TEST_EVO, TestHash(40)) != modifier);
+    BOOST_CHECK(QuorumModifier(Consensus::LLMQType::LLMQ_PQ_TEST, TestHash(40)) == modifier);
+
+    const Consensus::PQQuorumParams cycle_params{Consensus::LLMQType::LLMQ_PQ_TEST, "test", 4, 3, 24, 4, false};
+    BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2399), 2376);
+    BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2400), 2400);
+    BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2423), 2400);
+    BOOST_CHECK_EQUAL(CycleHeight(cycle_params, 2424), 2424);
+}
+
+BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
+{
+    CDeterministicMNState plain;
+    plain.netInfo = NetInfoInterface::MakeNetInfo(plain.nVersion);
+    plain.nRegisteredHeight = 5;
+    const auto plain_bytes{Ser(plain)};
+
+    CDeterministicMNState with_keys{plain};
+    std::vector<uint8_t> xmss_pub(xmss::PUBKEY_SIZE, 0x22);
+    xmss_pub[0] = xmss_pub[1] = xmss_pub[2] = 0;
+    xmss_pub[3] = 2;
+    const CAttestationKey xmss_key{2, 900, xmss_pub};
+    with_keys.attKeys.Set(xmss_key);
+    const auto key_bytes{Ser(with_keys)};
+    // Without keys nothing about the stored state changes; with keys only the keys are added.
+    BOOST_CHECK_EQUAL(key_bytes.size(), plain_bytes.size() + ::GetSerializeSize(with_keys.attKeys));
+    {
+        DataStream stream{plain_bytes};
+        CDeterministicMNState read;
+        stream >> read;
+        BOOST_CHECK(stream.empty());
+        BOOST_CHECK(read.attKeys.empty());
+        BOOST_CHECK_EQUAL(read.nVersion, plain.nVersion);
+        BOOST_CHECK(Ser(read) == plain_bytes);
+    }
+    {
+        DataStream stream{key_bytes};
+        CDeterministicMNState read;
+        stream >> read;
+        BOOST_CHECK(stream.empty());
+        BOOST_CHECK(read.attKeys == with_keys.attKeys);
+        BOOST_CHECK_EQUAL(read.nVersion, plain.nVersion);
+        BOOST_CHECK(Ser(read) == key_bytes);
+    }
+
+    // The state diff has a field for the keys and applies it both ways.
+    const CDeterministicMNStateDiff added{plain, with_keys};
+    BOOST_CHECK_EQUAL(added.fields, static_cast<uint32_t>(CDeterministicMNStateDiff::Field_attKeys));
+    CDeterministicMNState applied{plain};
+    {
+        DataStream stream{};
+        stream << added;
+        CDeterministicMNStateDiff read;
+        stream >> read;
+        read.ApplyToState(applied);
+    }
+    BOOST_CHECK(applied.attKeys == with_keys.attKeys);
+    const CDeterministicMNStateDiff removed{with_keys, plain};
+    BOOST_CHECK_EQUAL(removed.fields, static_cast<uint32_t>(CDeterministicMNStateDiff::Field_attKeys));
+    removed.ApplyToState(applied);
+    BOOST_CHECK(applied.attKeys.empty());
+    BOOST_CHECK_EQUAL(CDeterministicMNStateDiff(plain, plain).fields, 0U);
+
+    // The simplified list entry commits to the keys by id and start height, and carries them whole on the wire.
+    CSimplifiedMNListEntry entry;
+    entry.nVersion = ProTxVersion::BasicBLS;
+    entry.netInfo = NetInfoInterface::MakeNetInfo(entry.nVersion);
+    entry.proRegTxHash = TestHash(50);
+    entry.isValid = true;
+    const uint256 without{entry.CalcHash()};
+    const auto network{ProtocolSerParams::Network(PROTOCOL_VERSION)};
+    const auto entry_plain_bytes{Ser(network(entry))};
+    entry.attKeys.Set(xmss_key);
+    const uint256 with{entry.CalcHash()};
+    BOOST_CHECK(with != without);
+    {
+        const auto bytes{Ser(network(entry))};
+        BOOST_CHECK_EQUAL(bytes.size(), entry_plain_bytes.size() + ::GetSerializeSize(entry.attKeys));
+        DataStream stream{bytes};
+        CSimplifiedMNListEntry read;
+        stream >> network(read);
+        BOOST_CHECK(stream.empty());
+        BOOST_CHECK(read == entry);
+        BOOST_CHECK_EQUAL(read.nVersion, entry.nVersion);
+        BOOST_CHECK(read.CalcHash() == with);
+    }
+    entry.attKeys.Set(CAttestationKey{2, 901, xmss_pub});
+    BOOST_CHECK(entry.CalcHash() != with);
+    xmss_pub[20] ^= 1;
+    entry.attKeys.Set(CAttestationKey{2, 900, xmss_pub});
+    BOOST_CHECK(entry.CalcHash() != with);
+    entry.attKeys.Clear();
+    BOOST_CHECK(entry.CalcHash() == without);
+    BOOST_CHECK(Ser(network(entry)) == entry_plain_bytes);
+}
+
+BOOST_AUTO_TEST_CASE(update_attestation_payload)
+{
+    CProUpAttTx payload;
+    payload.proTxHash = TestHash(60);
+    payload.key = CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)};
+    payload.inputsHash = TestHash(61);
+    payload.vchPopSig.assign(mldsa65::SIG_SIZE, 0x33);
+    payload.authType = CProUpAttTx::AUTH_OPERATOR;
+    payload.vchAuthSig.assign(96, 0x44);
+
+    const auto valid = [](const CProUpAttTx& tx) {
+        TxValidationState state;
+        return tx.IsTriviallyValid(state) ? std::string{"ok"} : state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(valid(payload), "ok");
+
+    const auto bytes{Ser(payload)};
+    {
+        DataStream stream{bytes};
+        CProUpAttTx read;
+        stream >> read;
+        BOOST_CHECK(stream.empty());
+        BOOST_CHECK(Ser(read) == bytes);
+        BOOST_CHECK(read.key == payload.key);
+    }
+    for (size_t cut = 2; cut < bytes.size(); cut += 211) {
+        BOOST_CHECK(!Deserializes<CProUpAttTx>(Span{bytes}.first(cut)));
+    }
+
+    // The authorisation signs everything but itself.
+    const uint256 sig_hash{::SerializeSigHash(payload)};
+    CProUpAttTx changed{payload};
+    changed.vchAuthSig.assign(96, 0x55);
+    BOOST_CHECK(::SerializeSigHash(changed) == sig_hash);
+    changed = payload;
+    changed.vchPopSig[0] ^= 1;
+    BOOST_CHECK(::SerializeSigHash(changed) != sig_hash);
+    changed = payload;
+    changed.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+    BOOST_CHECK(::SerializeSigHash(changed) != sig_hash);
+    changed = payload;
+    changed.key = CAttestationKey{1, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x12)};
+    BOOST_CHECK(::SerializeSigHash(changed) != sig_hash);
+
+    changed = payload;
+    changed.nVersion = 0;
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-version");
+    changed.nVersion = 2;
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-version");
+    changed = payload;
+    changed.key = CAttestationKey{1, 0, std::vector<uint8_t>(100, 0x11)};
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-key");
+    changed.key = CAttestationKey{1, 7, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)};
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-key");
+    changed.key = CAttestationKey{9, 0, std::vector<uint8_t>(mldsa65::PUBKEY_SIZE, 0x11)};
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-key");
+    changed = payload;
+    changed.vchPopSig.pop_back();
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-pop-size");
+    changed = payload;
+    changed.authType = 2;
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-type");
+    changed = payload;
+    changed.vchAuthSig.push_back(0);
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-size");
+    changed = payload;
+    changed.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+    changed.vchAuthSig.clear();
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-size");
+    changed.vchAuthSig.assign(MAX_SIGNATURE_SIZE, 0);
+    BOOST_CHECK_EQUAL(valid(changed), "ok");
+
+    Registration registration{payload.proTxHash, payload.key, payload.vchPopSig};
+    const auto reg_bytes{Ser(registration)};
+    BOOST_CHECK(Deserializes<Registration>(reg_bytes));
+    BOOST_CHECK(!Deserializes<Registration>(Span{reg_bytes}.first(reg_bytes.size() - 1)));
+}
+
+BOOST_AUTO_TEST_CASE(chain_parameters)
+{
+    const auto main{CreateChainParams(ArgsManager{}, ChainType::MAIN)};
+    const auto testnet{CreateChainParams(ArgsManager{}, ChainType::TESTNET)};
+    for (const auto* params : {main.get(), testnet.get()}) {
+        const auto& consensus{params->GetConsensus()};
+        const auto& deployment{consensus.vDeployments[Consensus::DEPLOYMENT_PQCL]};
+        BOOST_CHECK_EQUAL(deployment.bit, 17);
+        BOOST_CHECK_EQUAL(deployment.nStartTime, Consensus::BIP9Deployment::NEVER_ACTIVE);
+        BOOST_CHECK_EQUAL(consensus.pqcl.enforceDelay, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(consensus.pqcl.freezeDelay, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_GE(consensus.pqcl.minXmssHeight, 16);
+        for (const auto* quorum : {&consensus.pqcl.chainlocks, &consensus.pqcl.platform}) {
+            BOOST_CHECK_GE(static_cast<int>(quorum->type), 130);
+            BOOST_CHECK_LE(static_cast<int>(quorum->type), 139);
+            BOOST_CHECK_LE(quorum->size, Consensus::MAX_PQ_QUORUM_SIZE);
+            // More than two thirds: conflicting certificates need over a third of the quorum in both.
+            BOOST_CHECK_GT(3 * quorum->threshold, 2 * quorum->size);
+            BOOST_CHECK(consensus.pqcl.GetQuorum(quorum->type) == quorum);
+            // No type shared with a BLS quorum.
+            BOOST_CHECK(std::ranges::none_of(consensus.llmqs, [&](const auto& llmq) { return llmq.type == quorum->type; }));
+        }
+        BOOST_CHECK(consensus.pqcl.GetQuorum(Consensus::LLMQType::LLMQ_NONE) == nullptr);
+        BOOST_CHECK(consensus.pqcl.GetQuorum(Consensus::LLMQType::LLMQ_50_60) == nullptr);
+        BOOST_CHECK(consensus.pqcl.IsRegistrationScheme(1));
+        BOOST_CHECK(consensus.pqcl.IsRegistrationScheme(2));
+        BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(0));
+        BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(3));
+        BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(9));
+    }
+
+    const auto regtest_with = [](const std::vector<std::string>& values) {
+        ArgsManager args;
+        for (const auto& value : values) args.ForceSetArg(value.substr(0, value.find('=')), value.substr(value.find('=') + 1));
+        return CreateChainParams(args, ChainType::REGTEST);
+    };
+    {
+        const auto params{regtest_with({"-pqclparams=mldsa65:6:5:16:40:80", "-pqclplatformparams=5:4:12"})};
+        const auto& pqcl{params->GetConsensus().pqcl};
+        BOOST_CHECK_EQUAL(pqcl.scheme, 1);
+        BOOST_CHECK_EQUAL(pqcl.chainlocks.size, 6);
+        BOOST_CHECK_EQUAL(pqcl.chainlocks.threshold, 5);
+        BOOST_CHECK_EQUAL(pqcl.chainlocks.cycleLength, 16);
+        BOOST_CHECK_EQUAL(pqcl.enforceDelay, 40);
+        BOOST_CHECK_EQUAL(pqcl.freezeDelay, 80);
+        BOOST_CHECK_EQUAL(pqcl.platform.size, 5);
+        BOOST_CHECK_EQUAL(pqcl.platform.threshold, 4);
+        BOOST_CHECK_EQUAL(pqcl.platform.cycleLength, 12);
+    }
+    {
+        const auto params{regtest_with({"-pqclparams=xmss:4:3:9"})};
+        const auto& pqcl{params->GetConsensus().pqcl};
+        BOOST_CHECK_EQUAL(pqcl.scheme, 2);
+        BOOST_CHECK_EQUAL(pqcl.enforceDelay, Consensus::PQCLParams::NEVER);
+        BOOST_CHECK_EQUAL(pqcl.freezeDelay, Consensus::PQCLParams::NEVER);
+    }
+    for (const std::string bad : {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9",
+                                  "-pqclparams=xmss:0:0:9", "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0",
+                                  "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2", "-pqclparams=xmss:4:3:9:1:2:3",
+                                  "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9", "-pqclplatformparams=4:3"}) {
+        BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);
+    }
+}
+
+BOOST_AUTO_TEST_SUITE_END()
