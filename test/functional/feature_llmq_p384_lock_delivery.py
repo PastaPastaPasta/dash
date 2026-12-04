@@ -91,12 +91,13 @@ class LLMQP384LockDeliveryTest(DashTestFramework):
         self.isolate_node(1)
         target.setnetworkactive(True)
 
-        def genuine_lock():
+        def genuine_lock(with_transaction=True):
             txid = node.sendtoaddress(node.getnewaddress(), 1)
             self.wait_for_instantlock(txid, nodes=connected)
             lock = bytes.fromhex(node.getislocks([txid])[0]['hex'])
             assert_equal(lock[0], 2)
-            target.sendrawtransaction(node.getrawtransaction(txid))
+            if with_transaction:
+                target.sendrawtransaction(node.getrawtransaction(txid))
             assert_equal(target.getislocks([txid]), ["None"])
             return txid, lock
 
@@ -173,7 +174,22 @@ class LLMQP384LockDeliveryTest(DashTestFramework):
         installed(txid)
         assert honest.is_connected
 
-        self.log.info("The node is on the network's chain again and refuses a block that spends what the locks hold")
+        self.log.info("A lock that was verified and waits for its transaction is on nobody's account when the transaction comes")
+        txid, lock = genuine_lock(with_transaction=False)
+        deliverer = target.add_p2p_connection(P2PInterface())
+        with target.assert_debug_log([f"txid={txid}, islock={hash256(lock)[::-1].hex()}: processing islock"], timeout=30):
+            deliverer.send_message(msg_generic(b"isdlock", lock))
+        assert_equal(target.getislocks([txid]), ["None"])
+        target.setinstantsendworkeractive(False)
+        # the peer that delivered it sends forged locks, which wait with it once the transaction is there
+        for _ in range(FORGED):
+            deliverer.send_message(msg_generic(b"isdlock", forged_from(lock)))
+        deliverer.sync_with_ping()
+        target.sendrawtransaction(node.getrawtransaction(txid))
+        target.setinstantsendworkeractive(True)
+        installed(txid)
+
+        self.log.info("The node holds the mempool to the lock, and joins the network again")
         spent = node.getrawtransaction(txid, True)['vin']
         value = sum(node.getrawtransaction(vin['txid'], True)['vout'][vin['vout']]['value'] for vin in spent)
         raw = node.createrawtransaction([{'txid': vin['txid'], 'vout': vin['vout']} for vin in spent], {node.getnewaddress(): value})

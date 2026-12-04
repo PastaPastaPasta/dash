@@ -144,9 +144,11 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
 
         // The caller hands over the locks of one scheme with that scheme's quorum type
         const bool is_p384{Consensus::IsLLMQTypeP384(llmq_params.type)};
-        if (is_p384 && data->batchVerifier.badSources.count(nodeId) != 0) {
+        if (is_p384 && !pending.verified && data->batchVerifier.badSources.count(nodeId) != 0) {
             // A peer's first bad certificate ends its turn: nothing else is verified on its
             // account. A lock that another peer delivered as well is verified on that peer's.
+            // (A lock that was verified before, and waited for its transaction or for the cut,
+            // is on nobody's account any more.)
             const auto other{std::ranges::find_if(pending.also_from, [&](const NodeId id) { return data->batchVerifier.badSources.count(id) == 0; })};
             if (other == pending.also_from.end()) {
                 data->dropped.emplace(hash);
