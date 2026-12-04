@@ -133,6 +133,10 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
 
         // The caller hands over the locks of one scheme with that scheme's quorum type
         const bool is_p384{Consensus::IsLLMQTypeP384(llmq_params.type)};
+        if (is_p384 && data->batchVerifier.badSources.count(nodeId) != 0) {
+            // A peer's first bad certificate ends its turn: its others are not verified
+            continue;
+        }
         if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.HasP384Lock(islock->txid) ||
                         (!pending.verified && m_is_manager.HasWaitingP384Lock(islock->txid)))) {
             // Another certificate for a transaction whose lock this node holds (installed, or
@@ -247,6 +251,10 @@ Uint256HashSet NetInstantSend::ApplyVerificationResults(
 {
     Uint256HashSet badISLocks;
     std::set<NodeId> penalized;
+    if (Consensus::IsLLMQTypeP384(llmq_params.type) && !data.batchVerifier.badSources.empty()) {
+        // nor are the ones of that peer that wait for a later batch
+        m_is_manager.DropPendingP384LocksFrom(data.batchVerifier.badSources);
+    }
 
     for (const auto& pending : pend) {
         const auto& hash = pending.islock_hash;

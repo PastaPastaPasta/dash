@@ -9,7 +9,9 @@ stage transactions are locked by the BLS quorums as always; from it they are
 locked by the P-384 quorums, with a version 2 lock that carries a certificate.
 """
 
+import os
 import random
+import re
 
 from test_framework.messages import hash256, msg_generic, ser_compact_size, ser_string, ser_uint256, tx_from_hex
 from test_framework.p2p import P2PInterface
@@ -221,6 +223,29 @@ class LLMQP384InstantSendTest(DashTestFramework):
         honest.send_message(msg_generic(b"isdlock", genuine))
         self.wait_until(lambda: target.getrawtransaction(txid, True)["instantlock"], timeout=20)
         assert_equal(target.getislocks([txid])[0]["hex"], genuine.hex())
+
+        self.log.info("A peer's first bad certificate ends its turn: the others it sent are not verified")
+        cycle_hash = genuine[fixed - 32:fixed]
+        spammer = target.add_p2p_connection(P2PInterface())
+        log_from = os.path.getsize(target.debug_log_path)
+        for _ in range(20):
+            spammer.send_message(msg_generic(b"isdlock", bytes([2]) + ser_compact_size(1) + random.randbytes(32) + bytes(4) +
+                                             random.randbytes(32) + cycle_hash + genuine[fixed:]))
+        if spammer.is_connected:
+            spammer.sync_with_ping()
+        # a lock from somebody else that arrives after them is verified after or with the last of them
+        sentinel_txid = node.sendtoaddress(node.getnewaddress(), 1)
+        self.wait_for_instantlock(sentinel_txid, nodes=connected)
+        target.sendrawtransaction(node.getrawtransaction(sentinel_txid))
+        honest.send_message(msg_generic(b"isdlock", bytes.fromhex(node.getislocks([sentinel_txid])[0]['hex'])))
+        self.wait_until(lambda: target.getrawtransaction(sentinel_txid, True)["instantlock"], timeout=20)
+        with open(target.debug_log_path, encoding='utf-8') as log:
+            log.seek(log_from)
+            verified = sum(int(count) for count in re.findall(r"verified locks\. count=(\d+)", log.read()))
+        # one against the quorums that sign and one against the ones before them, for each batch
+        # that had any of them; the fifth such batch disconnects the peer. And the one of the other peer.
+        assert 1 <= verified <= 11, f"{verified} certificates were verified for 20 forged locks and a genuine one"
+        assert honest.is_connected
 
         self.log.info("Another valid lock of a locked transaction is dropped without being verified")
 

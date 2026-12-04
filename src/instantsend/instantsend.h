@@ -175,6 +175,8 @@ public:
     void NoteRefusedForBLSLock(const uint256& block_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
     [[nodiscard]] std::vector<uint256> GetRefusedForBLSLock() EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
     void ForgetRefusedForBLSLock(const std::vector<uint256>& block_hashes) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
+    //! The unverified P-384 locks that wait from these peers are not verified: one of theirs failed
+    void DropPendingP384LocksFrom(const std::set<NodeId>& peers) EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! The transactions that hold the lock of a BLS quorum and none of a P-384 quorum
     [[nodiscard]] std::vector<uint256> GetBLSLockedTxids() const { return db.GetBLSLockedTxids(); }
     void RemoveConflictingISLocksByTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);

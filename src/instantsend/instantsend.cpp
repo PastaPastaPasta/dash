@@ -536,6 +536,14 @@ void CInstantSendManager::ForgetRefusedForBLSLock(const std::vector<uint256>& bl
     }
 }
 
+void CInstantSendManager::DropPendingP384LocksFrom(const std::set<NodeId>& peers)
+{
+    LOCK(cs_pendingLocks);
+    std::erase_if(pendingInstantSendLocks, [&](const auto& entry) {
+        return !entry.second.verified && entry.second.islock->IsP384() && peers.count(entry.second.node_id) != 0;
+    });
+}
+
 bool CInstantSendManager::IsWaitingForTx(const uint256& txHash) const
 {
     if (!IsInstantSendEnabled()) {
