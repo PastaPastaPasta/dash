@@ -618,8 +618,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert not node0.pqcl("status")["frozen"]
         rotating = self.mninfo[0]
         new_key, registration = self.new_registration(rotating)
-        assert_raises_rpc_error(-1, "bad-proupatt-auth-type", self.rotate_key, rotating.proTxHash, registration,
-                                rotating.get_node(self))
+        assert_raises_rpc_error(-8, "a key replaces itself only from the freeze on", self.rotate_key, rotating.proTxHash,
+                                registration, rotating.get_node(self))
         node0.protx("pqcl_register", rotating.proTxHash, registration, rotating.keyOperator, self.fee_addr)
         self.log.info("One registration per slot waits in the mempool")
         _, second_registration = self.new_registration(rotating)
@@ -798,6 +798,22 @@ class PQCLNetworkTest(PQCLTestFramework):
         # The key signs for one transaction: this masternode, this successor, these inputs
         _, other_registration = self.new_registration(second)
         other_prepared = node0.protx("pqcl_prepare_rotate", second.proTxHash, other_registration, self.fee_addr)
+
+        # The wallet keeps the inputs of what it has prepared, until it has signed them
+        def inputs(tx_hex):
+            return {(tx_in.prevout.hash, tx_in.prevout.n) for tx_in in tx_from_hex(tx_hex).vin}
+
+        def kept():
+            return {(int(coin["txid"], 16), coin["vout"]) for coin in node0.listlockunspent()}
+        assert inputs(prepared) | inputs(other_prepared) <= kept()
+        assert_equal(inputs(prepared) & inputs(other_prepared), set())
+        # And it signs them for a transaction that pays out to itself alone, as the one it
+        # prepared does: the outputs are not what the key signs for
+        redirected = tx_from_hex(prepared)
+        redirected.vout[0].scriptPubKey = bytes.fromhex("51")
+        assert_raises_rpc_error(-8, "does not pay this wallet", node0.protx, "pqcl_submit", redirected.serialize().hex(),
+                                authorization)
+        assert inputs(prepared) <= kept()
         assert_raises_rpc_error(-1, "bad-proupatt-auth", node0.protx, "pqcl_submit", other_prepared, authorization)
         assert_raises_rpc_error(-8, "the authorisation has 5 bytes", node0.protx, "pqcl_submit", prepared, "00" * 5)
         assert_raises_rpc_error(-8, "not an attestation key update that an attestation key authorises",
@@ -805,6 +821,7 @@ class PQCLNetworkTest(PQCLTestFramework):
                                 node0.getblock(node0.getbestblockhash(), 2)["tx"][0]["hex"])
         self.log.info("What a transaction with a signature that fails costs the peer that sends it")
         rotation_hex = node0.protx("pqcl_submit", prepared, authorization, False)
+        assert_equal(inputs(prepared) & kept(), set())
         assert node0.testmempoolaccept([rotation_hex])[0]["allowed"]
         self.check_scores(node0, rotation_hex, frozen_registration, authorization)
 
@@ -1106,9 +1123,9 @@ class PQCLNetworkTest(PQCLTestFramework):
         signer = reassigned.get_node(self)
         _, to_another = self.new_registration(reassigned)
         from_first_tenure = self.prepare_rotation(reassigned.proTxHash, to_another, signer, expiry=node0.getblockcount() + 400)
-        # Its coins are kept for it
+        # The wallet keeps its coins for it
         kept = [{"txid": format(vin.prevout.hash, "064x"), "vout": vin.prevout.n} for vin in tx_from_hex(from_first_tenure[0]).vin]
-        node0.lockunspent(False, kept)
+        assert all(coin in node0.listlockunspent() for coin in kept)
         for make_registration in (
                 lambda: self.new_registration(reassigned)[1],
                 lambda: signer.pqcl("registration", reassigned.proTxHash, first_key["keyId"])["registration"]):

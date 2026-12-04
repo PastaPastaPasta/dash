@@ -21,6 +21,7 @@
 #include <node/context.h>
 #include <node/transaction.h>
 #include <policy/policy.h>
+#include <pqattest/deployment.h>
 #include <pqattest/protx.h>
 #include <sync.h>
 #include <util/check.h>
@@ -1195,7 +1196,8 @@ ProviderTxResult<CMutableTransaction> PrepareAttestationKeyUpdate(node::NodeCont
 
     const ChainSnapshot chain_snapshot{SnapshotChain(node, request.pro_tx_hash, std::nullopt)};
     if (auto error{CheckWallet(wallet)}) return *error;
-    const int tip_height{WITH_LOCK(::cs_main, return Assert(node.chainman)->ActiveChain().Height())};
+    const CBlockIndex* const tip{WITH_LOCK(::cs_main, return Assert(node.chainman)->ActiveChain().Tip())};
+    const int tip_height{tip != nullptr ? tip->nHeight : -1};
     // A holder of frozen keys that is no longer a masternode still changes them
     const auto dmn{chain_snapshot.dmn ? chain_snapshot.dmn
                                       : WITH_LOCK(::cs_main, return Assert(node.chainman)
@@ -1211,6 +1213,12 @@ ProviderTxResult<CMutableTransaction> PrepareAttestationKeyUpdate(node::NodeCont
     if (current == nullptr) {
         return Error(ProviderTxErrorCode::INVALID_PARAMETER,
                      is_exit ? "the masternode has no key of this scheme" : "the masternode has no key of this scheme to replace");
+    }
+    if (!is_exit && !pqattest::GetStages(tip, *node.chainman).Frozen(tip_height + 1)) {
+        // Said here and not when the transaction is submitted, after its key has signed
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     "a key replaces itself only from the freeze on, and the next block is not past it; until then "
+                     "the operator key registers the new key (\"protx pqcl_register\")");
     }
 
     CProUpAttTx payload;
@@ -1249,6 +1257,12 @@ ProviderTxResult<CMutableTransaction> PrepareAttestationKeyUpdate(node::NodeCont
     tx = std::get<CMutableTransaction>(std::move(funded_result));
     UpdateInputsHash(tx, payload);
     SetTxPayload(tx, payload);
+    // The authorisation is for these inputs: nothing else of this wallet spends them while the
+    // transaction is with the holder of the key. Until SubmitAttestationKeyUpdate(), a restart
+    // of the wallet or "lockunspent".
+    for (const CTxIn& txin : tx.vin) {
+        wallet.lockCoin(txin.prevout, /*write_to_db=*/false);
+    }
     return tx;
 }
 
@@ -1269,9 +1283,23 @@ ProviderTxResult<ProviderTxSubmission> SubmitAttestationKeyUpdate(node::NodeCont
                                static_cast<unsigned int>(authorization.size()),
                                static_cast<unsigned int>(payload->vchAuthSig.size())));
     }
+    // The transaction has been with whoever holds the key, and this wallet is about to sign
+    // every input of its own in it: what it pays out is to come back to this wallet
+    for (const CTxOut& txout : tx.vout) {
+        if (!wallet.isSpendable(txout.scriptPubKey)) {
+            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                         "an output of the transaction does not pay this wallet: it is not as this wallet prepared it");
+        }
+    }
     payload->vchAuthSig = authorization;
     SetTxPayload(tx, *payload);
-    return Finish(node, wallet, tx, submit);
+    auto finished{Finish(node, wallet, tx, submit)};
+    if (std::holds_alternative<ProviderTxSubmission>(finished)) {
+        for (const CTxIn& txin : tx.vin) {
+            wallet.unlockCoin(txin.prevout);
+        }
+    }
+    return finished;
 }
 
 ProviderTxResult<PreparedSharedRegistration> PrepareSharedRegistration(node::NodeContext& node,

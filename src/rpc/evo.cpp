@@ -1312,7 +1312,10 @@ static const std::string PQCL_PREPARE_HELP{
     "The transaction is funded by this wallet and is not complete: it lacks the authorisation by the key\n"
     "in the slot and the signatures of its inputs. Pass it to \"pqcl authorize\" on the node that holds\n"
     "that key, and the authorisation with the transaction to \"protx pqcl_submit\" on this wallet.\n"
-    "The authorisation is for these inputs: nobody else can put it on another transaction.\n"};
+    "The authorisation is for these inputs: nobody else can put it on another transaction.\n"
+    "The wallet keeps the inputs for it (as \"lockunspent\" does, until \"protx pqcl_submit\" or a\n"
+    "restart), and \"protx pqcl_submit\" takes the transaction back only if all it pays out is this\n"
+    "wallet's.\n"};
 
 static UniValue PrepareAttestationKeyUpdate(const JSONRPCRequest& request,
                                             interfaces::ProviderAttestationRequest&& typed_request)
