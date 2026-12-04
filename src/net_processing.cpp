@@ -2674,7 +2674,7 @@ void PeerManagerImpl::AskPeersForP384ChainLock(const CBlockIndex& tip)
         m_chainlocks.GetBestP384Chainlock().first.getHeight() + 1 >= tip.nHeight) {
         return;
     }
-    const CInv inv{MSG_P384_CLSIG, chainlock::ChainLockSig{tip.nHeight, tip.GetBlockHash(), tvrf::Certificate{}}.GetHash()};
+    const CInv inv{MSG_P384_CLSIG, chainlock::ChainLockSig{tip.nHeight, tip.GetBlockHash(), tvrf::LazyCertificate{}}.GetHash()};
 
     std::vector<NodeId> peers_to_ask;
     {

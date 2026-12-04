@@ -131,7 +131,7 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
     const uint256 check_id{(HashWriter{} << std::string{"p384-commitment"} << *this).GetHash()};
     return P384CheckOnce(check_id, [&] {
         const auto members{utils::GetAllQuorumMembers(llmqType, util_params)};
-        const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec[0], quorumVvecHash)};
+        const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec.PointBytes(0), quorumVvecHash)};
 
         size_t sig_index{0};
         for (const auto i : util::irange(signers.size())) {
@@ -145,12 +145,18 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
         }
 
         const auto quorum_key{SharedP384QuorumKey(p384Vvec, static_cast<size_t>(llmq_params->size))};
-        if (!VerifyP384Certificate(*quorum_key, commitment_hash, p384QuorumCert)) {
+        if (quorum_key == nullptr || !VerifyP384Certificate(*quorum_key, commitment_hash, p384QuorumCert)) {
             LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate\n", quorumHash.ToString());
             return false;
         }
         return true;
     });
+}
+
+bool CFinalCommitment::P384FormsDecode() const
+{
+    const uint256 check_id{(HashWriter{} << std::string{"p384-commitment-forms"} << p384Vvec << p384QuorumCert).GetHash()};
+    return P384CheckOnce(check_id, [&] { return p384Vvec.Decode().has_value() && p384QuorumCert.Decode().has_value(); });
 }
 
 bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std::optional<BLSScheme> sig_scheme) const
@@ -210,9 +216,7 @@ bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std
             LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] %d P-384 member signatures for %d signers\n", quorumHash.ToString(), p384MembersSigs.size(), CountSigners());
             return false;
         }
-        if (p384QuorumCert.signers.size() != static_cast<size_t>(llmq_params.size) ||
-            p384QuorumCert.evals.size() != static_cast<size_t>(llmq_params.threshold) ||
-            p384QuorumCert.CountSigners() != p384QuorumCert.evals.size()) {
+        if (!p384QuorumCert.HasShape(static_cast<size_t>(llmq_params.size), static_cast<size_t>(llmq_params.threshold))) {
             LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate shape\n", quorumHash.ToString());
             return false;
         }
@@ -264,6 +268,10 @@ bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std
     }
 
     if (sig_scheme && !VerifySignatureAsync(util_params, /*queue_control=*/nullptr, *sig_scheme)) {
+        return false;
+    }
+    if (!sig_scheme && IsP384() && !P384FormsDecode()) {
+        LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] a point or scalar of the P-384 commitment is not a valid encoding\n", quorumHash.ToString());
         return false;
     }
 
@@ -372,16 +380,22 @@ bool CheckLLMQCommitment(const llmq::UtilParameters& util_params, const CFinalCo
     return true;
 }
 
-uint256 BuildP384CommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash,
-                                const std::vector<bool>& validMembers, const p384::Point& pubKey, const uint256& vvecHash)
+uint256 BuildP384CommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash, const std::vector<bool>& validMembers,
+                                Span<const uint8_t> pubkey_bytes, const uint256& vvecHash)
 {
     HashWriter hw{};
     hw << llmqType;
     hw << blockHash;
     hw << DYNBITSET(validMembers);
-    hw << pubKey;
+    hw << pubkey_bytes;
     hw << vvecHash;
     return hw.GetHash();
+}
+
+uint256 BuildP384CommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash,
+                                const std::vector<bool>& validMembers, const p384::Point& pubKey, const uint256& vvecHash)
+{
+    return BuildP384CommitmentHash(llmqType, blockHash, validMembers, pubKey.ToCompressed(), vvecHash);
 }
 
 uint256 BuildCommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash,

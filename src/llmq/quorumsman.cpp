@@ -973,7 +973,7 @@ VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CQuoru
 
 VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CQuorumManager& qman,
                                       const CBlockIndex* pindexStart, const uint256& id, const uint256& msgHash,
-                                      const tvrf::Certificate& cert)
+                                      const tvrf::LazyCertificate& cert)
 {
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
     assert(llmq_params_opt.has_value());
@@ -983,7 +983,15 @@ VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CQuoru
     }
 
     SignHash signHash{llmqType, quorum->qc->quorumHash, id, msgHash};
-    return quorum->VerifyP384(signHash.Get(), cert) ? VerifyRecSigStatus::Valid : VerifyRecSigStatus::Invalid;
+    switch (quorum->CheckP384(signHash.Get(), cert)) {
+    case P384CertVerdict::VALID:
+        return VerifyRecSigStatus::Valid;
+    case P384CertVerdict::CRAFTED:
+        return VerifyRecSigStatus::Crafted;
+    case P384CertVerdict::REFUSED:
+        break;
+    }
+    return VerifyRecSigStatus::Invalid;
 }
 
 std::optional<CFinalCommitment> SelectCommitmentForSigning(const Consensus::LLMQParams& llmq_params, const CQuorumManager& qman,
@@ -1008,7 +1016,7 @@ VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain
 
 VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain& active_chain, const CQuorumManager& qman,
                                       int signedAtHeight, const uint256& id, const uint256& msgHash,
-                                      const tvrf::Certificate& cert, const int signOffset)
+                                      const tvrf::LazyCertificate& cert, const int signOffset)
 {
     const CBlockIndex* pindexStart = WITH_LOCK(::cs_main, return SelectQuorumForSigningStartBlock(active_chain, signedAtHeight, signOffset));
     return VerifyRecoveredSig(llmqType, qman, pindexStart, id, msgHash, cert);

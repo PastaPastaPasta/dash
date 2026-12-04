@@ -110,9 +110,7 @@ CQuorum::CQuorum(const Consensus::LLMQParams& _params, CBLSWorker& _blsWorker,
     minedBlockHash{_minedBlockHash},
     members{_members.begin(), _members.end()},
     blsCache{_blsWorker},
-    m_p384_key{qc && qc->IsP384() && !qc->p384Vvec.empty() && static_cast<size_t>(params.size) <= tvrf::MAX_MEMBERS
-                   ? SharedP384QuorumKey(qc->p384Vvec, static_cast<size_t>(params.size))
-                   : nullptr}
+    m_p384_key{qc && qc->IsP384() ? SharedP384QuorumKey(qc->p384Vvec, static_cast<size_t>(params.size)) : nullptr}
 {
     assert(qc != nullptr);
     assert(m_quorum_base_block_index != nullptr);
@@ -206,15 +204,15 @@ std::optional<p384::Scalar> CQuorum::GetP384SkShare() const
     return m_p384_sk_share;
 }
 
-bool CQuorum::VerifyP384(const uint256& sign_hash, const tvrf::Certificate& cert) const
+P384CertVerdict CQuorum::CheckP384(const uint256& sign_hash, const tvrf::LazyCertificate& cert) const
 {
-    if (m_p384_key == nullptr) return false;
+    if (m_p384_key == nullptr) return P384CertVerdict::REFUSED;
     // The threshold counts valid members. The vector gives a public share for every index of the
     // quorum type, also for a member the DKG excluded, whose share is refused when it is relayed.
     for (const uint16_t index : cert.SignerIndexes()) {
-        if (index >= members.size() || !qc->validMembers[index]) return false;
+        if (index >= members.size() || !qc->validMembers[index]) return P384CertVerdict::REFUSED;
     }
-    return VerifyP384Certificate(*m_p384_key, sign_hash, cert);
+    return CheckP384Certificate(*m_p384_key, sign_hash, cert);
 }
 
 bool CQuorum::HasSkShare() const

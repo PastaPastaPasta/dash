@@ -16,6 +16,7 @@
 #include <llmq/dkgmessages.h>
 #include <llmq/net_dkg.h>
 #include <llmq/net_signing.h>
+#include <llmq/p384_cert.h>
 #include <llmq/params.h>
 #include <llmq/quorums.h>
 #include <llmq/signing.h>
@@ -23,6 +24,7 @@
 #include <p384/p384.h>
 #include <protocol.h>
 #include <streams.h>
+#include <tvrf/lazy.h>
 #include <tvrf/opkey.h>
 #include <tvrf/tvrf.h>
 #include <util/chaintype.h>
@@ -90,6 +92,19 @@ const FuzzQuorum& Quorum()
 
 //! 45 of 60, the shape of a quorum that signs InstantSend locks
 const FuzzQuorum& LargeQuorum()
+{
+    static const FuzzQuorum quorum{45, 60};
+    return quorum;
+}
+
+//! Another dealing of each shape: what a second commitment for the same quorum hash would hold
+const FuzzQuorum& OtherQuorum()
+{
+    static const FuzzQuorum quorum{2, 3};
+    return quorum;
+}
+
+const FuzzQuorum& OtherLargeQuorum()
 {
     static const FuzzQuorum quorum{45, 60};
     return quorum;
@@ -201,10 +216,28 @@ FUZZ_TARGET(tvrf_certificate)
     const auto mutated_cert{Parse<tvrf::Certificate>(mutated)};
     assert(change == 0 ? mutated_cert && tvrf::VerifyCertificate(quorum.key, quorum.msg, *mutated_cert)
                        : !mutated_cert || !tvrf::VerifyCertificate(quorum.key, quorum.msg, *mutated_cert));
+    // The form a certificate travels in is its bytes. Reading it decodes no point, so it reads
+    // whenever the layout is right, and it is a certificate exactly if the decoded form is one.
+    const auto lazy_mutated{Parse<tvrf::LazyCertificate>(mutated)};
+    assert(!mutated_cert || lazy_mutated);
+    if (lazy_mutated) {
+        assert(std::ranges::equal(Ser(*lazy_mutated), mutated));
+        const auto decoded{lazy_mutated->Decode()};
+        assert(decoded.has_value() == mutated_cert.has_value());
+        assert(!decoded || *decoded == *mutated_cert);
+        assert(llmq::VerifyP384Certificate(quorum.key, quorum.msg, *lazy_mutated) == (change == 0));
+    }
 
     // anything else: it parses or not, and verifies only if it combines to the quorum's output
     const auto bytes{provider.ConsumeRemainingBytes<uint8_t>()};
     const auto cert{ParseCanonical<tvrf::Certificate>(bytes)};
+    const auto lazy{ParseCanonical<tvrf::LazyCertificate>(bytes)};
+    assert(!cert || lazy);
+    if (lazy) {
+        assert(lazy->Decode().has_value() == cert.has_value());
+        const auto verdict{llmq::CheckP384Certificate(quorum.key, quorum.msg, *lazy)};
+        assert((verdict == llmq::P384CertVerdict::VALID) == (cert && tvrf::VerifyCertificate(quorum.key, quorum.msg, *cert)));
+    }
     if (!cert) return;
     assert(cert->signers.size() <= tvrf::MAX_MEMBERS);
     assert(cert->CountSigners() == cert->evals.size());
@@ -216,54 +249,82 @@ FUZZ_TARGET(tvrf_certificate)
 }
 
 // What consensus asks of a certificate: a quorum takes it exactly if it is a certificate for the
-// verification vector of its commitment and each of its signers is a member the DKG kept
+// verification vector of its commitment and each of its signers is a member the DKG kept.
+//
+// The quorum is built on one of two dealings and the certificate is made under either. A
+// reorganisation can mine another commitment for a quorum hash, and a certificate that verified
+// under the vector of one must not be taken under the vector of the other, whatever the memory
+// of verified certificates holds by then (it is kept across the inputs of a run).
+//
+// The expectation is stated with the decoded forms and tvrf::VerifyCertificate. The quorum reads
+// the bytes and decodes one evaluation at a time (llmq::CheckP384Certificate).
 FUZZ_TARGET(p384_quorum_verify, .init = initialize_p384_chain_params)
 {
     FuzzedDataProvider provider{buffer.data(), buffer.size()};
-    const FuzzQuorum& fixture{provider.ConsumeBool() ? LargeQuorum() : Quorum()};
+    const bool large{provider.ConsumeBool()};
+    const FuzzQuorum& first{large ? LargeQuorum() : Quorum()};
+    const FuzzQuorum& second{large ? OtherLargeQuorum() : OtherQuorum()};
+    const FuzzQuorum& of_quorum{provider.ConsumeBool() ? first : second};
+    const FuzzQuorum& of_certificate{provider.ConsumeBool() ? first : second};
 
     Consensus::LLMQParams params{Consensus::available_llmqs.front()};
     params.type = Consensus::LLMQType::LLMQ_P384_CHAINLOCKS;
-    params.size = static_cast<int>(fixture.size);
-    params.threshold = static_cast<int>(fixture.threshold);
-    auto qc{std::make_unique<llmq::CFinalCommitment>()};
-    qc->llmqType = params.type;
-    qc->nVersion = llmq::CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
-    qc->p384Vvec = fixture.dealing.vvec;
+    params.size = static_cast<int>(of_quorum.size);
+    params.threshold = static_cast<int>(of_quorum.threshold);
     // most members valid, so that a signer set is often one of valid members only
-    std::vector<bool> valid(fixture.size);
-    for (size_t member{0}; member < fixture.size; ++member) valid[member] = provider.ConsumeIntegralInRange<uint8_t>(0, 15) != 0;
-    qc->validMembers = valid;
+    std::vector<bool> valid(of_quorum.size);
+    for (size_t member{0}; member < of_quorum.size; ++member) valid[member] = provider.ConsumeIntegralInRange<uint8_t>(0, 15) != 0;
     // a quorum can have fewer members than its type has indexes
-    const size_t member_count{provider.ConsumeBool() ? fixture.size : provider.ConsumeIntegralInRange<size_t>(0, fixture.size)};
+    const size_t member_count{provider.ConsumeBool() ? of_quorum.size : provider.ConsumeIntegralInRange<size_t>(0, of_quorum.size)};
     std::vector<CDeterministicMNCPtr> members;
     for (size_t member{0}; member < member_count; ++member) members.push_back(std::make_shared<const CDeterministicMN>(member));
     static CBLSWorker worker;
     static const CBlockIndex base;
-    const llmq::CQuorum quorum{params, worker, std::move(qc), &base, uint256::ONE, members};
+    const auto quorum_on = [&](const FuzzQuorum& dealt) {
+        auto qc{std::make_unique<llmq::CFinalCommitment>()};
+        qc->llmqType = params.type;
+        qc->nVersion = llmq::CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
+        qc->p384Vvec = tvrf::LazyPoints{dealt.dealing.vvec};
+        qc->validMembers = valid;
+        return llmq::CQuorum{params, worker, std::move(qc), &base, uint256::ONE, members};
+    };
+    const llmq::CQuorum quorum{quorum_on(of_quorum)};
 
     // a certificate of any `threshold` members, as it is or with a byte changed
-    std::vector<uint16_t> signers(fixture.size);
+    std::vector<uint16_t> signers(of_certificate.size);
     std::iota(signers.begin(), signers.end(), uint16_t{0});
-    for (size_t i{0}; i < fixture.threshold; ++i) {
-        std::swap(signers[i], signers[provider.ConsumeIntegralInRange<size_t>(i, fixture.size - 1)]);
+    for (size_t i{0}; i < of_certificate.threshold; ++i) {
+        std::swap(signers[i], signers[provider.ConsumeIntegralInRange<size_t>(i, of_certificate.size - 1)]);
     }
-    signers.resize(fixture.threshold);
-    auto bytes{Ser(fixture.CertificateOf(signers))};
+    signers.resize(of_certificate.threshold);
+    auto bytes{Ser(of_certificate.CertificateOf(signers))};
     if (provider.ConsumeBool()) {
         bytes[provider.ConsumeIntegralInRange<size_t>(0, bytes.size() - 1)] ^= provider.ConsumeIntegral<uint8_t>();
     }
+    const auto lazy{Parse<tvrf::LazyCertificate>(bytes)};
     const auto cert{Parse<tvrf::Certificate>(bytes)};
-    if (!cert) return;
-    const uint256 sign_hash{provider.ConsumeBool() ? fixture.msg : uint256{2}};
+    assert(!cert || lazy);
+    if (!lazy) return;
+    const uint256 sign_hash{provider.ConsumeBool() ? of_certificate.msg : uint256{2}};
 
-    bool expected{tvrf::VerifyCertificate(fixture.key, sign_hash, *cert)};
-    for (const uint16_t signer : cert->SignerIndexes()) {
-        expected = expected && signer < members.size() && signer < valid.size() && valid[signer];
-    }
-    assert(quorum.VerifyP384(sign_hash, *cert) == expected);
-    if (std::ranges::all_of(signers, [&](uint16_t signer) { return signer < members.size() && valid[signer]; }) &&
-        std::ranges::equal(bytes, Ser(fixture.CertificateOf(signers))) && sign_hash == fixture.msg) {
+    const auto expected_under = [&](const FuzzQuorum& dealt) {
+        bool expected{cert && tvrf::VerifyCertificate(dealt.key, sign_hash, *cert)};
+        for (const uint16_t signer : lazy->SignerIndexes()) {
+            expected = expected && signer < members.size() && signer < valid.size() && valid[signer];
+        }
+        return expected;
+    };
+    const bool expected{expected_under(of_quorum)};
+    assert(quorum.VerifyP384(sign_hash, *lazy) == expected);
+    // what verified for one dealing is asked of the other right after, and again of the first
+    const FuzzQuorum& other_dealing{&of_quorum == &first ? second : first};
+    assert(quorum_on(other_dealing).VerifyP384(sign_hash, *lazy) == expected_under(other_dealing));
+    assert(quorum.VerifyP384(sign_hash, *lazy) == expected);
+    // a certificate is one for at most one of the two dealings
+    assert(!(expected && expected_under(other_dealing)));
+    if (&of_quorum == &of_certificate &&
+        std::ranges::all_of(signers, [&](uint16_t signer) { return signer < members.size() && valid[signer]; }) &&
+        std::ranges::equal(bytes, Ser(of_certificate.CertificateOf(signers))) && sign_hash == of_certificate.msg) {
         // an honest certificate of valid members is always taken
         assert(expected);
     }
@@ -361,7 +422,12 @@ FUZZ_TARGET(p384_commitment, .init = initialize_p384_chain_params)
         assert(std::ranges::equal(Ser(*qc), buffer));
         assert(qc->p384Vvec.size() <= Consensus::MAX_LLMQ_SIZE);
         assert(qc->p384MembersSigs.size() <= Consensus::MAX_LLMQ_SIZE);
-        assert(qc->p384Vvec.empty() || qc->quorumVvecHash == tvrf::HashVerificationVector(qc->p384Vvec));
+        assert(qc->p384Vvec.empty() || qc->quorumVvecHash == qc->p384Vvec.Hash());
+        // the vector is read as bytes: its hash is that of the decoded vector where it decodes
+        if (const auto points{qc->p384Vvec.Decode()}; points && !points->empty()) {
+            assert(qc->quorumVvecHash == tvrf::HashVerificationVector(*points));
+        }
+        (void)qc->P384FormsDecode();
     }
     (void)qc->IsNull();
     (void)qc->VerifyNull();

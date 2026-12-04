@@ -13,7 +13,7 @@
 
 #include <bls/bls.h>
 #include <llmq/params.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 #include <unordered_lru_cache.h>
 
 #include <gsl/pointers.h>
@@ -47,7 +47,7 @@ public:
     uint256 quorumHash{0};
     CBLSSignature sig{};
     //! In a version 2 payload, in place of sig: the certificate of the P-384 quorum that signed
-    tvrf::Certificate p384Cert;
+    tvrf::LazyCertificate p384Cert;
 
     MNHFTx() = default;
 

@@ -6,7 +6,7 @@
 #define BITCOIN_LLMQ_P384_CERT_H
 
 #include <tvrf/opkey.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 #include <uint256.h>
 
 #include <functional>
@@ -15,14 +15,29 @@
 
 namespace llmq {
 
+/** What a check of a certificate found, and with it what the check cost. */
+enum class P384CertVerdict : uint8_t {
+    VALID,
+    //! Refused for its layout or for its first evaluation, at the cost of at most one evaluation.
+    //! A peer whose chain has another commitment for the quorum sends such a certificate in good faith.
+    REFUSED,
+    //! The first evaluation is a member's and a later one is not. That costs up to a whole
+    //! certificate and is nobody's mistake: whoever relays a certificate has verified it, and an
+    //! evaluation that verifies comes from a member's key share.
+    CRAFTED,
+};
+
 /**
- * Check a P-384 quorum's certificate of `msg`.
+ * Check a P-384 quorum's certificate of `msg`: the signer set has the quorum's size, exactly
+ * `threshold` members signed, and every partial evaluation decodes and verifies. This is
+ * tvrf::VerifyCertificate on the bytes, which decodes an evaluation only when it is its turn.
  *
  * Checking costs two multi-scalar multiplications per signer, and the same certificate reaches
  * a node several times (as a recovered signature, in a ChainLock message, in a coinbase), so a
- * certificate that verified is remembered and a repeat costs one hash.
+ * certificate that verified is remembered by its bytes and a repeat costs one hash.
  */
-[[nodiscard]] bool VerifyP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::Certificate& cert);
+[[nodiscard]] P384CertVerdict CheckP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::LazyCertificate& cert);
+[[nodiscard]] bool VerifyP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::LazyCertificate& cert);
 
 /**
  * The same memory for other P-384 checks whose result depends only on the data hashed into
@@ -45,6 +60,11 @@ namespace llmq {
  * mined one and in the quorum itself.
  */
 std::shared_ptr<const tvrf::QuorumKey> SharedP384QuorumKey(const std::vector<p384::Point>& vvec, size_t members);
+/**
+ * The same from the vector's bytes, which are decoded only if the key is not known yet.
+ * Null if the vector is empty, has more members than a quorum can, or a point does not decode.
+ */
+std::shared_ptr<const tvrf::QuorumKey> SharedP384QuorumKey(const tvrf::LazyPoints& vvec, size_t members);
 
 } // namespace llmq
 

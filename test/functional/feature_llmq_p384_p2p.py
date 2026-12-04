@@ -169,9 +169,9 @@ class LLMQP384P2PTest(DashTestFramework):
         replayed = good[:-1] + [(good[-1][0], self.partial(good[-1][0], other_hash))]
         self.expect_ban(receiver, self.share_batch(2, replayed), "invalid sig shares from other node, banning",
                         setup=[self.session(2, request_id, msg_hash)])
-        # a point that is not on the curve is refused when the message is read
+        # a point that is not on the curve: a share is read as bytes, and decoded when it is verified
         off_curve = good[:-1] + [(good[-1][0], b'\x02' + b'\xff' * 48 + good[-1][1][49:])]
-        self.expect_ban(receiver, self.share_batch(2, off_curve), "rejected qbp384sigs",
+        self.expect_ban(receiver, self.share_batch(2, off_curve), "invalid sig shares from other node, banning",
                         setup=[self.session(2, request_id, msg_hash)])
         assert not self.has_recsig(receiver, request_id, msg_hash)
 

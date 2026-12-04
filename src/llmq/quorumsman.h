@@ -14,6 +14,7 @@
 #include <llmq/types.h>
 #include <saltedhasher.h>
 #include <sync.h>
+#include <tvrf/lazy.h>
 #include <tvrf/opkey.h>
 #include <util/threadinterrupt.h>
 
@@ -42,6 +43,8 @@ enum class VerifyRecSigStatus : uint8_t {
     NoQuorum,
     Invalid,
     Valid,
+    //! A P-384 certificate that was made to cost a whole verification: P384CertVerdict::CRAFTED
+    Crafted,
 };
 
 class QuorumRole;
@@ -271,10 +274,10 @@ VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain
 // The same for a quorum type that signs with the P-384 threshold VRF
 VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CQuorumManager& qman,
                                       const CBlockIndex* pindexStart, const uint256& id, const uint256& msgHash,
-                                      const tvrf::Certificate& cert);
+                                      const tvrf::LazyCertificate& cert);
 VerifyRecSigStatus VerifyRecoveredSig(Consensus::LLMQType llmqType, const CChain& active_chain, const CQuorumManager& qman,
                                       int signedAtHeight, const uint256& id, const uint256& msgHash,
-                                      const tvrf::Certificate& cert, int signOffset = SIGN_HEIGHT_OFFSET);
+                                      const tvrf::LazyCertificate& cert, int signOffset = SIGN_HEIGHT_OFFSET);
 
 /**
  * Base class providing the interface used by CQuorumManager and NetQuorum.

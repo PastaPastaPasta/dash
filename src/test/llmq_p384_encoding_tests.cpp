@@ -73,9 +73,9 @@ struct TestQuorum {
     {
         return tvrf::Evaluate(dealing.shares[member], key.PublicShare(member), tvrf::MessageContext{msg});
     }
-    tvrf::Certificate Cert(uint16_t a, uint16_t b) const
+    tvrf::LazyCertificate Cert(uint16_t a, uint16_t b) const
     {
-        return *tvrf::BuildCertificate(3, 2, {{a, Eval(a)}, {b, Eval(b)}});
+        return tvrf::LazyCertificate{*tvrf::BuildCertificate(3, 2, {{a, Eval(a)}, {b, Eval(b)}})};
     }
 };
 
@@ -105,8 +105,9 @@ BOOST_AUTO_TEST_CASE(commitment)
     qc.quorumHash = GetRandHash();
     qc.signers = {true, true, false};
     qc.validMembers = {true, true, true};
-    qc.p384Vvec = quorum.dealing.vvec;
-    qc.quorumVvecHash = tvrf::HashVerificationVector(qc.p384Vvec);
+    qc.p384Vvec = tvrf::LazyPoints{quorum.dealing.vvec};
+    qc.quorumVvecHash = tvrf::HashVerificationVector(quorum.dealing.vvec);
+    BOOST_CHECK(qc.quorumVvecHash == qc.p384Vvec.Hash());
     qc.p384QuorumCert = quorum.Cert(0, 1);
     qc.p384MembersSigs = {tvrf::SignEcdsa(tvrf::RandomScalar(), quorum.msg), tvrf::SignEcdsa(tvrf::RandomScalar(), quorum.msg)};
     BOOST_CHECK(qc.IsP384());
@@ -120,7 +121,7 @@ BOOST_AUTO_TEST_CASE(commitment)
     BOOST_CHECK(read.p384QuorumCert == qc.p384QuorumCert);
     BOOST_CHECK(read.p384MembersSigs == qc.p384MembersSigs);
     BOOST_CHECK(read.quorumVvecHash == qc.quorumVvecHash);
-    BOOST_CHECK_EQUAL(read.QuorumPublicKeyString(), qc.p384Vvec[0].ToString());
+    BOOST_CHECK_EQUAL(read.QuorumPublicKeyString(), quorum.dealing.vvec[0].ToString());
     BOOST_CHECK(Ser(read) == bytes);
 
     // the indexed version adds the quorum index
@@ -137,9 +138,14 @@ BOOST_AUTO_TEST_CASE(commitment)
     auto trailing{bytes};
     trailing.push_back(0);
     BOOST_CHECK(!Parses<llmq::CFinalCommitment>(trailing));
+    // (a point is decoded when the commitment is verified, not when it is read)
+    BOOST_CHECK(read.P384FormsDecode());
     auto bad_point{bytes};
     bad_point[2 + 1 + 32 + 2 + 2 + 1] = 0x05;
-    BOOST_CHECK(!Parses<llmq::CFinalCommitment>(bad_point));
+    BOOST_CHECK(!Deser<llmq::CFinalCommitment>(bad_point).P384FormsDecode());
+    auto bad_eval{bytes};
+    bad_eval[2 + 1 + 32 + 2 + 2 + (1 + 2 * 49) + 1 + 1] = 0x05;
+    BOOST_CHECK(!Deser<llmq::CFinalCommitment>(bad_eval).P384FormsDecode());
 
     // a null P-384 commitment has no vector, certificate or signatures
     llmq::CFinalCommitment null_qc;
@@ -253,7 +259,7 @@ BOOST_AUTO_TEST_CASE(sig_shares)
     const TestQuorum quorum;
     const uint256 quorum_hash{GetRandHash()}, id{GetRandHash()}, msg_hash{GetRandHash()};
 
-    const llmq::CSigShare share{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, 2, quorum.Eval(2)};
+    const llmq::CSigShare share{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, 2, tvrf::LazyPartialEval{quorum.Eval(2)}};
     const auto bytes{Ser(share)};
     BOOST_CHECK_EQUAL(bytes.size(), 1 + 32 + 2 + 32 + 32 + 113);
     const auto read{Deser<llmq::CSigShare>(bytes)};
@@ -270,7 +276,7 @@ BOOST_AUTO_TEST_CASE(sig_shares)
     // a batch of P-384 shares in its own wire form
     llmq::CBatchedSigShares batch;
     batch.sessionId = 77;
-    batch.p384Shares = {{0, quorum.Eval(0)}, {2, quorum.Eval(2)}};
+    batch.p384Shares = {{0, tvrf::LazyPartialEval{quorum.Eval(0)}}, {2, tvrf::LazyPartialEval{quorum.Eval(2)}}};
     BOOST_CHECK_EQUAL(batch.Count(), 2U);
     DataStream wire{};
     wire << std::vector<llmq::CBatchedSigShares>{} ;
@@ -369,9 +375,9 @@ BOOST_AUTO_TEST_CASE(coinbase_payload)
     BOOST_CHECK(std::equal(v4.begin() + 2, v4.end(), v5_none.begin() + 2));
     BOOST_CHECK(!Deser<CCbTx>(v5_none).HasP384ChainLock());
 
-    const tvrf::Certificate cert{quorum.Cert(0, 1)};
+    const tvrf::LazyCertificate cert{quorum.Cert(0, 1)};
     cbtx.p384BestCLHeightDiff = 300;
-    cbtx.p384BestCLOutput = tvrf::Combine(cert)->ToCompressed();
+    cbtx.p384BestCLOutput = tvrf::Combine(*cert.Decode())->ToCompressed();
     cbtx.p384BestCLCert = cert;
     const auto v5{Ser(cbtx)};
     BOOST_CHECK_EQUAL(v5.size(), v4.size() + 3 + 49 + (1 + 1 + 2 * 113));
@@ -514,13 +520,86 @@ BOOST_AUTO_TEST_CASE(asset_unlock)
     BOOST_CHECK(v1_tx.GetHash() == (HashWriter{} << TX_NO_WITNESS(v1_tx)).GetHash());
 }
 
+// What travels is bytes: the same bytes as the decoded objects are written as, and decoded on request only
+BOOST_AUTO_TEST_CASE(lazy_forms_are_the_bytes_of_the_decoded_forms)
+{
+    const TestQuorum quorum;
+    const tvrf::Certificate decoded{*tvrf::BuildCertificate(3, 2, {{0, quorum.Eval(0)}, {2, quorum.Eval(2)}})};
+    const tvrf::LazyCertificate lazy{decoded};
+    BOOST_CHECK(Ser(lazy) == Ser(decoded));
+    BOOST_CHECK(Deser<tvrf::LazyCertificate>(Ser(decoded)) == lazy);
+    BOOST_CHECK(lazy.Decode() == decoded);
+    BOOST_CHECK(lazy.HasShape(3, 2) && !lazy.HasShape(3, 3) && !lazy.HasShape(4, 2));
+    BOOST_CHECK(lazy.SignerIndexes() == decoded.SignerIndexes());
+    BOOST_CHECK(tvrf::LazyCertificate{}.IsNull() && Ser(tvrf::LazyCertificate{}) == Ser(tvrf::Certificate{}));
+
+    const tvrf::LazyPartialEval eval{decoded.evals[1]};
+    BOOST_CHECK(Ser(eval) == Ser(decoded.evals[1]));
+    BOOST_CHECK(eval.Decode() == decoded.evals[1]);
+    BOOST_CHECK(lazy.DecodeEval(1) == decoded.evals[1]);
+
+    const tvrf::LazyPoints points{quorum.dealing.vvec};
+    BOOST_CHECK(Ser(points) == Ser(quorum.dealing.vvec));
+    BOOST_CHECK(points.Hash() == tvrf::HashVerificationVector(quorum.dealing.vvec));
+    BOOST_CHECK(points.Decode() == quorum.dealing.vvec);
+    BOOST_CHECK_EQUAL(HexStr(points.PointBytes(1)), quorum.dealing.vvec[1].ToString());
+
+    // What does not decode is read all the same, and is found out when it is decoded: a point
+    // that is not on the curve (about every second x has none), a prefix that is none, a scalar that is not reduced
+    std::vector<uint8_t> off_curve(p384::POINT_SIZE);
+    off_curve[0] = 2;
+    while (p384::Point::FromCompressed(off_curve)) ++off_curve.back();
+    for (const auto& [offset, bytes] : std::vector<std::pair<size_t, std::vector<uint8_t>>>{
+             {0, off_curve}, {0, {5}}, {p384::POINT_SIZE + tvrf::CHALLENGE_SIZE, std::vector<uint8_t>(p384::SCALAR_SIZE, 0xff)}}) {
+        for (const size_t position : {size_t{0}, size_t{1}}) {
+            tvrf::LazyCertificate bad{lazy};
+            std::copy(bytes.begin(), bytes.end(), bad.evals.begin() + position * tvrf::PartialEval::SIZE + offset);
+            BOOST_CHECK(Deser<tvrf::LazyCertificate>(Ser(bad)) == bad);
+            BOOST_CHECK(!Parses<tvrf::Certificate>(Ser(bad)));
+            BOOST_CHECK(!bad.Decode());
+            BOOST_CHECK(bad.DecodeEval(1 - position) == decoded.evals[1 - position]);
+            // refused at the first evaluation at the cost of that one; a later one is somebody's work
+            BOOST_CHECK(llmq::CheckP384Certificate(quorum.key, quorum.msg, bad) ==
+                        (position == 0 ? llmq::P384CertVerdict::REFUSED : llmq::P384CertVerdict::CRAFTED));
+        }
+    }
+    auto bad_points{Ser(quorum.dealing.vvec)};
+    std::copy(off_curve.begin(), off_curve.end(), bad_points.begin() + 1 + p384::POINT_SIZE);
+    const auto lazy_bad_points{Deser<tvrf::LazyPoints>(bad_points)};
+    BOOST_CHECK(!lazy_bad_points.Decode());
+    BOOST_CHECK(llmq::SharedP384QuorumKey(lazy_bad_points, 3) == nullptr);
+    BOOST_CHECK(llmq::SharedP384QuorumKey(tvrf::LazyPoints{}, 3) == nullptr);
+    BOOST_CHECK(llmq::SharedP384QuorumKey(points, tvrf::MAX_MEMBERS + 1) == nullptr);
+
+    // the key of a vector is found by its bytes, under the id the decoded vector has
+    const auto key{llmq::SharedP384QuorumKey(points, 3)};
+    BOOST_REQUIRE(key != nullptr);
+    BOOST_CHECK(key->Id() == quorum.key.Id());
+    BOOST_CHECK(llmq::SharedP384QuorumKey(points, 3) == key);
+    BOOST_CHECK(llmq::SharedP384QuorumKey(quorum.dealing.vvec, 3) == key);
+
+    // the verdicts are those of the check on decoded forms
+    BOOST_CHECK(tvrf::VerifyCertificate(quorum.key, quorum.msg, decoded));
+    BOOST_CHECK(llmq::CheckP384Certificate(quorum.key, quorum.msg, lazy) == llmq::P384CertVerdict::VALID);
+    BOOST_CHECK(llmq::CheckP384Certificate(quorum.key, GetRandHash(), lazy) == llmq::P384CertVerdict::REFUSED);
+    const tvrf::QuorumKey four_members{quorum.dealing.vvec, 4};
+    BOOST_CHECK(llmq::CheckP384Certificate(four_members, quorum.msg, lazy) == llmq::P384CertVerdict::REFUSED);
+    tvrf::Certificate second_wrong{decoded};
+    second_wrong.evals[1] = quorum.Eval(1);
+    BOOST_CHECK(!tvrf::VerifyCertificate(quorum.key, quorum.msg, second_wrong));
+    BOOST_CHECK(llmq::CheckP384Certificate(quorum.key, quorum.msg, tvrf::LazyCertificate{second_wrong}) == llmq::P384CertVerdict::CRAFTED);
+    tvrf::Certificate first_wrong{decoded};
+    first_wrong.evals[0] = quorum.Eval(1);
+    BOOST_CHECK(llmq::CheckP384Certificate(quorum.key, quorum.msg, tvrf::LazyCertificate{first_wrong}) == llmq::P384CertVerdict::REFUSED);
+}
+
 // A certificate that verified is not verified again; one that did not is, every time
 BOOST_AUTO_TEST_CASE(verified_certificates_are_remembered)
 {
     const TestQuorum quorum;
-    const tvrf::Certificate cert{quorum.Cert(0, 1)};
-    tvrf::Certificate bad{cert};
-    bad.evals[0].c[0] ^= 1;
+    const tvrf::LazyCertificate cert{quorum.Cert(0, 1)};
+    tvrf::LazyCertificate bad{cert};
+    bad.evals[p384::POINT_SIZE] ^= 1;
 
     BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));
     BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));

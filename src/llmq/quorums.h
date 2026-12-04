@@ -15,7 +15,7 @@
 #include <span.h>
 #include <sync.h>
 #include <threadsafety.h>
-#include <tvrf/tvrf.h>
+#include <llmq/p384_cert.h>
 #include <uint256.h>
 #include <util/time.h>
 
@@ -232,7 +232,12 @@ public:
     bool SetP384SecretKeyShare(const p384::Scalar& share, const uint256& protx_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
     [[nodiscard]] std::optional<p384::Scalar> GetP384SkShare() const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
     //! Whether `cert` is this P-384 quorum's certificate of `sign_hash`
-    [[nodiscard]] bool VerifyP384(const uint256& sign_hash, const tvrf::Certificate& cert) const;
+    //! Whether the quorum signed `sign_hash` with this certificate: every signer a valid member, and the certificate verifies
+    [[nodiscard]] P384CertVerdict CheckP384(const uint256& sign_hash, const tvrf::LazyCertificate& cert) const;
+    [[nodiscard]] bool VerifyP384(const uint256& sign_hash, const tvrf::LazyCertificate& cert) const
+    {
+        return CheckP384(sign_hash, cert) == P384CertVerdict::VALID;
+    }
     //! Whether this node holds a secret key share of the quorum, under either scheme
     [[nodiscard]] bool HasSkShare() const EXCLUSIVE_LOCKS_REQUIRED(!cs_vvec_shShare);
 

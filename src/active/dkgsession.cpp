@@ -1167,8 +1167,8 @@ std::vector<CFinalCommitment> ActiveDKGSession::FinalizeP384Commitments()
         fqc.nVersion = CFinalCommitment::GetVersion(params.type, isQuorumRotationEnabled, /*is_basic_scheme_active=*/true);
         fqc.quorumIndex = isQuorumRotationEnabled ? quorumIndex : 0;
         fqc.validMembers = valid_members;
-        fqc.p384Vvec = quorum_key->VerificationVector();
-        fqc.quorumVvecHash = tvrf::HashVerificationVector(fqc.p384Vvec);
+        fqc.p384Vvec = tvrf::LazyPoints{quorum_key->VerificationVector()};
+        fqc.quorumVvecHash = fqc.p384Vvec.Hash();
 
         // One signature per signer in member order. The certificate takes the first threshold of
         // the signers that the commitment calls valid.
@@ -1206,7 +1206,7 @@ std::vector<CFinalCommitment> ActiveDKGSession::FinalizeP384Commitments()
             logger.Batch("%d of %d signers are valid members, too few for the quorum certificate", evals.size(), by_signer.size());
             continue;
         }
-        fqc.p384QuorumCert = std::move(*cert);
+        fqc.p384QuorumCert = tvrf::LazyCertificate{*cert};
 
         cxxtimer::Timer t1(true);
         if (!fqc.Verify({m_dmnman, m_qsnapman, m_chainman, m_quorum_base_block_index}, BLSScheme::Basic)) {

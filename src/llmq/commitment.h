@@ -9,7 +9,7 @@
 #include <llmq/params.h>
 #include <llmq/types.h>
 #include <tvrf/opkey.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 #include <util/helpers.h>
 #include <util/std23.h>
 
@@ -73,9 +73,9 @@ public:
     // membersSig. Every verifier of the quorum's signatures needs the members' public shares, so
     // the verification vector they derive from is on chain. Its first element is the quorum public
     // key, and quorumVvecHash is its hash, computed when the commitment is read.
-    std::vector<p384::Point> p384Vvec;
+    tvrf::LazyPoints p384Vvec;
     //! Certificate of the quorum over the commitment hash: threshold members hold working shares
-    tvrf::Certificate p384QuorumCert;
+    tvrf::LazyCertificate p384QuorumCert;
     //! One ECDSA signature over the commitment hash per signer, in member order
     std::vector<tvrf::EcdsaSig> p384MembersSigs;
 
@@ -97,6 +97,13 @@ public:
                               CCheckQueueControl<utils::BlsCheck>* queue_control, BLSScheme scheme) const;
     //! The members' signatures and the quorum certificate of a P-384 commitment.
     bool VerifyP384Signatures(const llmq::UtilParameters& util_params) const;
+    /**
+     * Whether every point and scalar of the vector and the certificate of a P-384 commitment
+     * is a valid encoding. They are read as bytes, and verifying the signatures decodes them;
+     * this is for a commitment whose signatures are not verified, which must not be accepted
+     * with a vector that is none.
+     */
+    bool P384FormsDecode() const;
     //! std::nullopt skips signature verification; a value verifies signatures under that scheme.
     bool Verify(const llmq::UtilParameters& util_params, std::optional<BLSScheme> sig_scheme) const;
     bool VerifyNull() const;
@@ -142,7 +149,7 @@ public:
     //! The quorum public key in hex, whichever scheme the quorum uses. Empty for a null commitment.
     [[nodiscard]] std::string QuorumPublicKeyString() const
     {
-        if (IsP384()) return p384Vvec.empty() ? std::string{} : p384Vvec[0].ToString();
+        if (IsP384()) return p384Vvec.empty() ? std::string{} : HexStr(p384Vvec.PointBytes(0));
         return quorumPublicKey.ToString(GetBLSScheme());
     }
 
@@ -162,9 +169,9 @@ public:
         }
         if (obj.IsP384()) {
             READWRITE(DYNBITSET(obj.signers), DYNBITSET(obj.validMembers),
-                      LIMITED_VECTOR(obj.p384Vvec, Consensus::MAX_LLMQ_SIZE), obj.p384QuorumCert,
+                      obj.p384Vvec, obj.p384QuorumCert,
                       LIMITED_VECTOR(obj.p384MembersSigs, Consensus::MAX_LLMQ_SIZE));
-            SER_READ(obj, obj.quorumVvecHash = obj.p384Vvec.empty() ? uint256{} : tvrf::HashVerificationVector(obj.p384Vvec));
+            SER_READ(obj, obj.quorumVvecHash = obj.p384Vvec.empty() ? uint256{} : obj.p384Vvec.Hash());
             return;
         }
         READWRITE(DYNBITSET(obj.signers), DYNBITSET(obj.validMembers),
@@ -186,7 +193,7 @@ public:
             quorumSig.IsValid()) {
             return false;
         }
-        if (!p384Vvec.empty() || !p384QuorumCert.evals.empty() || p384QuorumCert.CountSigners() != 0 ||
+        if (!p384Vvec.empty() || !p384QuorumCert.IsNull() ||
             !p384MembersSigs.empty()) {
             return false;
         }
@@ -235,6 +242,9 @@ uint256 BuildCommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHa
 /** The commitment hash of a P-384 quorum: as above with the 49-byte P-384 quorum public key. */
 uint256 BuildP384CommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash, const std::vector<bool>& validMembers,
                                 const p384::Point& pubKey, const uint256& vvecHash);
+/** The same from the key's 49 bytes. */
+uint256 BuildP384CommitmentHash(Consensus::LLMQType llmqType, const uint256& blockHash, const std::vector<bool>& validMembers,
+                                Span<const uint8_t> pubkey_bytes, const uint256& vvecHash);
 
 } // namespace llmq
 

@@ -9,7 +9,7 @@
 #include <consensus/consensus.h>
 #include <serialize.h>
 #include <llmq/params.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 #include <uint256.h>
 
 #include <cstdint>
@@ -40,7 +40,7 @@ struct InstantSendLock {
     uint256 txid;
     uint256 cycleHash;
     CBLSLazySignature sig;
-    tvrf::Certificate p384Cert;
+    tvrf::LazyCertificate p384Cert;
 
     InstantSendLock() = default;
 

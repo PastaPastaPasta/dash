@@ -23,10 +23,10 @@ ChainLockSig::ChainLockSig(int32_t nHeight, const uint256& blockHash, const CBLS
 {
 }
 
-ChainLockSig::ChainLockSig(int32_t nHeight, const uint256& blockHash, const tvrf::Certificate& cert) :
+ChainLockSig::ChainLockSig(int32_t nHeight, const uint256& blockHash, const tvrf::LazyCertificate& cert) :
     nHeight{nHeight},
     blockHash{blockHash},
-    m_p384_cert{std::make_shared<const tvrf::Certificate>(cert)}
+    m_p384_cert{std::make_shared<const tvrf::LazyCertificate>(cert)}
 {
 }
 

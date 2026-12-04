@@ -311,7 +311,8 @@ static RPCHelpMan getbestchainlock()
     if (!p384_clsig.IsNull()) {
         DataStream cert_bytes{};
         cert_bytes << p384_clsig.getP384Cert();
-        const auto vrf_output{tvrf::Combine(p384_clsig.getP384Cert())};
+        const auto cert{p384_clsig.getP384Cert().Decode()};
+        const auto vrf_output{cert ? tvrf::Combine(*cert) : std::nullopt};
         UniValue p384(UniValue::VOBJ);
         p384.pushKV("blockhash", p384_clsig.getBlockHash().GetHex());
         p384.pushKV("height", p384_clsig.getHeight());

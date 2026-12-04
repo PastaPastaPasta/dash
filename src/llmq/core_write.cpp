@@ -31,7 +31,7 @@ UniValue CFinalCommitment::ToJson() const
         std::string members_sigs;
         for (const auto& sig : p384MembersSigs) members_sigs += HexStr(sig.bytes);
         UniValue vvec(UniValue::VARR);
-        for (const auto& point : p384Vvec) vvec.push_back(point.ToString());
+        for (size_t i{0}; i < p384Vvec.size(); ++i) vvec.push_back(HexStr(p384Vvec.PointBytes(i)));
         obj.pushKV("quorumPublicKey", QuorumPublicKeyString());
         obj.pushKV("quorumVvecHash", quorumVvecHash.ToString());
         obj.pushKV("quorumSig", HexStr(cert));
@@ -124,10 +124,11 @@ UniValue CRecoveredSig::ToJson() const
     ret.pushKV("id", id.ToString());
     ret.pushKV("msgHash", msgHash.ToString());
     if (IsP384()) {
-        const tvrf::Certificate cert{p384Cert ? *p384Cert : tvrf::Certificate{}};
+        const tvrf::LazyCertificate cert{p384Cert ? *p384Cert : tvrf::LazyCertificate{}};
         DataStream cert_bytes{};
         cert_bytes << cert;
-        const auto vrf_output{tvrf::Combine(cert)};
+        const auto decoded{cert.Decode()};
+        const auto vrf_output{decoded ? tvrf::Combine(*decoded) : std::nullopt};
         ret.pushKV("sig", HexStr(cert_bytes));
         ret.pushKV("hash", Hash(cert_bytes).ToString());
         ret.pushKV("scheme", "p384tvrf");

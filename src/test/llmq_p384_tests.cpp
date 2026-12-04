@@ -516,7 +516,7 @@ BOOST_AUTO_TEST_CASE(certificate_signers_are_valid_members)
         BOOST_REQUIRE(cert.has_value());
         // every pair of shares of the dealt key is a certificate for the vector alone
         BOOST_CHECK(tvrf::VerifyCertificate(key, sign_hash, *cert));
-        return *cert;
+        return tvrf::LazyCertificate{*cert};
     };
 
     CBLSWorker worker;
@@ -526,7 +526,7 @@ BOOST_AUTO_TEST_CASE(certificate_signers_are_valid_members)
         qc->llmqType = llmq_params.type;
         qc->nVersion = llmq::CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
         qc->validMembers = std::move(valid);
-        qc->p384Vvec = dealing.vvec;
+        qc->p384Vvec = tvrf::LazyPoints{dealing.vvec};
         std::vector<CDeterministicMNCPtr> members;
         for (size_t i{0}; i < member_count; ++i) members.push_back(std::make_shared<const CDeterministicMN>(i));
         return llmq::CQuorum{llmq_params, worker, std::move(qc), &base, uint256::ONE, members};

@@ -9,7 +9,7 @@
 
 #include <llmq/params.h>
 #include <primitives/transaction.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 
 #include <univalue.h>
 
@@ -73,7 +73,7 @@ public:
      */
     uint32_t p384BestCLHeightDiff{0};
     std::array<uint8_t, p384::POINT_SIZE> p384BestCLOutput{};
-    tvrf::Certificate p384BestCLCert;
+    tvrf::LazyCertificate p384BestCLCert;
 
     [[nodiscard]] bool HasP384ChainLock() const
     {

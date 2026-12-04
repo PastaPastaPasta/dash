@@ -13,7 +13,7 @@
 #include <saltedhasher.h>
 #include <hash.h>
 #include <sync.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 #include <unordered_lru_cache.h>
 
 #include <memory>
@@ -80,7 +80,7 @@ class CRecoveredSig : virtual public CSigBase
 public:
     const CBLSLazySignature sig;
     //! What a P-384 quorum produces in place of sig: the partial evaluations of a threshold of members
-    const std::shared_ptr<const tvrf::Certificate> p384Cert;
+    const std::shared_ptr<const tvrf::LazyCertificate> p384Cert;
 
     CRecoveredSig() = default;
 
@@ -94,9 +94,9 @@ public:
         UpdateHash();
     };
     CRecoveredSig(Consensus::LLMQType _llmqType, const uint256& _quorumHash, const uint256& _id,
-                  const uint256& _msgHash, const tvrf::Certificate& cert) :
+                  const uint256& _msgHash, const tvrf::LazyCertificate& cert) :
         CSigBase(_llmqType, _quorumHash, _id, _msgHash),
-        p384Cert(std::make_shared<const tvrf::Certificate>(cert))
+        p384Cert(std::make_shared<const tvrf::LazyCertificate>(cert))
     {
         UpdateHash();
     }
@@ -125,7 +125,7 @@ public:
     {
         s << llmqType << quorumHash << id << msgHash;
         if (IsP384()) {
-            s << (p384Cert ? *p384Cert : tvrf::Certificate{});
+            s << (p384Cert ? *p384Cert : tvrf::LazyCertificate{});
         } else {
             s << sig;
         }
@@ -136,9 +136,9 @@ public:
         s >> const_cast<Consensus::LLMQType&>(llmqType) >> const_cast<uint256&>(quorumHash) >> const_cast<uint256&>(id) >>
             const_cast<uint256&>(msgHash);
         if (IsP384()) {
-            auto cert{std::make_shared<tvrf::Certificate>()};
+            auto cert{std::make_shared<tvrf::LazyCertificate>()};
             s >> *cert;
-            const_cast<std::shared_ptr<const tvrf::Certificate>&>(p384Cert) = std::move(cert);
+            const_cast<std::shared_ptr<const tvrf::LazyCertificate>&>(p384Cert) = std::move(cert);
         } else {
             s >> const_cast<CBLSLazySignature&>(sig);
         }

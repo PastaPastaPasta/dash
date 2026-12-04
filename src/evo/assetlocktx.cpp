@@ -117,7 +117,7 @@ static bool VerifyAssetUnlockSig(const CAssetUnlockPayload& payload, ScanQuorums
 
     // The proof of a version 3 payload names its scheme, and with it the quorum type that signed
     std::optional<CBLSSignature> bls_sig;
-    std::optional<tvrf::Certificate> p384_cert;
+    std::optional<tvrf::LazyCertificate> p384_cert;
     if (!payload.HasProof()) {
         bls_sig = payload.getQuorumSig();
     } else if (payload.getSchemeId() == CAssetUnlockPayload::SCHEME_BLS) {

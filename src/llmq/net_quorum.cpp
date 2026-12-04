@@ -254,10 +254,10 @@ void NetQuorum::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataSt
             const size_t expected_vvec_size{static_cast<size_t>(pQuorum->params.threshold)};
             if (pQuorum->IsP384()) {
                 // Nothing to learn: the vector is in the commitment. Only `quorum getdata` asks for it.
-                std::vector<p384::Point> p384_vvec;
+                tvrf::LazyPoints p384_vvec;
                 try {
-                    if (!UnserializeVectorWithMaxSize(vRecv, p384_vvec, expected_vvec_size) ||
-                        p384_vvec != pQuorum->qc->p384Vvec) {
+                    vRecv >> p384_vvec;
+                    if (p384_vvec.size() != expected_vvec_size || !(p384_vvec == pQuorum->qc->p384Vvec)) {
                         m_peer_manager->PeerMisbehaving(pfrom.GetId(), 100, "invalid quorum verification vector");
                         return;
                     }

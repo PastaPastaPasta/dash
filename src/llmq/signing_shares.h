@@ -11,7 +11,7 @@
 #include <llmq/params.h>
 #include <llmq/signhash.h>
 #include <llmq/signing.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 
 #include <random.h>
 #include <saltedhasher.h>
@@ -56,7 +56,7 @@ protected:
 public:
     CBLSLazySignature sigShare;
     //! The share of a member of a P-384 quorum, used in place of sigShare
-    std::shared_ptr<const tvrf::PartialEval> p384Share;
+    std::shared_ptr<const tvrf::LazyPartialEval> p384Share;
 
     SigShareKey key;
 
@@ -70,10 +70,10 @@ public:
                     quorumMember(_quorumMember),
                     sigShare(_sigShare) {};
     CSigShare(Consensus::LLMQType _llmqType, const uint256& _quorumHash, const uint256& _id, const uint256& _msgHash,
-              uint16_t _quorumMember, const tvrf::PartialEval& p384_share) :
+              uint16_t _quorumMember, const tvrf::LazyPartialEval& p384_share) :
         CSigBase(_llmqType, _quorumHash, _id, _msgHash),
         quorumMember(_quorumMember),
-        p384Share(std::make_shared<const tvrf::PartialEval>(p384_share))
+        p384Share(std::make_shared<const tvrf::LazyPartialEval>(p384_share))
     {
     }
 
@@ -108,9 +108,9 @@ public:
     {
         s >> llmqType >> quorumHash >> quorumMember >> id >> msgHash;
         if (Consensus::UsesP384Form(llmqType)) {
-            tvrf::PartialEval eval;
+            tvrf::LazyPartialEval eval;
             s >> eval;
-            p384Share = std::make_shared<const tvrf::PartialEval>(eval);
+            p384Share = std::make_shared<const tvrf::LazyPartialEval>(eval);
         } else {
             s >> sigShare;
         }
@@ -189,7 +189,7 @@ public:
     uint32_t sessionId{UNINITIALIZED_SESSION_ID};
     std::vector<std::pair<uint16_t, CBLSLazySignature>> sigShares;
     //! For a session of a P-384 quorum, in place of sigShares. Such a batch travels in QBP384SHARES.
-    std::vector<std::pair<uint16_t, tvrf::PartialEval>> p384Shares;
+    std::vector<std::pair<uint16_t, tvrf::LazyPartialEval>> p384Shares;
 
 public:
     SERIALIZE_METHODS(CBatchedSigShares, obj)
@@ -607,7 +607,7 @@ private:
     bool GetSessionInfoByRecvId(NodeId nodeId, uint32_t sessionId, CSigSharesNodeState::SessionInfo& retInfo)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
     static CSigShare RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, CBLSLazySignature>& in);
-    static CSigShare RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::PartialEval>& in);
+    static CSigShare RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::LazyPartialEval>& in);
     std::shared_ptr<CRecoveredSig> TryRecoverP384Sig(const CQuorum& quorum, const uint256& id, const uint256& msgHash)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
     std::optional<CSigShare> CreateP384SigShare(const CQuorum& quorum, const uint256& id, const uint256& msgHash) const;

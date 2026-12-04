@@ -685,13 +685,13 @@ static RPCHelpMan quorum_platformsign()
 }
 
 //! A P-384 quorum's certificate from its hex serialisation, or nothing if it is not exactly one certificate
-static std::optional<tvrf::Certificate> ParseP384Certificate(const std::string& hex)
+static std::optional<tvrf::LazyCertificate> ParseP384Certificate(const std::string& hex)
 {
     const auto bytes{TryParseHex<uint8_t>(hex)};
     if (!bytes) return std::nullopt;
     try {
         DataStream stream{*bytes};
-        tvrf::Certificate cert;
+        tvrf::LazyCertificate cert;
         stream >> cert;
         if (!stream.empty()) return std::nullopt;
         return cert;

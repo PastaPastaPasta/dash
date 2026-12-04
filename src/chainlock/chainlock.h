@@ -9,7 +9,7 @@
 #include <gsl/pointers.h>
 #include <serialize.h>
 #include <sync.h>
-#include <tvrf/tvrf.h>
+#include <tvrf/lazy.h>
 #include <uint256.h>
 
 #include <map>
@@ -33,21 +33,21 @@ private:
     uint256 blockHash;
     CBLSSignature sig;
     //! Set for a ChainLock of the P-384 quorum type, which has this certificate in place of sig
-    std::shared_ptr<const tvrf::Certificate> m_p384_cert;
+    std::shared_ptr<const tvrf::LazyCertificate> m_p384_cert;
 
 public:
     ChainLockSig();
     ~ChainLockSig();
 
     ChainLockSig(int32_t nHeight, const uint256& blockHash, const CBLSSignature& sig);
-    ChainLockSig(int32_t nHeight, const uint256& blockHash, const tvrf::Certificate& cert);
+    ChainLockSig(int32_t nHeight, const uint256& blockHash, const tvrf::LazyCertificate& cert);
 
     [[nodiscard]] int32_t getHeight() const { return nHeight; }
     [[nodiscard]] const uint256& getBlockHash() const { return blockHash; }
     [[nodiscard]] const CBLSSignature& getSig() const { return sig; }
     [[nodiscard]] bool IsP384() const { return m_p384_cert != nullptr; }
     //! The certificate of a P-384 ChainLock. Must not be called on a BLS one.
-    [[nodiscard]] const tvrf::Certificate& getP384Cert() const { return *m_p384_cert; }
+    [[nodiscard]] const tvrf::LazyCertificate& getP384Cert() const { return *m_p384_cert; }
     [[nodiscard]] bool IsNull() const { return nHeight == -1 && blockHash == uint256(); }
     [[nodiscard]] std::string ToString() const;
     /**
@@ -78,7 +78,7 @@ public:
     template <typename Stream>
     void UnserializeP384(Stream& s)
     {
-        auto cert{std::make_shared<tvrf::Certificate>()};
+        auto cert{std::make_shared<tvrf::LazyCertificate>()};
         s >> nHeight >> blockHash >> *cert;
         sig = CBLSSignature{};
         m_p384_cert = std::move(cert);

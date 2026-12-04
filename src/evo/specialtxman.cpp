@@ -379,7 +379,8 @@ bool CSpecialTxProcessor::CheckCbTxBestP384Chainlock(const CCbTx& cbTx, const CB
     if (chainlock::VerifyChainLock(m_consensus_params, chain, m_qman, clsig) != llmq::VerifyRecSigStatus::Valid) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-invalid-clsig");
     }
-    const auto output{tvrf::Combine(cbTx.p384BestCLCert)};
+    const auto cert{cbTx.p384BestCLCert.Decode()};
+    const auto output{cert ? tvrf::Combine(*cert) : std::nullopt};
     if (!output || output->ToCompressed() != cbTx.p384BestCLOutput) {
         return state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-p384-output");
     }

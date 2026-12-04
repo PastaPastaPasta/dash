@@ -455,7 +455,8 @@ void NetSigning::ProcessPendingSigShares(
                 const auto pub_share{p384_quorum->GetP384PubKeyShare(sigShare.getQuorumMember())};
                 const auto& ctx{p384_contexts.try_emplace(sigShare.GetSignHash(), sigShare.GetSignHash()).first->second};
                 verifyCount++;
-                if (sigShare.p384Share == nullptr || !pub_share || !tvrf::VerifyPartial(*pub_share, ctx, *sigShare.p384Share)) {
+                const auto eval{sigShare.p384Share && pub_share ? sigShare.p384Share->Decode() : std::nullopt};
+                if (!eval || !tvrf::VerifyPartial(*pub_share, ctx, *eval)) {
                     batchVerifier.badSources.emplace(nodeId);
                     break;
                 }

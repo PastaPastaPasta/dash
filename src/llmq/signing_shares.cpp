@@ -822,7 +822,8 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuoru
             }
             evals.reserve(shares_for_sign_hash->size());
             for (const auto& [member, share] : *shares_for_sign_hash) {
-                if (share.p384Share) evals.emplace_back(member, *share.p384Share);
+                // every stored share was verified, so it decodes
+                if (const auto eval{share.p384Share ? share.p384Share->Decode() : std::nullopt}) evals.emplace_back(member, *eval);
             }
         }
         if (evals.size() < threshold) return nullptr;
@@ -838,10 +839,10 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuoru
         // That every stored share was verified is this node's own bookkeeping, and the memory of
         // verified certificates is what block validation trusts: only the verifier writes to it.
         // A certificate this node built is verified like anybody's before it is used or relayed.
-        if (quorum.VerifyP384(sign_hash, *cert)) {
+        if (const tvrf::LazyCertificate lazy_cert{*cert}; quorum.VerifyP384(sign_hash, lazy_cert)) {
             LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- built certificate. id=%s, msgHash=%s\n", __func__,
                      id.ToString(), msgHash.ToString());
-            return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, *cert);
+            return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, lazy_cert);
         }
 
         // A stored share does not fit the quorum, which happens when the quorum is not the one the
@@ -1451,7 +1452,7 @@ CSigShare CSigSharesManager::RebuildSigShare(const CSigSharesNodeState::SessionI
     return sigShare;
 }
 
-CSigShare CSigSharesManager::RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::PartialEval>& in)
+CSigShare CSigSharesManager::RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::LazyPartialEval>& in)
 {
     const auto& [member, eval] = in;
     CSigShare sigShare(session.llmqType, session.quorumHash, session.id, session.msgHash, member, eval);
@@ -1818,7 +1819,8 @@ std::optional<CSigShare> CSigSharesManager::CreateP384SigShare(const CQuorum& qu
         LogPrintf("CSigSharesManager::%s -- our share for quorum %s does not verify\n", __func__, quorum.qc->quorumHash.ToString());
         return std::nullopt;
     }
-    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(member_idx), eval);
+    CSigShare sigShare(quorum.params.type, quorum.qc->quorumHash, id, msgHash, static_cast<uint16_t>(member_idx),
+                       tvrf::LazyPartialEval{eval});
     sigShare.UpdateKey();
 
     LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- created sigShare. signHash=%s, id=%s, msgHash=%s, llmqType=%d, quorum=%s, time=%s\n",

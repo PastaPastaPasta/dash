@@ -151,7 +151,7 @@ static bool CheckMNHFTxImpl(const node::BlockManager& blockman, GetQuorum&& get_
     CMutableTransaction tx_copy(tx);
     auto payload_copy = mnhfTx;
     payload_copy.signal.sig = CBLSSignature();
-    payload_copy.signal.p384Cert = tvrf::Certificate{};
+    payload_copy.signal.p384Cert = tvrf::LazyCertificate{};
     SetTxPayload(tx_copy, payload_copy);
     const uint256 msgHash = tx_copy.GetHash();
 
