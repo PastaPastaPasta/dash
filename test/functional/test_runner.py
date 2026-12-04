@@ -114,6 +114,7 @@ BASE_SCRIPTS = [
     'feature_llmq_signing.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_instantsend.py', # NOTE: needs dash_hash to pass
+    'feature_llmq_p384_handover.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_asset_unlock.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_p2p.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_ops.py', # NOTE: needs dash_hash to pass

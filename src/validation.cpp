@@ -874,7 +874,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     if (auto conflictLockOpt = m_isman ? m_isman->ConflictingISLockIfAny(tx) : std::nullopt; conflictLockOpt.has_value()) {
-        auto& [_, conflict_txid] = conflictLockOpt.value();
+        const uint256& conflict_txid{conflictLockOpt->txid};
 
         GetMainSignals().NotifyInstantSendDoubleSpendAttempt(ptx, m_pool.get(conflict_txid), conflict_txid);
         LogPrintf("ERROR: AcceptToMemoryPool : Transaction %s conflicts with locked TX %s\n", hash.ToString(), conflict_txid.ToString());
@@ -2969,10 +2969,15 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (m_isman != nullptr && !m_chainman.IsInitialBlockDownload()) {
         // Require other nodes to comply, send them some data in case they are missing it.
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
+        // Which locks a block is held to follows from its own place in its chain, not from where
+        // this node's tip is: the lock of a BLS quorum binds a block below the exclusive stage of
+        // the P-384 deployment and none of that stage. The lock of a P-384 quorum binds every block.
+        const bool bls_locks_bind{llmq::GetP384Stage(pindex->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE};
         for (const auto& tx : block.vtx) {
             if (!instantsend::HasLockInputs(*tx)) continue;
-            if (auto conflictLockOpt = m_isman->ConflictingISLockIfAny(*tx)) {
-                auto [conflict_islock_hash, conflict_txid] = conflictLockOpt.value();
+            if (auto conflictLockOpt = m_isman->ConflictingISLockIfAny(*tx, bls_locks_bind)) {
+                const uint256& conflict_islock_hash{conflictLockOpt->islock_hash};
+                const uint256& conflict_txid{conflictLockOpt->txid};
                 if (has_chainlock) {
                     LogPrint(BCLog::ALL, "ConnectBlock(DASH): chain-locked transaction %s overrides islock %s\n", tx->GetHash().ToString(), conflict_islock_hash.ToString());
                     m_isman->RemoveConflictingISLocksByTx(*tx);
@@ -2980,6 +2985,11 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                     // The node which relayed this should switch to correct chain.
                     // TODO: relay instantsend data/proof.
                     LogPrintf("ERROR: ConnectBlock(DASH): transaction %s conflicts with transaction lock %s\n", tx->GetHash().ToString(), conflict_txid.ToString());
+                    if (!conflictLockOpt->p384 && !fJustCheck) {
+                        // Such a lock stops binding where the exclusive stage starts, and this
+                        // block is looked at again then (see NetInstantSend::BLSLocksChanged)
+                        m_isman->NoteRefusedForBLSLock(pindex->GetBlockHash());
+                    }
                     return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "conflict-tx-lock");
                 }
             }
@@ -3351,6 +3361,11 @@ void Chainstate::UpdateTip(const CBlockIndex* pindexNew)
     }
 
     Consensus::g_p384_active_at_tip = llmq::IsP384DeploymentActive(pindexNew, m_chainman);
+    if (m_isman != nullptr) {
+        // With the tip and not after it: the next block and the mempool are held to the locks
+        // that bind at this tip
+        m_isman->SetBLSLocks(llmq::GetBLSLocks(pindexNew, m_chainman));
+    }
 
     // New best block
     if (m_mempool) {
@@ -3631,13 +3646,6 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
     const bool exclusive_stage_starts{llmq::IsP384DeploymentPossible(m_chainman.GetConsensus()) &&
                                       llmq::GetP384Stage(pindexNew, m_chainman) >= llmq::P384Stage::EXCLUSIVE &&
                                       llmq::GetP384Stage(pindexNew->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE};
-    if (exclusive_stage_starts && m_isman != nullptr && this == &m_chainman.ActiveChainstate()) {
-        // The next block is the first of the exclusive stage, and BLS quorums lock nothing from
-        // here on. Done with the tip and not after it: the next block is validated against the
-        // locks this node holds.
-        const size_t retired{m_isman->RetireBLSLocks()};
-        LogPrintf("%s: the exclusive stage of p384tvrf starts with the next block, %d BLS InstantSend locks removed\n", __func__, retired);
-    }
     if (m_mempool && exclusive_stage_starts) {
         // A special transaction that was valid until now and is not any more (authorised or
         // signed with BLS) must not reach a block template.
@@ -4339,6 +4347,15 @@ bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *
         (void)m_chainman.GetNotifications().blockTip(GetSynchronizationState(m_chainman.IsInitialBlockDownload()), *pindex->pprev);
     }
     return true;
+}
+
+void Chainstate::ReconsiderRefusedBlock(CBlockIndex* pindex)
+{
+    AssertLockHeld(cs_main);
+    if (pindex == nullptr || pindex->IsValid() || m_chain.Contains(pindex)) return;
+    // (a block that is marked as failed is in no set of candidates, which are ordered by this)
+    pindex->nSequenceId = m_chainman.nBlockSequenceId++;
+    ResetBlockFailureFlags(pindex);
 }
 
 void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex, bool ignore_chainlocks) {

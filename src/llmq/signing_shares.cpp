@@ -271,6 +271,8 @@ void CSigSharesManager::UnregisterRecoveryInterface()
     sigman.UnregisterRecoveredSigsListener(this);
 }
 
+size_t CSigSharesManager::MaxSessionsPerPeer(const Consensus::LLMQParams& params) { return GetMaxSessionsForPeer(params); }
+
 bool CSigSharesManager::ProcessMessageSigSesAnn(const CNode& pfrom, const CSigSesAnn& ann)
 {
     auto llmqType = ann.getLlmqType();

@@ -6,13 +6,18 @@
 #define BITCOIN_INSTANTSEND_NET_INSTANTSEND_H
 
 #include <kernel/cs_main.h>
+#include <llmq/p384_stage.h>
 #include <net_processing.h>
+#include <saltedhasher.h>
 #include <util/threadinterrupt.h>
+#include <util/time.h>
 #include <validationinterface.h>
 
+#include <atomic>
 #include <map>
 #include <memory>
 #include <optional>
+#include <set>
 #include <thread>
 #include <vector>
 
@@ -60,8 +65,7 @@ public:
     {
         workInterrupt.reset();
     }
-    void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_early_locks_mutex);
+    void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override;
 
     void Start() override;
     void Stop() override;
@@ -78,8 +82,9 @@ protected:
     void TransactionRemovedFromMempool(const CTransactionRef& ptx, MemPoolRemovalReason reason,
                                        uint64_t mempool_sequence) override;
     void BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex) override
-        EXCLUSIVE_LOCKS_REQUIRED(!m_early_locks_mutex);
-    void BlockDisconnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexDisconnected) override;
+        EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    void BlockDisconnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexDisconnected) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     void NotifyChainLock(const CBlockIndex* pindex, const std::shared_ptr<const chainlock::ChainLockSig>& clsig) override;
 
 private:
@@ -95,28 +100,39 @@ private:
     Uint256HashSet ApplyVerificationResults(
         const Consensus::LLMQParams& llmq_params, bool ban,
         BatchVerificationData& data,
-        const std::vector<instantsend::PendingISLockEntry>& pend);
+        const std::vector<instantsend::PendingISLockEntry>& pend) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
 
-    void ProcessPendingISLocks(std::vector<instantsend::PendingISLockEntry>&& locks_to_process);
-    void ProcessPendingISLocksOfType(Consensus::LLMQType llmqType, std::vector<instantsend::PendingISLockEntry>&& locks_to_process);
-    void ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock);
+    void ProcessPendingISLocks(std::vector<instantsend::PendingISLockEntry>&& locks_to_process) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    void ProcessPendingISLocksOfType(Consensus::LLMQType llmqType, std::vector<instantsend::PendingISLockEntry>&& locks_to_process)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    void ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     void RemoveMempoolConflictsForLock(const uint256& hash, const instantsend::InstantSendLock& islock);
 
     Uint256HashSet ProcessPendingInstantSendLocks(
         const Consensus::LLMQParams& llmq_params, int signOffset, bool ban,
-        const std::vector<instantsend::PendingISLockEntry>& pend);
+        const std::vector<instantsend::PendingISLockEntry>& pend) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
 
     void ResolveBlockConflicts(const uint256& islockHash, const instantsend::InstantSendLock& islock);
 
     void TruncateRecoveredSigsForInputs(const instantsend::InstantSendLock& islock);
 
     void HandleFullyConfirmedBlock(const CBlockIndex* pindex);
-    //! Whether `pindex` is the block before the first block of the exclusive stage of the P-384 deployment.
-    bool StartsExclusiveStage(const CBlockIndex* pindex) const;
-    //! What follows the removal of the BLS locks at that block: see the definition.
-    void RelockForExclusiveStage(const CBlockIndex* pindex);
-    //! Whether the P-384 quorums take over InstantSend within a block or two of `tip`.
-    bool ExclusiveStageIsNear(const CBlockIndex* tip) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! Whether this node takes a lock of this scheme at its tip
+    bool TakesLock(const instantsend::InstantSendLock& islock) const;
+    /**
+     * What BLS locks are worth changed with the tip (llmq::BLSLocks): see the definition for
+     * what follows each change.
+     */
+    void BLSLocksChanged() EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    //! A transaction that holds a BLS lock is to get the lock of the P-384 quorum. Only a masternode signs.
+    void QueueRelock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    /**
+     * Sign for queued transactions, a bounded number of signing sessions at a time: every
+     * member starts the same sessions with every other, and a peer drops what goes beyond its
+     * limit per sender. A transaction whose lock has not come is signed for again.
+     */
+    void AdvanceRelocks() EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     void ClearConflicting(const Uint256HashMap<CTransactionRef>& to_delete);
 
     llmq::CInstantSendManager& m_is_manager;
@@ -128,10 +144,22 @@ private:
     CTxMemPool& m_mempool;
     const CMasternodeSync& m_mn_sync;
 
-    //! P-384 locks that arrived a block or two before this node's tip reached the exclusive
-    //! stage, by their hash. They are looked at when it does.
-    mutable Mutex m_early_locks_mutex;
-    std::map<uint256, std::pair<NodeId, instantsend::InstantSendLockPtr>> m_early_p384_locks GUARDED_BY(m_early_locks_mutex);
+    struct Relock {
+        SteadyClock::time_point started;
+        size_t sessions{0};
+        int attempts{0};
+        //! When the lock was seen: the sessions go on counting for a while at the peers
+        std::optional<SteadyClock::time_point> locked;
+    };
+    mutable Mutex m_relock_mutex;
+    //! Transactions waiting to be signed for, in the order in which every member takes them
+    std::set<uint256> m_relock_queue GUARDED_BY(m_relock_mutex);
+    //! How often each of them was signed for without a lock
+    Uint256HashMap<int> m_relock_attempts GUARDED_BY(m_relock_mutex);
+    //! Transactions that are being signed for
+    Uint256HashMap<Relock> m_relocking GUARDED_BY(m_relock_mutex);
+    //! The value of llmq::BLSLocks that was acted on last
+    std::atomic<llmq::BLSLocks> m_seen_bls_locks{llmq::BLSLocks::BINDING};
 
     std::thread workThread;
     CThreadInterrupt workInterrupt;

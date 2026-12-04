@@ -190,6 +190,32 @@ P384Stage GetP384StageAtHeight(int height, const CBlockIndex* pindexTip, const C
  */
 Consensus::LLMQType GetInstantSendLLMQType(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 
+/**
+ * What the locks of the BLS quorums are worth on this node, by its tip. The P-384 deployment
+ * ends them: from the first block of its exclusive stage (height E) only locks of the P-384
+ * quorums count. E is named a switch period ahead and is final with block E - 1.
+ *
+ * Three properties hold across that (see the DIP, "Locks at the switch"): whether a block is
+ * valid does not depend on a lock that one node holds and another, a few blocks ahead or
+ * behind, never will; whoever was shown a lock and acted on it does not lose the payment to an
+ * attack cheaper than today's; and nothing a BLS quorum signs once the chain has reached E - 1
+ * binds anybody.
+ */
+enum class BLSLocks : uint8_t {
+    //! As ever: no height E is named at the tip.
+    BINDING,
+    //! E is named and the next block is below it. BLS locks are taken and bind as ever, and the
+    //! P-384 quorums lock every transaction that holds one. A transaction is reported as locked
+    //! only with the P-384 lock, the one that still binds from E.
+    HANDOVER,
+    //! The next block is of the exclusive stage. BLS locks are not taken, bind nothing and are
+    //! not reported. They are kept: a reorganisation to below E - 1 puts them back in force.
+    RETIRED,
+};
+
+/** What BLS InstantSend locks are worth for a node whose tip is `tip`. */
+BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman);
+
 /** The BLS quorum type that holds the same role as a P-384 quorum type on this chain. */
 Consensus::LLMQType GetBLSTwin(Consensus::LLMQType p384_type, const Consensus::Params& params);
 

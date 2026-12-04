@@ -76,8 +76,12 @@ void InstantSendSigner::ClearInputsFromQueue(const Uint256HashSet& ids)
 void InstantSendSigner::ClearLockFromQueue(const InstantSendLockPtr& islock)
 {
     LOCK(cs_creating);
-    creatingInstantSendLocks.erase(islock->GetRequestId());
-    txToCreatingInstantSendLocks.erase(islock->txid);
+    const auto it{creatingInstantSendLocks.find({islock->IsP384(), islock->GetRequestId()})};
+    if (it == creatingInstantSendLocks.end()) return;
+    if (const auto by_tx{txToCreatingInstantSendLocks.find(islock->txid)}; by_tx != txToCreatingInstantSendLocks.end() && by_tx->second == &it->second) {
+        txToCreatingInstantSendLocks.erase(by_tx);
+    }
+    creatingInstantSendLocks.erase(it);
 }
 
 llmq::RecoveredSigResult InstantSendSigner::HandleNewRecoveredSig(const llmq::CRecoveredSig& recoveredSig)
@@ -96,7 +100,7 @@ llmq::RecoveredSigResult InstantSendSigner::HandleNewRecoveredSig(const llmq::CR
     }
     if (!txid.IsNull()) {
         HandleNewInputLockRecoveredSig(recoveredSig, txid);
-    } else if (/*isInstantSendLock=*/WITH_LOCK(cs_creating, return creatingInstantSendLocks.count(recoveredSig.getId()))) {
+    } else if (/*isInstantSendLock=*/WITH_LOCK(cs_creating, return creatingInstantSendLocks.count({recoveredSig.IsP384(), recoveredSig.getId()}))) {
         HandleNewInstantSendLockRecoveredSig(recoveredSig);
     }
     return std::monostate{};
@@ -129,7 +133,8 @@ void InstantSendSigner::HandleNewInputLockRecoveredSig(const llmq::CRecoveredSig
         }
     }
 
-    TrySignInstantSendLock(*tx);
+    // (the quorum that locked the inputs is the one that locks the transaction)
+    TrySignInstantSendLock(*tx, recoveredSig.getLlmqType());
 }
 
 void InstantSendSigner::ProcessPendingRetryLockTxs(const std::vector<CTransactionRef>& retryTxs)
@@ -328,14 +333,16 @@ void InstantSendSigner::HandleNewInstantSendLockRecoveredSig(const llmq::CRecove
 
     {
         LOCK(cs_creating);
-        auto it = creatingInstantSendLocks.find(recoveredSig.getId());
+        auto it = creatingInstantSendLocks.find({recoveredSig.IsP384(), recoveredSig.getId()});
         if (it == creatingInstantSendLocks.end()) {
             return;
         }
 
+        if (const auto by_tx{txToCreatingInstantSendLocks.find(it->second.txid)}; by_tx != txToCreatingInstantSendLocks.end() && by_tx->second == &it->second) {
+            txToCreatingInstantSendLocks.erase(by_tx);
+        }
         islock = std::make_shared<InstantSendLock>(std::move(it->second));
         creatingInstantSendLocks.erase(it);
-        txToCreatingInstantSendLocks.erase(islock->txid);
     }
 
     if (islock->txid != recoveredSig.getMsgHash()) {
@@ -402,7 +409,26 @@ void InstantSendSigner::ProcessTx(const CTransaction& tx, bool fRetroactive, con
 
     // We might have received all input locks before we got the corresponding TX. In this case, we have to sign the
     // islock now instead of waiting for the input locks.
-    TrySignInstantSendLock(tx);
+    TrySignInstantSendLock(tx, SigningLLMQType());
+}
+
+void InstantSendSigner::RelockWithP384(const CTransaction& tx)
+{
+    const Consensus::Params& params{Params().GetConsensus()};
+    const Consensus::LLMQType llmqType{params.llmqTypeInstantSendP384};
+    if (!m_isman.IsInstantSendEnabled() || !m_mn_sync.IsBlockchainSynced() || llmqType == Consensus::LLMQType::LLMQ_NONE) {
+        return;
+    }
+    if (IsProviderTx(tx) || GetLockInputs(tx).empty()) return;
+    // a lock of the P-384 quorum on another transaction that spends one of the inputs
+    if (const auto conflicting{m_isman.GetConflictingLock(tx, /*bls_binds=*/false)}) {
+        LogPrintf("%s -- txid=%s: conflicts with the P-384 lock of %s\n", __func__, tx.GetHash().ToString(), conflicting->txid.ToString());
+        return;
+    }
+    if (!TrySignInputLocks(tx, /*fRetroactive=*/true, llmqType, params)) {
+        return;
+    }
+    TrySignInstantSendLock(tx, llmqType, /*again=*/true);
 }
 
 bool InstantSendSigner::TrySignInputLocks(const CTransaction& tx, bool fRetroactive, Consensus::LLMQType llmqType,
@@ -458,11 +484,9 @@ bool InstantSendSigner::TrySignInputLocks(const CTransaction& tx, bool fRetroact
     return true;
 }
 
-void InstantSendSigner::TrySignInstantSendLock(const CTransaction& tx)
+void InstantSendSigner::TrySignInstantSendLock(const CTransaction& tx, const Consensus::LLMQType llmqType, const bool again)
 {
     if (IsProviderTx(tx)) return;
-
-    const auto llmqType = SigningLLMQType();
 
     InstantSendLock islock;
     islock.txid = tx.GetHash();
@@ -497,13 +521,13 @@ void InstantSendSigner::TrySignInstantSendLock(const CTransaction& tx)
 
     {
         LOCK(cs_creating);
-        auto e = creatingInstantSendLocks.emplace(id, std::move(islock));
-        if (!e.second) {
+        auto e = creatingInstantSendLocks.emplace(std::make_pair(Consensus::IsLLMQTypeP384(llmqType), id), std::move(islock));
+        if (!e.second && !again) {
             return;
         }
         txToCreatingInstantSendLocks.emplace(tx.GetHash(), &e.first->second);
     }
 
-    m_shareman.AsyncSignIfMember(llmqType, id, tx.GetHash(), quorum->m_quorum_base_block_index->GetBlockHash());
+    m_shareman.AsyncSignIfMember(llmqType, id, tx.GetHash(), quorum->m_quorum_base_block_index->GetBlockHash(), /*allowReSign=*/again);
 }
 } // namespace instantsend

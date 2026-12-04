@@ -69,6 +69,13 @@ bool IsP384DeploymentActive(const CBlockIndex* pindexPrev, const ChainstateManag
     return DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_P384TVRF);
 }
 
+BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman)
+{
+    if (tip == nullptr || !IsP384DeploymentActive(tip, chainman)) return BLSLocks::BINDING;
+    if (GetP384Stage(tip, chainman) >= P384Stage::EXCLUSIVE) return BLSLocks::RETIRED;
+    return GetP384ExclusiveHeight(tip, chainman).has_value() ? BLSLocks::HANDOVER : BLSLocks::BINDING;
+}
+
 bool IsP384ActiveForBlockAfter(const uint256& prev_hash, const ChainstateManager& chainman)
 {
     if (!IsP384DeploymentPossible(chainman.GetConsensus())) return false;

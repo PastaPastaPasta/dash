@@ -124,8 +124,8 @@ class LLMQP384Test(DashTestFramework):
         stages = node.getdeploymentinfo()['deployments']['p384tvrf']['stages']
         rule = stages.pop('exclusive_rule')
         assert_equal(stages, {
-            'stage': 'keys', 'keys_height': ACTIVATION_HEIGHT, 'dkg_height': ACTIVATION_HEIGHT + DKG_DELAY,
-            'signing_height': SHADOW_HEIGHT})
+            'stage': 'keys', 'bls_instantsend_locks': 'binding', 'keys_height': ACTIVATION_HEIGHT,
+            'dkg_height': ACTIVATION_HEIGHT + DKG_DELAY, 'signing_height': SHADOW_HEIGHT})
         # The exclusive stage has no height until the chain decides it. This test's rule asks for
         # nothing (feature_llmq_p384_switch.py tests the rule), so its first check will pass.
         assert_equal({k: rule[k] for k in ('earliest_height', 'period', 'key_percent', 'needs_quorums', 'next_check_after_height')},

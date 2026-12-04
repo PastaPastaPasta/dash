@@ -7,6 +7,7 @@
 
 #include <instantsend/db.h>
 #include <instantsend/lock.h>
+#include <llmq/p384_stage.h>
 
 #include <net_types.h>
 #include <protocol.h>
@@ -15,6 +16,7 @@
 #include <threadsafety.h>
 #include <unordered_lru_cache.h>
 
+#include <atomic>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -91,6 +93,14 @@ private:
     mutable Mutex cs_timingsTxSeen;
     Uint256HashMap<SteadyClock::time_point> timingsTxSeen GUARDED_BY(cs_timingsTxSeen);
 
+    //! What BLS locks are worth by the tip of the active chain. Written under cs_main with the tip.
+    std::atomic<llmq::BLSLocks> m_bls_locks{llmq::BLSLocks::BINDING};
+    //! Blocks that were refused for a BLS lock, to be looked at again once such locks bind nothing
+    mutable Mutex cs_refused;
+    std::vector<uint256> m_refused_for_bls_lock GUARDED_BY(cs_refused);
+    //! Transactions whose BLS lock SetBLSLocks removed, and which are without a lock since
+    std::vector<uint256> m_unlocked_at_handover GUARDED_BY(cs_refused);
+
     mutable Mutex cs_height_cache;
     static constexpr size_t MAX_BLOCK_HEIGHT_CACHE{16384};
     mutable unordered_lru_cache<uint256, int, StaticSaltedHasher, MAX_BLOCK_HEIGHT_CACHE> m_cached_block_heights
@@ -120,10 +130,48 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingLocks);
     bool HasTxForLock(const uint256& islockHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 
+    /**
+     * With the tip. Where the next block becomes one of the exclusive stage, the BLS locks that
+     * were taken while that stage was named are removed with it: a node that was past this
+     * block when one of them was made never took it, and what a node holds must not differ
+     * between nodes for good. (The ones that were taken before are kept: every node has them.)
+     */
+    void SetBLSLocks(llmq::BLSLocks mode) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused, !cs_pendingLocks);
+    //! The transactions that lost their lock that way since this was last asked
+    [[nodiscard]] std::vector<uint256> TakeUnlockedAtHandover() EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
+    [[nodiscard]] llmq::BLSLocks GetBLSLocks() const { return m_bls_locks; }
+
+    //! Whether the transaction holds a lock that binds at the tip: the next block and the mempool are held to it
     bool IsLocked(const uint256& txHash) const;
+    /**
+     * Whether the transaction holds a lock that somebody can act on: one that binds now and
+     * will go on binding. Between the block that names the start of the exclusive stage of the
+     * P-384 deployment and that start, that is the lock of the P-384 quorum only.
+     */
+    bool IsLockFinal(const uint256& txHash) const;
+    //! Whether the transaction holds the lock of a P-384 quorum
+    bool HasP384Lock(const uint256& txHash) const;
     bool IsWaitingForTx(const uint256& txHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
-    instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx) const;
-    std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> ConflictingISLockIfAny(const CTransaction& tx) const;
+    /**
+     * A lock on another transaction that spends an input of `tx`. `bls_binds` says whether the
+     * lock of a BLS quorum counts: by the tip if it is not given, and by the block's own place in
+     * its chain where a block is validated. (A BLS lock that was taken while the start of the
+     * exclusive stage was named counts by the tip in both cases: CInstantSendDb::IsHandoverLock.)
+     */
+    instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx, std::optional<bool> bls_binds = std::nullopt) const;
+    struct Conflict {
+        uint256 islock_hash;
+        uint256 txid;
+        bool p384;
+    };
+    std::optional<Conflict> ConflictingISLockIfAny(const CTransaction& tx, std::optional<bool> bls_binds = std::nullopt) const;
+    //! A block was refused for a BLS lock only, which stops binding with the exclusive stage
+    void NoteRefusedForBLSLock(const uint256& block_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
+    [[nodiscard]] std::vector<uint256> TakeRefusedForBLSLock() EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
+    //! The transactions that hold the lock of a BLS quorum and none of a P-384 quorum
+    [[nodiscard]] std::vector<uint256> GetBLSLockedTxids() const { return db.GetBLSLockedTxids(); }
+    //! The height that was named has been withdrawn: see CInstantSendDb::IsHandoverLock
+    void ClearHandoverLocks() { db.ClearHandoverLocks(); }
     void RemoveConflictingISLocksByTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
 
     /* Helpers for communications between CInstantSendManager & NetInstantSend */
@@ -143,10 +191,10 @@ public:
     //! Whether a verified P-384 lock of this transaction is waiting for the transaction to arrive
     bool HasWaitingP384Lock(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     /**
-     * From the first tip of the exclusive stage of the P-384 deployment no lock of a BLS quorum
-     * has any effect on this node: every one it holds, installed or waiting, is removed. Which
-     * BLS locks a node held at that moment depends on what reached it in time, and what a node
-     * holds must not differ between nodes for good, so none is kept. Returns how many were removed.
+     * Removes every lock of a BLS quorum, installed or waiting, and returns how many. For when
+     * a ChainLock holds a block that the exclusive stage of the P-384 deployment follows: no
+     * chain on which such a lock binds can become the active one any more. Until then they are
+     * kept without effect (BLSLocks::RETIRED), for a reorganisation to below that block.
      */
     size_t RetireBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 

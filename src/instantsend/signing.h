@@ -11,6 +11,9 @@
 #include <sync.h>
 #include <threadsafety.h>
 
+#include <map>
+#include <utility>
+
 class CMasternodeSync;
 class ChainstateManager;
 class CSporkManager;
@@ -59,7 +62,8 @@ private:
      * recovered signatures for all inputs of a TX. At the same time, we initiate signing of our sigshare for the
      * islock. When the recovered sig for the islock later arrives, we can finish the islock and propagate it.
      */
-    Uint256HashMap<InstantSendLock> creatingInstantSendLocks GUARDED_BY(cs_creating);
+    //! By the request id, and by the scheme: for a while the BLS and the P-384 quorum both lock a transaction
+    std::map<std::pair<bool, uint256>, InstantSendLock> creatingInstantSendLocks GUARDED_BY(cs_creating);
     // maps from txid to the in-progress islock
     Uint256HashMap<InstantSendLock*> txToCreatingInstantSendLocks GUARDED_BY(cs_creating);
 
@@ -88,6 +92,13 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_creating, !cs_input_requests);
     void ProcessTx(const CTransaction& tx, bool fRetroactive, const Consensus::Params& params)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_creating, !cs_input_requests);
+    /**
+     * Sign for the lock of the P-384 quorum on a transaction that holds the lock of the BLS
+     * quorum, whatever scheme signs at the tip. What the BLS quorum locked was lockable, so that
+     * is not asked again; what the P-384 quorum has voted on or locked is respected as ever.
+     * Called again for the same transaction, it signs again what has no recovered signature yet.
+     */
+    void RelockWithP384(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(!cs_creating, !cs_input_requests);
 
 private:
     [[nodiscard]] bool CheckCanLock(const CTransaction& tx, bool printDebug, const Consensus::Params& params) const;
@@ -111,7 +122,7 @@ private:
     [[nodiscard]] bool TrySignInputLocks(const CTransaction& tx, bool allowResigning, Consensus::LLMQType llmqType,
                                          const Consensus::Params& params)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_input_requests);
-    void TrySignInstantSendLock(const CTransaction& tx)
+    void TrySignInstantSendLock(const CTransaction& tx, Consensus::LLMQType llmqType, bool again = false)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_creating);
 };
 } // namespace instantsend

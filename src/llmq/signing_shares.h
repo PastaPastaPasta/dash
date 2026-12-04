@@ -580,6 +580,9 @@ public:
     bool ProcessMessageBatchedSigShares(const CNode& pfrom, const CBatchedSigShares& batchedSigShares)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
+    //! How many signing sessions of one quorum type a node keeps for one peer; announcements beyond that are dropped
+    [[nodiscard]] static size_t MaxSessionsPerPeer(const Consensus::LLMQParams& params);
+
     // if ProcessMessageSigShare returns false the node should be banned
     //! `sender` is the masternode the peer has proved to be, null if none: a share of a P-384 quorum is taken from its members only
     bool ProcessMessageSigShare(NodeId fromId, const CSigShare& sigShare, const uint256& sender) EXCLUSIVE_LOCKS_REQUIRED(!cs);

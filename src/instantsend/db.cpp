@@ -16,6 +16,7 @@ static constexpr std::string_view DB_HASH_BY_TXID{"is_tx"};
 static constexpr std::string_view DB_ISLOCK_BY_HASH{"is_i"};
 static constexpr std::string_view DB_MINED_BY_HEIGHT_AND_HASH{"is_m"};
 static constexpr std::string_view DB_VERSION{"is_v"};
+static constexpr std::string_view DB_HANDOVER_BY_TXID{"is_ho"};
 
 namespace instantsend {
 namespace {
@@ -48,6 +49,15 @@ CInstantSendDb::CInstantSendDb(const util::DbWrapperParams& db_params) :
     db{util::MakeDbWrapper({db_params.path / "llmq" / "isdb", db_params.memory, db_params.wipe, /*cache_size=*/32 << 20, db_params.options})}
 {
     Upgrade({db_params.path / "llmq" / "isdb", db_params.memory, /*wipe=*/true, /*cache_size=*/32 << 20});
+
+    LOCK(cs_db);
+    auto it = std::unique_ptr<CDBIterator>(db->NewIterator());
+    auto first_key = std::make_tuple(std::string{DB_HANDOVER_BY_TXID}, uint256());
+    for (it->Seek(first_key); it->Valid(); it->Next()) {
+        decltype(first_key) key;
+        if (!it->GetKey(key) || std::get<0>(key) != DB_HANDOVER_BY_TXID) break;
+        m_handover_txids.insert(std::get<1>(key));
+    }
 }
 
 CInstantSendDb::~CInstantSendDb() = default;
@@ -68,14 +78,22 @@ void CInstantSendDb::Upgrade(const util::DbWrapperParams& db_params)
     }
 }
 
-void CInstantSendDb::WriteNewInstantSendLock(const uint256& hash, const InstantSendLockPtr& islock)
+void CInstantSendDb::WriteNewInstantSendLock(const uint256& hash, const InstantSendLockPtr& islock, const bool handover)
 {
     LOCK(cs_db);
     CDBBatch batch(*db);
+    if (const uint256 replaced_hash{GetInstantSendLockHashByTxidInternal(islock->txid)}; !replaced_hash.IsNull() && replaced_hash != hash) {
+        if (const auto replaced{GetInstantSendLockByHashInternal(replaced_hash, /*use_cache=*/false)}) {
+            RemoveInstantSendLock(batch, replaced_hash, *replaced, /*keep_cache=*/false);
+        }
+    }
     batch.Write(std::make_tuple(DB_ISLOCK_BY_HASH, hash), *islock);
     batch.Write(std::make_tuple(DB_HASH_BY_TXID, islock->txid), hash);
     for (const auto& in : islock->inputs) {
         batch.Write(std::make_tuple(DB_HASH_BY_OUTPOINT, in), hash);
+    }
+    if (handover && m_handover_txids.insert(islock->txid).second) {
+        batch.Write(std::make_tuple(DB_HANDOVER_BY_TXID, islock->txid), true);
     }
     db->WriteBatch(batch);
 
@@ -93,6 +111,9 @@ void CInstantSendDb::RemoveInstantSendLock(CDBBatch& batch, const uint256& hash,
 
     batch.Erase(std::make_tuple(DB_ISLOCK_BY_HASH, hash));
     batch.Erase(std::make_tuple(DB_HASH_BY_TXID, islock.txid));
+    if (m_handover_txids.erase(islock.txid) != 0) {
+        batch.Erase(std::make_tuple(DB_HANDOVER_BY_TXID, islock.txid));
+    }
     for (auto& in : islock.inputs) {
         batch.Erase(std::make_tuple(DB_HASH_BY_OUTPOINT, in));
     }
@@ -218,6 +239,64 @@ std::vector<uint256> CInstantSendDb::RemoveBLSInstantSendLocks()
     if (!txids.empty()) {
         // synced: the block that removes them must not be flushed with the chain state and the removal lost
         db->WriteBatch(batch, /*fSync=*/true);
+    }
+    return txids;
+}
+
+bool CInstantSendDb::IsHandoverLock(const uint256& txid) const
+{
+    LOCK(cs_db);
+    return m_handover_txids.count(txid) != 0;
+}
+
+void CInstantSendDb::ClearHandoverLocks()
+{
+    LOCK(cs_db);
+    if (m_handover_txids.empty()) return;
+    CDBBatch batch(*db);
+    for (const uint256& txid : m_handover_txids) batch.Erase(std::make_tuple(DB_HANDOVER_BY_TXID, txid));
+    db->WriteBatch(batch);
+    m_handover_txids.clear();
+}
+
+std::vector<uint256> CInstantSendDb::RemoveHandoverLocks()
+{
+    LOCK(cs_db);
+    std::vector<uint256> removed;
+    if (m_handover_txids.empty()) return removed;
+    CDBBatch batch(*db);
+    for (const uint256& txid : Uint256HashSet{m_handover_txids}) {
+        const uint256 hash{GetInstantSendLockHashByTxidInternal(txid)};
+        if (const auto islock{GetInstantSendLockByHashInternal(hash, /*use_cache=*/false)}; islock != nullptr && !islock->IsP384()) {
+            RemoveInstantSendLock(batch, hash, *islock, /*keep_cache=*/false);
+            removed.push_back(txid);
+        } else {
+            batch.Erase(std::make_tuple(DB_HANDOVER_BY_TXID, txid));
+        }
+    }
+    m_handover_txids.clear();
+    // synced: the block that removes them must not be flushed with the chain state and the removal lost
+    db->WriteBatch(batch, /*fSync=*/true);
+    return removed;
+}
+
+std::vector<uint256> CInstantSendDb::GetBLSLockedTxids() const
+{
+    LOCK(cs_db);
+    auto it = std::unique_ptr<CDBIterator>(db->NewIterator());
+    auto firstKey = std::make_tuple(std::string{DB_ISLOCK_BY_HASH}, uint256());
+    it->Seek(firstKey);
+
+    std::vector<uint256> txids;
+    while (it->Valid()) {
+        decltype(firstKey) curKey;
+        if (!it->GetKey(curKey) || std::get<0>(curKey) != DB_ISLOCK_BY_HASH) {
+            break;
+        }
+        if (InstantSendLock islock; it->GetValue(islock) && !islock.IsP384()) {
+            txids.push_back(islock.txid);
+        }
+        it->Next();
     }
     return txids;
 }

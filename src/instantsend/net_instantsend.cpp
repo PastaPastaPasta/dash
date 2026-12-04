@@ -18,6 +18,7 @@
 #include <llmq/quorumsman.h>
 #include <llmq/signhash.h>
 #include <llmq/signing.h>
+#include <llmq/signing_shares.h>
 #include <masternode/sync.h>
 #include <node/interface_ui.h>
 #include <util/thread.h>
@@ -40,13 +41,10 @@ constexpr int INVALID_ISLOCK_MISBEHAVIOR_SCORE{100};
 constexpr int UNKNOWN_CYCLE_HASH_MISBEHAVIOR_SCORE{1};
 constexpr int OLD_ACTIVE_SET_FAILURE_MISBEHAVIOR_SCORE{20};
 constexpr auto WORK_THREAD_SLEEP_INTERVAL{std::chrono::milliseconds{100}};
-//! P-384 locks are kept for the start of the exclusive stage when it is at most this many blocks ahead, and at most this many of them
-constexpr int EARLY_P384_LOCK_BLOCKS{2};
-constexpr size_t MAX_EARLY_P384_LOCKS{1000};
-//! and at most this many from one peer, so that it takes many connections to crowd the others out
-constexpr int MAX_EARLY_P384_LOCKS_PER_PEER{50};
-//! How many blocks without a ChainLock below the one that starts the exclusive stage get their transactions locked again
-constexpr int RELOCK_UNLOCKED_BLOCKS{6};
+//! A transaction that the P-384 quorum is asked to lock and that has no lock after this long is signed for again
+constexpr auto RELOCK_RETRY_AFTER{std::chrono::seconds{30}};
+//! How long the signing sessions of a transaction go on counting at the peers once its lock is there (they are cleaned up every few seconds)
+constexpr auto RELOCK_SESSIONS_LINGER{std::chrono::seconds{8}};
 } // namespace
 
 static std::optional<int> GetBlockHeight(llmq::CInstantSendManager& is_manager, const Chainstate& chainstate,
@@ -135,7 +133,7 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
 
         // The caller hands over the locks of one scheme with that scheme's quorum type
         const bool is_p384{Consensus::IsLLMQTypeP384(llmq_params.type)};
-        if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.IsLocked(islock->txid) ||
+        if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.HasP384Lock(islock->txid) ||
                         (!pending.verified && m_is_manager.HasWaitingP384Lock(islock->txid)))) {
             // Another certificate for a transaction whose lock this node holds (installed, or
             // verified and waiting for the transaction), or verified earlier in this batch (see
@@ -340,40 +338,12 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
 
     WITH_LOCK(::cs_main, m_peer_manager->PeerEraseObjectRequest(from, CInv{MSG_ISDLOCK, hash}));
 
-    // The scheme that signs InstantSend locks at this node's tip decides which version is taken:
-    // BLS locks until the exclusive stage of the P-384 deployment, P-384 locks from then on
-    const auto version_fits_tip = [&]() EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-        const Consensus::LLMQType llmqType{llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman)};
-        return islock->nVersion == (Consensus::IsLLMQTypeP384(llmqType) ? instantsend::InstantSendLock::P384_VERSION
-                                                                         : instantsend::InstantSendLock::CURRENT_VERSION);
-    };
-    if (!WITH_LOCK(::cs_main, return version_fits_tip())) {
+    if (!TakesLock(*islock)) {
         // Not scored: peers that predate this check accept and relay such locks, and a lock made
-        // just before the switch can arrive just after it.
-        //
-        // A node that is a block behind when the P-384 quorums start must not lose their first
-        // locks: a lock is announced once. One that passes the checks that cost nothing is kept,
-        // unverified, until the tip is there.
-        if (!islock->IsP384() || !WITH_LOCK(::cs_main, return ExclusiveStageIsNear(m_chainman.ActiveTip())) ||
-            !ValidateIncomingISLock(*islock, from) || !ResolveCycleHeight(islock->cycleHash)) {
-            return;
-        }
-        // Decided and stored in one step with respect to the tip: the block that starts the
-        // stage takes what is held when it is connected, and nothing may be added behind it
-        LOCK(::cs_main);
-        if (!version_fits_tip()) {
-            if (ExclusiveStageIsNear(m_chainman.ActiveTip())) {
-                LOCK(m_early_locks_mutex);
-                const auto from_this_peer{std::ranges::count_if(m_early_p384_locks, [&](const auto& held) { return held.second.first == from; })};
-                if (m_early_p384_locks.size() < MAX_EARLY_P384_LOCKS && from_this_peer < MAX_EARLY_P384_LOCKS_PER_PEER) {
-                    m_early_p384_locks.try_emplace(hash, from, std::move(islock));
-                }
-            }
-            return;
-        }
-        // the tip got there meanwhile: the lock is taken like any other
+        // just before the switch of the P-384 deployment can arrive just after it.
+        return;
     }
-    if (islock->IsP384() && (m_is_manager.IsLocked(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid))) {
+    if (islock->IsP384() && (m_is_manager.HasP384Lock(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid))) {
         // Any threshold of members makes a valid certificate and a member can make any number of
         // proofs, so there are many valid locks of one transaction. They say the same thing: once
         // one is held the others are not worth their verification.
@@ -391,10 +361,15 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
         return;
     }
 
-    // (the lock's version is the one of the scheme that signs at the tip)
     const auto& llmq_params_opt = Params().GetLLMQ(LockLLMQType(*islock));
     assert(llmq_params_opt);
     if (!ValidateDeterministicCycleHeight(*cycle_height, *llmq_params_opt, from)) {
+        return;
+    }
+    if (islock->IsP384() && !islock->p384Cert.HasShape(static_cast<size_t>(llmq_params_opt->size), static_cast<size_t>(llmq_params_opt->threshold))) {
+        // Not the layout of a certificate of the quorum type: nobody makes one by mistake, and
+        // what waits to be verified is bounded by the size its type gives it
+        m_peer_manager->PeerMisbehaving(from, INVALID_ISLOCK_MISBEHAVIOR_SCORE);
         return;
     }
 
@@ -416,17 +391,12 @@ void NetInstantSend::Start()
     }
 
     if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
-        // The block before the exclusive stage removed every BLS lock when it was connected. A
-        // node that went down between the flush of that block and the write of the removal
-        // would hold such locks for good, so the removal is repeated at every start past that block.
-        LOCK(::cs_main);
-        if (const CBlockIndex* const tip{m_chainman.ActiveTip()};
-            tip != nullptr && Consensus::IsLLMQTypeP384(llmq::GetInstantSendLLMQType(tip, m_chainman))) {
-            if (const size_t retired{m_is_manager.RetireBLSLocks()}; retired > 0) {
-                LogPrintf("NetInstantSend::%s -- the tip is past the start of the exclusive stage of p384tvrf: %d BLS InstantSend locks removed\n",
-                          __func__, retired);
-            }
-        }
+        // What BLS locks are worth follows from the tip alone. A node that went down at any point
+        // finds the locks it had and gives them the worth they have at its tip (and removes the
+        // ones that the tip removes, if it went down before that was written). A masternode
+        // takes up again what it was signing for.
+        WITH_LOCK(::cs_main, m_is_manager.SetBLSLocks(llmq::GetBLSLocks(m_chainman.ActiveTip(), m_chainman)));
+        BLSLocksChanged();
     }
     workThread = std::thread(&util::TraceThread, "isman", [this] { WorkThreadMain(); });
 }
@@ -463,15 +433,14 @@ Uint256HashSet NetInstantSend::ProcessPendingInstantSendLocks(
 
 void NetInstantSend::ProcessPendingISLocks(std::vector<instantsend::PendingISLockEntry>&& locks_to_process)
 {
-    // A lock is taken only from the scheme that signs at this node's tip. That holds for a lock
-    // that was received before the tip reached the last block before the exclusive stage and
-    // is still waiting here, for its verification or for its transaction: a BLS lock that was
-    // not installed by then is not installed. (Otherwise whoever can forge BLS signatures
-    // could go on locking transactions by naming a quorum of before the switch.) The ones that
-    // were installed are removed with that tip, see CInstantSendManager::RetireBLSLocks.
+    // A BLS lock is not taken once the next block is of the exclusive stage of the P-384
+    // deployment. That holds for one that was received before and is still waiting here, for its
+    // verification or for its transaction: a BLS lock that was not installed by then is not
+    // installed. (Otherwise whoever can forge BLS signatures could go on locking transactions
+    // by naming a quorum of before the switch.) The ones that were installed bind nothing from
+    // then on, see llmq::BLSLocks.
     {
-        const bool p384_signs{Consensus::IsLLMQTypeP384(WITH_LOCK(::cs_main, return llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman)))};
-        std::erase_if(locks_to_process, [&](const auto& pending) { return pending.islock->IsP384() != p384_signs; });
+        std::erase_if(locks_to_process, [&](const auto& pending) { return !TakesLock(*pending.islock); });
         if (locks_to_process.empty()) return;
     }
     if (const auto p384_begin{std::stable_partition(locks_to_process.begin(), locks_to_process.end(),
@@ -560,13 +529,12 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, co
     };
     if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
         // The scheme was compared with the tip when the lock was taken from the queue, and the tip
-        // may have moved while the lock was verified. The block before the exclusive stage removes
-        // every BLS lock under cs_main (CInstantSendManager::RetireBLSLocks), so the comparison
-        // and the write are one step under it: a BLS lock is either written before that block is
-        // connected, and removed with it, or not written at all.
+        // may have moved while the lock was verified. What BLS locks are worth changes with the
+        // tip under cs_main (Chainstate::UpdateTip), so the comparison and the write are one step
+        // under it: no BLS lock is written once the next block is of the exclusive stage.
         LOCK(::cs_main);
-        if (islock->IsP384() != Consensus::IsLLMQTypeP384(llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman))) {
-            LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: not of the scheme that signs at the tip any more, peer=%d\n",
+        if (!islock->IsP384() && m_is_manager.GetBLSLocks() == llmq::BLSLocks::RETIRED) {
+            LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: a BLS lock is not taken any more at this tip, peer=%d\n",
                      __func__, islock->txid.ToString(), hash.ToString(), from);
             return;
         }
@@ -584,9 +552,16 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, co
 
     if (found_transaction) {
         RemoveMempoolConflictsForLock(hash, *islock);
-        LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- notify about lock %s for tx %s\n", __func__,
-                 hash.ToString(), tx->GetHash().ToString());
-        GetMainSignals().NotifyTransactionLock(tx, islock);
+        // Between the block that names the start of the exclusive stage and that start, a BLS
+        // lock binds and is not yet something to act on: the transaction is reported as locked
+        // with the lock of the P-384 quorum, which is asked for here.
+        if (islock->IsP384() || m_is_manager.GetBLSLocks() == llmq::BLSLocks::BINDING) {
+            LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- notify about lock %s for tx %s\n", __func__,
+                     hash.ToString(), tx->GetHash().ToString());
+            GetMainSignals().NotifyTransactionLock(tx, islock);
+        } else {
+            QueueRelock(islock->txid);
+        }
         // bump m_mempool counter to make sure newly locked txes are picked up by getblocktemplate
         m_mempool.AddTransactionsUpdated(1);
     }
@@ -612,6 +587,7 @@ void NetInstantSend::WorkThreadMain()
             }
             if (m_signer) {
                 m_signer->ProcessPendingRetryLockTxs(m_is_manager.PrepareTxToRetry());
+                AdvanceRelocks();
             }
             return more_work;
         }();
@@ -629,7 +605,7 @@ void NetInstantSend::TransactionAddedToMempool(const CTransactionRef& tx, int64_
     }
 
     instantsend::InstantSendLockPtr islock = m_is_manager.AttachISLockToTx(tx);
-    if (islock == nullptr) {
+    if (islock == nullptr || !TakesLock(*islock)) {
         if (m_signer) {
             m_signer->ProcessTx(*tx, false, Params().GetConsensus());
         }
@@ -711,62 +687,174 @@ void NetInstantSend::TransactionRemovedFromMempool(const CTransactionRef& tx, Me
     m_is_manager.TransactionIsRemoved(tx);
 }
 
-bool NetInstantSend::StartsExclusiveStage(const CBlockIndex* pindex) const
+bool NetInstantSend::TakesLock(const instantsend::InstantSendLock& islock) const
 {
-    if (!llmq::IsP384DeploymentPossible(m_chainman.GetConsensus()) || pindex->pprev == nullptr) return false;
-    LOCK(::cs_main);
-    return llmq::GetP384Stage(pindex, m_chainman) >= llmq::P384Stage::EXCLUSIVE &&
-           llmq::GetP384Stage(pindex->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE;
+    if (islock.IsP384()) {
+        // From the stage in which the P-384 quorums sign, whatever this node's tip knows of the
+        // switch: such a lock is announced once, and a node that is some blocks behind when it is
+        // made must hold it when it has caught up.
+        LOCK(::cs_main);
+        return llmq::GetP384BaseStage(m_chainman.ActiveTip(), m_chainman) >= llmq::P384Stage::SHADOW;
+    }
+    return islock.nVersion == instantsend::InstantSendLock::CURRENT_VERSION && m_is_manager.GetBLSLocks() != llmq::BLSLocks::RETIRED;
 }
 
-bool NetInstantSend::ExclusiveStageIsNear(const CBlockIndex* tip) const
+// What BLS locks are worth follows from the tip (Chainstate::UpdateTip), and with it what a block
+// and the mempool are held to. What follows a change is done here, after it:
+//
+// - To HANDOVER (the start of the exclusive stage is named) and to RETIRED (the next block is of
+//   that stage): a masternode asks the P-384 quorum to lock every transaction that holds a BLS
+//   lock and no P-384 one, mined or not; a ChainLock removes the ones it covers. In HANDOVER
+//   those are the transactions that were locked before the naming block, with a switch period to
+//   get through; in RETIRED it is what is left of them and of the last seconds before.
+// - To RETIRED: such a transaction is without a lock again, and is tracked as one. A block that
+//   was refused for a BLS lock only is looked at again.
+// - Back to BINDING (the named height was withdrawn, or a reorganisation went below the naming
+//   block): a BLS lock is something to act on again, and the wallet is told of the ones it was
+//   not told of.
+void NetInstantSend::BLSLocksChanged()
 {
-    AssertLockHeld(::cs_main);
-    if (tip == nullptr) return false;
-    const auto exclusive_height{llmq::GetP384ExclusiveHeight(tip, m_chainman)};
-    return exclusive_height && tip->nHeight + 1 < *exclusive_height && tip->nHeight + 1 + EARLY_P384_LOCK_BLOCKS >= *exclusive_height;
-}
-
-// With the tip that `pindex` became, every BLS lock was removed from this node (see
-// CInstantSendManager::RetireBLSLocks). A transaction that is not under a ChainLock is without a
-// lock again: the ones in this block are handled by the caller as in any block, and here follow
-// the ones in the mempool and in the blocks before this one that no ChainLock holds yet. A
-// masternode signs for them with its P-384 quorum; every node tracks them as not locked.
-void NetInstantSend::RelockForExclusiveStage(const CBlockIndex* pindex)
-{
-    std::vector<std::pair<CTransactionRef, const CBlockIndex*>> unlocked;
-    int depth{0};
-    for (const CBlockIndex* ancestor{pindex->pprev};
-         ancestor != nullptr && depth < RELOCK_UNLOCKED_BLOCKS && !m_chainlocks.HasChainLock(ancestor->nHeight, ancestor->GetBlockHash());
-         ancestor = ancestor->pprev, ++depth) {
-        CBlock block;
-        if (!m_chainman.m_blockman.ReadBlockFromDisk(block, *ancestor)) break;
-        // parents before children (a transaction is signed for once its inputs are locked or
-        // confirmed): an older block goes in front, with its transactions in their order
-        std::vector<std::pair<CTransactionRef, const CBlockIndex*>> of_block;
-        for (const auto& tx : block.vtx) {
-            if (instantsend::HasLockInputs(*tx)) of_block.emplace_back(tx, ancestor);
-        }
-        unlocked.insert(unlocked.begin(), of_block.begin(), of_block.end());
-    }
-    {
-        LOCK(m_mempool.cs);
-        for (const auto& entry : m_mempool.mapTx.get<entry_time>()) {
-            if (instantsend::HasLockInputs(entry.GetTx())) unlocked.emplace_back(entry.GetSharedTx(), nullptr);
-        }
-    }
-    for (const auto& [tx, mined_in] : unlocked) {
-        if (m_is_manager.IsLocked(tx->GetHash())) continue;
-        LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s: without a lock again, mined=%d\n", __func__,
-                 tx->GetHash().ToString(), mined_in != nullptr);
-        if (m_signer && !tx->vin.empty()) {
-            m_signer->ProcessTx(*tx, /*fRetroactive=*/mined_in != nullptr, Params().GetConsensus());
-        }
+    // Transactions whose BLS lock went with the tip (the locks of the time since the stage was
+    // named): without a lock, like any transaction that the P-384 quorums have not locked yet
+    for (const uint256& txid : m_is_manager.TakeUnlockedAtHandover()) {
+        uint256 block_hash{};
+        const auto tx{GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman)};
+        if (tx == nullptr) continue;
+        const CBlockIndex* const mined_in{block_hash.IsNull() ? nullptr : WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(block_hash))};
         m_is_manager.AddNonLockedTx(tx, mined_in);
+        QueueRelock(txid);
     }
-    LogPrintf("NetInstantSend::%s -- the exclusive stage of p384tvrf starts after block %d: %d transactions without a lock again\n",
-              __func__, pindex->nHeight, unlocked.size());
 
+    const llmq::BLSLocks now{m_is_manager.GetBLSLocks()};
+    const llmq::BLSLocks before{m_seen_bls_locks.exchange(now)};
+    if (now == before || !m_is_manager.IsInstantSendEnabled()) return;
+    LogPrintf("NetInstantSend::%s -- BLS InstantSend locks: %s\n", __func__,
+              now == llmq::BLSLocks::BINDING ? "binding" : now == llmq::BLSLocks::HANDOVER ? "binding, the P-384 quorums lock next to them" : "retired");
+
+    if (now == llmq::BLSLocks::BINDING) {
+        WITH_LOCK(m_relock_mutex, m_relock_queue.clear(); m_relock_attempts.clear(); m_relocking.clear());
+        m_is_manager.ClearHandoverLocks();
+    }
+    size_t count{0};
+    for (const uint256& txid : m_is_manager.GetBLSLockedTxids()) {
+        uint256 block_hash{};
+        const auto tx{GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman)};
+        if (tx == nullptr) continue;
+        ++count;
+        if (now == llmq::BLSLocks::BINDING) {
+            if (before == llmq::BLSLocks::HANDOVER) {
+                if (const auto islock{m_is_manager.GetInstantSendLockByTxid(txid)}) GetMainSignals().NotifyTransactionLock(tx, islock);
+            }
+            continue;
+        }
+        if (now == llmq::BLSLocks::RETIRED) {
+            const CBlockIndex* const mined_in{block_hash.IsNull() ? nullptr : WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(block_hash))};
+            m_is_manager.AddNonLockedTx(tx, mined_in);
+        }
+        QueueRelock(txid);
+    }
+    LogPrintf("NetInstantSend::%s -- %d transactions hold a BLS lock and no P-384 one\n", __func__, count);
+
+    if (now == llmq::BLSLocks::RETIRED) {
+        bool reset{false};
+        for (const uint256& block_hash : m_is_manager.TakeRefusedForBLSLock()) {
+            LOCK(::cs_main);
+            if (CBlockIndex* const pindex{m_chainman.ActiveChainstate().m_blockman.LookupBlockIndex(block_hash)}; pindex != nullptr) {
+                LogPrintf("NetInstantSend::%s -- block %s was refused for a BLS lock, which binds nothing any more\n", __func__, block_hash.ToString());
+                m_chainman.ActiveChainstate().ReconsiderRefusedBlock(pindex);
+                reset = true;
+            }
+        }
+        if (reset) {
+            BlockValidationState state;
+            if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
+                LogPrintf("NetInstantSend::%s -- ActivateBestChain failed: %s\n", __func__, state.ToString());
+            }
+        }
+    }
+}
+
+void NetInstantSend::QueueRelock(const uint256& txid)
+{
+    if (m_signer == nullptr) return;
+    LOCK(m_relock_mutex);
+    if (m_relocking.count(txid) == 0) m_relock_queue.insert(txid);
+}
+
+void NetInstantSend::AdvanceRelocks()
+{
+    if (m_signer == nullptr) return;
+    const Consensus::LLMQType llmqType{Params().GetConsensus().llmqTypeInstantSendP384};
+    const auto llmq_params{llmqType == Consensus::LLMQType::LLMQ_NONE ? std::nullopt : Params().GetLLMQ(llmqType)};
+    if (!llmq_params) return;
+
+    //! the transaction, whether it holds a BLS lock, and whether it is signed for whatever was signed before
+    std::vector<std::tuple<CTransactionRef, bool, bool>> to_sign;
+    {
+        LOCK(m_relock_mutex);
+        if (m_relock_queue.empty() && m_relocking.empty()) return;
+        if (m_is_manager.GetBLSLocks() == llmq::BLSLocks::BINDING) {
+            m_relock_queue.clear();
+            m_relock_attempts.clear();
+            m_relocking.clear();
+            return;
+        }
+        const auto now{SteadyClock::now()};
+        size_t sessions{0};
+        for (auto it{m_relocking.begin()}; it != m_relocking.end();) {
+            Relock& relock{it->second};
+            if (!relock.locked && m_is_manager.HasP384Lock(it->first)) relock.locked = now;
+            // (a transaction that cannot be locked, since its parents are not, goes on being asked about)
+            if (relock.locked ? now - *relock.locked > RELOCK_SESSIONS_LINGER : now - relock.started > RELOCK_RETRY_AFTER) {
+                if (!relock.locked) {
+                    m_relock_attempts[it->first] = relock.attempts;
+                    m_relock_queue.insert(it->first);
+                } else {
+                    m_relock_attempts.erase(it->first);
+                }
+                it = m_relocking.erase(it);
+                continue;
+            }
+            sessions += relock.sessions;
+            ++it;
+        }
+        // Each transaction opens a session per input and one for the lock at every other member,
+        // and a member drops the sessions of one sender beyond its limit. Well below that limit,
+        // which other signing shares as well.
+        const size_t budget{std::max<size_t>(llmq::CSigSharesManager::MaxSessionsPerPeer(*llmq_params) * 2 / 5, 8)};
+        const bool retired{m_is_manager.GetBLSLocks() == llmq::BLSLocks::RETIRED};
+        while (!m_relock_queue.empty()) {
+            const uint256 txid{*m_relock_queue.begin()};
+            const auto islock{m_is_manager.GetInstantSendLockByTxid(txid)};
+            uint256 block_hash{};
+            const auto tx{GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman)};
+            if (tx == nullptr || (islock != nullptr && islock->IsP384()) || (islock == nullptr && !retired) ||
+                (!block_hash.IsNull() && m_chainlocks.HasChainLock(m_is_manager.GetCachedHeight(block_hash).value_or(-1), block_hash))) {
+                // locked meanwhile, gone, under a ChainLock, or without the BLS lock that it is signed for by
+                m_relock_queue.erase(m_relock_queue.begin());
+                m_relock_attempts.erase(txid);
+                continue;
+            }
+            const size_t needs{instantsend::GetLockInputs(*tx).size() + 1};
+            if (sessions != 0 && sessions + needs > budget) break;
+            m_relock_queue.erase(m_relock_queue.begin());
+            const int attempts{m_relock_attempts[txid] + 1};
+            m_relocking[txid] = Relock{.started = now, .sessions = needs, .attempts = attempts, .locked = std::nullopt};
+            sessions += needs;
+            to_sign.emplace_back(tx, islock != nullptr, attempts > 1 || !block_hash.IsNull());
+            if (attempts > 1) {
+                LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s: no P-384 lock yet, signing again (%d)\n", __func__, txid.ToString(), attempts);
+            }
+        }
+    }
+    for (const auto& [tx, holds_bls_lock, again] : to_sign) {
+        if (holds_bls_lock) {
+            m_signer->RelockWithP384(*tx);
+        } else {
+            // a transaction like any other in the exclusive stage: it is asked whether it can be locked
+            m_signer->ProcessTx(*tx, /*fRetroactive=*/again, Params().GetConsensus());
+        }
+    }
 }
 
 void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)
@@ -777,18 +865,7 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
 
     m_is_manager.CacheTipHeight(pindex);
 
-    // Decided for this block, not for the tip: the tip may be further on when this is called
-    const bool starts_exclusive_stage{StartsExclusiveStage(pindex)};
-    const bool exclusive_stage_starts{starts_exclusive_stage && m_mn_sync.IsBlockchainSynced()};
-    if (!starts_exclusive_stage && WITH_LOCK(m_early_locks_mutex, return !m_early_p384_locks.empty())) {
-        // Dropped when the height that was named has been withdrawn at this block, or this block
-        // is past it. Not for a block below the two that locks are held for: its notification can
-        // come when the tip is further on and holds locks already.
-        const auto named{WITH_LOCK(::cs_main, return llmq::GetP384ExclusiveHeight(pindex, m_chainman))};
-        if (!named || pindex->nHeight + 1 >= *named) {
-            WITH_LOCK(m_early_locks_mutex, m_early_p384_locks.clear());
-        }
-    }
+    BLSLocksChanged();
 
     if (m_mn_sync.IsBlockchainSynced()) {
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
@@ -815,17 +892,6 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
         // enough of the credit pool limit for every pending withdrawal to fit
         m_is_manager.RetryUnminedAssetUnlocks();
     }
-    if (exclusive_stage_starts) {
-        RelockForExclusiveStage(pindex);
-    }
-    if (starts_exclusive_stage) {
-        // P-384 locks that came before this node's tip was here
-        decltype(m_early_p384_locks) early;
-        WITH_LOCK(m_early_locks_mutex, early.swap(m_early_p384_locks));
-        for (auto& [hash, held] : early) {
-            m_is_manager.EnqueueInstantSendLock(held.first, hash, std::move(held.second));
-        }
-    }
     m_is_manager.WriteBlockISLocks(pblock, pindex);
 }
 
@@ -834,11 +900,20 @@ void NetInstantSend::BlockDisconnected(const std::shared_ptr<const CBlock>& pblo
     m_is_manager.CacheDisconnectBlock(pindexDisconnected);
     m_is_manager.CacheTipHeight(pindexDisconnected->pprev);
     m_is_manager.RemoveBlockISLocks(pblock, pindexDisconnected);
+    BLSLocksChanged();
 }
 
 void NetInstantSend::NotifyChainLock(const CBlockIndex* pindex, const std::shared_ptr<const chainlock::ChainLockSig>& clsig)
 {
     HandleFullyConfirmedBlock(pindex);
+    if (m_is_manager.GetBLSLocks() == llmq::BLSLocks::RETIRED &&
+        WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Contains(pindex) && llmq::GetBLSLocks(pindex, m_chainman) == llmq::BLSLocks::RETIRED)) {
+        // A ChainLock holds a block that the exclusive stage follows: no chain on which a BLS
+        // lock binds can become the active one any more
+        if (const size_t retired{m_is_manager.RetireBLSLocks()}; retired > 0) {
+            LogPrintf("NetInstantSend::%s -- the exclusive stage of p384tvrf has started for good: %d BLS InstantSend locks removed\n", __func__, retired);
+        }
+    }
 }
 
 void NetInstantSend::ResolveBlockConflicts(const uint256& islockHash, const instantsend::InstantSendLock& islock)
