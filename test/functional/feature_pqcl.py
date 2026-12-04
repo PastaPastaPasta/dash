@@ -550,8 +550,42 @@ class PQCLTest(PQCLTestFramework):
             assert_raises_rpc_error(-5, "no stateless attestation key", signer.get_node(self).pqcl, "sign",
                                     "platform/vote", request_id, msg_hash)
 
+        self.log.info("A certificate for a competing block takes a node there by way of the fork block: what waited stays")
+        network = [node for node in online if node.index != plain.index]
+        self.wait_for_chainlocked_block(node0, self.mine_until_attested(nodes=online))
+        holder = self.mninfo[2]
+        _, registration = self.new_registration(holder)
+        self.cut_off([plain])
+        # Both blocks have the registration of the key, and the key's exit waits for either tip.
+        # The fork block has no place for it: the key is not in the slot there.
+        register_hex = node0.protx("pqcl_register", holder.proTxHash, registration, holder.keyOperator, self.fee_addr, False)
+        for node in (node0, plain):
+            node.sendrawtransaction(register_hex)
+        self.sync_mempools(network)
+        self.bump_mocktime(10 * 60 + 1, nodes=online)
+        own = self.generate(plain, 1, sync_fun=self.no_op)[0]
+        block = self.mine(1, network)[0]
+        assert own != block
+        for node, block_hash in ((plain, own), (node0, block)):
+            assert_equal(node.getrawmempool(), [])
+            assert_equal(node.getbestblockhash(), block_hash)
+        self.wait_for_cert(block, network)
+        cert = node0.pqcl("getcert", node0.getblockcount())
+        assert_equal(cert["blockHash"], block)
+        exit_hex = self.exit_key(holder.proTxHash, holder.get_node(self), submit=False)
+        exit_txid = plain.sendrawtransaction(exit_hex)
+        assert_equal(plain.submitblock(node0.getblock(block, 0)), "inconclusive")
+        assert_equal(plain.getbestblockhash(), own)
+        plain.pqcl("submitcert", cert["hex"])
+        plain.syncwithvalidationinterfacequeue()
+        assert_equal(plain.getbestblockhash(), block)
+        assert_equal(plain.getrawmempool(), [exit_txid])
+        plain.setnetworkactive(True)
+        for node in network:
+            self.ensure_connected(node.index, plain.index)
+        self.sync_blocks(online)
+
         self.log.info("A stored certificate is the lock under the parameters it was verified under, and under no others")
-        plain = self.plain_node()
         stored = plain.pqcl("getcert")
         assert_equal(stored["blockHash"], node0.pqcl("getcert")["blockHash"])
         args = self.extra_args[plain.index]

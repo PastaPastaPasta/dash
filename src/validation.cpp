@@ -408,17 +408,14 @@ void Chainstate::ReofferAttestationUpdates()
     m_special_tx.UpdatedMNListTip(m_chain.Tip());
     auto offered{std::exchange(m_attestation_updates_aside, {})};
     m_attestation_updates_aside_bytes = 0;
-    // From the top after each one that went in: one of them may spend what another pays back
+    // Again while any of them goes in: one may spend what another pays back
     for (bool accepted{true}; accepted;) {
-        accepted = false;
-        for (auto it{offered.begin()}; it != offered.end(); ++it) {
-            if (AcceptToMemoryPool(*this, *it, GetTime(), /*bypass_limits=*/false, /*test_accept=*/false).m_result_type ==
-                MempoolAcceptResult::ResultType::VALID) {
-                offered.erase(it);
-                accepted = true;
-                break;
-            }
-        }
+        const size_t before{offered.size()};
+        std::erase_if(offered, [&](const CTransactionRef& tx) EXCLUSIVE_LOCKS_REQUIRED(::cs_main, m_mempool->cs) {
+            return AcceptToMemoryPool(*this, tx, GetTime(), /*bypass_limits=*/false, /*test_accept=*/false).m_result_type ==
+                   MempoolAcceptResult::ResultType::VALID;
+        });
+        accepted = offered.size() != before;
     }
 }
 
