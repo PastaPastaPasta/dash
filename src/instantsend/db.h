@@ -117,6 +117,10 @@ public:
     /** The block E - 1 with which this node passed its cut (llmq::BLSLocks); null if it never did. */
     void WriteBLSLocksCut(const uint256& last_bls_block) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     uint256 GetBLSLocksCut() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    /** The block E - 1 this node last had in its chain and when it first saw it there, in seconds
+     *  (the minute before the cut runs from then, also across a restart); null if there was none. */
+    void WriteLastBLSBlockSeen(const uint256& last_bls_block, int64_t seen) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    std::pair<uint256, int64_t> GetLastBLSBlockSeen() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /**
      * Removes IS Locks from the archive if the tx was confirmed 100 blocks before nUntilHeight
      * @param nUntilHeight the height from which to base the remove of archive IS Locks

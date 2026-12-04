@@ -20,6 +20,7 @@ static constexpr std::string_view DB_MINED_BY_HEIGHT_AND_HASH{"is_m"};
 static constexpr std::string_view DB_VERSION{"is_v"};
 static constexpr std::string_view DB_LATE_BLS_LOCK{"is_late"};
 static constexpr std::string_view DB_BLS_LOCKS_CUT{"is_cut"};
+static constexpr std::string_view DB_LAST_BLS_BLOCK_SEEN{"is_seen"};
 
 namespace instantsend {
 namespace {
@@ -282,6 +283,20 @@ uint256 CInstantSendDb::GetBLSLocksCut() const
     uint256 last_bls_block;
     db->Read(DB_BLS_LOCKS_CUT, last_bls_block);
     return last_bls_block;
+}
+
+void CInstantSendDb::WriteLastBLSBlockSeen(const uint256& last_bls_block, const int64_t seen)
+{
+    LOCK(cs_db);
+    db->Write(DB_LAST_BLS_BLOCK_SEEN, std::make_pair(last_bls_block, seen));
+}
+
+std::pair<uint256, int64_t> CInstantSendDb::GetLastBLSBlockSeen() const
+{
+    LOCK(cs_db);
+    std::pair<uint256, int64_t> seen{};
+    db->Read(DB_LAST_BLS_BLOCK_SEEN, seen);
+    return seen;
 }
 
 void CInstantSendDb::RemoveArchivedInstantSendLocks(int nUntilHeight)

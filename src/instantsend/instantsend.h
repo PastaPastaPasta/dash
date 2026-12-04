@@ -148,9 +148,10 @@ public:
     //! The node passes its cut. It stays past it, also across a restart, while this block is in its chain.
     void RecordCut(const uint256& last_bls_block) EXCLUSIVE_LOCKS_REQUIRED(!cs_cut);
     //! Whether llmq::BLS_LOCKS_CUT_DELAY has passed since this node first saw this block E - 1
-    //! in its chain. The first call for a block is where it is seen; with `past_depth` (the node
-    //! starts with its chain past the depth of the cut) there is nothing to wait for
-    //! (llmq::BLSLocksView::waited).
+    //! in its chain. The first call for a block is where it is seen, and that is stored: a node
+    //! that restarts goes on with the minute it had begun. With `past_depth` (the node starts
+    //! with its chain past the depth of the cut, and never saw this block arrive) there is
+    //! nothing to wait for (llmq::BLSLocksView::waited).
     [[nodiscard]] bool WaitedSince(const uint256& last_bls_block, bool past_depth) EXCLUSIVE_LOCKS_REQUIRED(!cs_cut);
 
     //! Whether the transaction holds a lock that is shown to whoever asks. (A lock binds from

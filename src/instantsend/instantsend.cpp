@@ -22,7 +22,11 @@ CInstantSendManager::CInstantSendManager(CSporkManager& sporkman, const util::Db
     for (const uint256& txid : db.GetLateBLSLocks()) {
         WITH_LOCK(cs_late, m_late_bls_locks.insert(txid));
     }
-    WITH_LOCK(cs_cut, m_cut_block = db.GetBLSLocksCut());
+    const auto [last_bls_block, seen]{db.GetLastBLSBlockSeen()};
+    LOCK(cs_cut);
+    m_cut_block = db.GetBLSLocksCut();
+    m_last_bls_block = last_bls_block;
+    m_last_bls_block_seen = std::chrono::seconds{seen};
 }
 
 bool CInstantSendManager::HasCutAt(const uint256& last_bls_block) const
@@ -43,12 +47,23 @@ void CInstantSendManager::RecordCut(const uint256& last_bls_block)
 bool CInstantSendManager::WaitedSince(const uint256& last_bls_block, const bool past_depth)
 {
     const auto now{GetTime<std::chrono::seconds>()};
-    LOCK(cs_cut);
-    if (m_last_bls_block != last_bls_block) {
-        m_last_bls_block = last_bls_block;
-        m_last_bls_block_seen = past_depth ? now - llmq::BLS_LOCKS_CUT_DELAY : now;
+    std::optional<std::chrono::seconds> newly_seen;
+    bool waited;
+    {
+        LOCK(cs_cut);
+        if (m_last_bls_block != last_bls_block) {
+            m_last_bls_block = last_bls_block;
+            m_last_bls_block_seen = past_depth ? now - llmq::BLS_LOCKS_CUT_DELAY : now;
+            newly_seen = m_last_bls_block_seen;
+        } else if (m_last_bls_block_seen > now) {
+            // (the clock went back: the minute is not made longer than a minute by that)
+            m_last_bls_block_seen = now;
+            newly_seen = now;
+        }
+        waited = now - m_last_bls_block_seen >= llmq::BLS_LOCKS_CUT_DELAY;
     }
-    return now - m_last_bls_block_seen >= llmq::BLS_LOCKS_CUT_DELAY;
+    if (newly_seen) db.WriteLastBLSBlockSeen(last_bls_block, newly_seen->count());
+    return waited;
 }
 
 CInstantSendManager::~CInstantSendManager() = default;

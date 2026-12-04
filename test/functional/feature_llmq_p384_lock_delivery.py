@@ -26,7 +26,7 @@ import random
 from test_framework.messages import CInv, hash256, msg_generic, msg_inv, ser_compact_size
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
-from test_framework.util import assert_equal, softfork_active
+from test_framework.util import assert_equal, force_finish_mnsync, softfork_active
 
 ACTIVATION_HEIGHT = 200
 DKG_DELAY = 8
@@ -83,7 +83,19 @@ class LLMQP384LockDeliveryTest(DashTestFramework):
         while node.getblockcount() < EXCLUSIVE_HEIGHT + 7:
             self.bump_mocktime(1)
             self.generate(node, 1)
+
+        def bls_locks(n):
+            return n.getdeploymentinfo()['deployments']['p384tvrf']['stages']['bls_instantsend_locks']
+        # A node that restarts inside the minute goes on with it: it saw the last block before
+        # the stage arrive, so that its chain is eight blocks past it when it starts spares it nothing.
+        restarted = self.nodes[2]
+        assert_equal(bls_locks(restarted), "handover")
+        self.restart_node(2)
+        assert_equal(bls_locks(restarted), "handover")
+        self.connect_nodes(2, 0)
+        force_finish_mnsync(restarted)
         self.bump_mocktime(61)
+        self.wait_until(lambda: bls_locks(restarted) == "retired", timeout=20)
         txid = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_instantlock(txid)
         assert_equal(node.getislocks([txid])[0]['scheme'], 'p384tvrf')

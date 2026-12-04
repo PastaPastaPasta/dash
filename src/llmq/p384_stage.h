@@ -242,9 +242,9 @@ struct BLSLocksView {
     //! The greatest height that a ChainLock names which this node verified (of either scheme,
     //! its block known or not) or which the coinbase of its tip proves. -1 if none.
     int highest_chainlock_height{-1};
-    //! BLS_LOCKS_CUT_DELAY has passed since this node saw the block E - 1 of its chain connected,
-    //! or the node started with its chain BLS_LOCKS_CUT_DEPTH blocks past it: what the delay
-    //! waits for was over before it was up
+    //! BLS_LOCKS_CUT_DELAY has passed since this node saw the block E - 1 of its chain connected
+    //! (in this run or one before it), or the node never saw that and started with its chain
+    //! BLS_LOCKS_CUT_DEPTH blocks past the block: what the delay waits for was over before it was up
     bool waited{false};
     //! The node passed its cut before, with the same block E - 1 in its chain
     bool cut_before{false};
