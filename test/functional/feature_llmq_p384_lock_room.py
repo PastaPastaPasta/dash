@@ -106,18 +106,20 @@ class LLMQP384LockRoomTest(LLMQP384HandoverTest):
         self.log.info("A lock that finds no room is not one the node has: the next peer that announces it is asked for it")
         refused = locks[txids[ROOM]]
         inv_hash = int(lock_id(refused), 16)
-        honest = victim.add_p2p_connection(P2PInterface())
-        # Two peers announce it. The first is asked; the second is known to have it, and is not
-        # asked while the first one's answer is awaited.
+        others = [victim.add_p2p_connection(P2PInterface()) for _ in range(2)]
+        # Three peers announce it. The first is asked. The others are known to have it and are
+        # not asked while the first one's answer is awaited.
         filler.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
         self.wait_asked(filler, inv_hash)
-        honest.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
-        honest.sync_with_ping()
-        assert "getdata" not in honest.last_message
+        for other in others:
+            other.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
+            other.sync_with_ping()
+            assert "getdata" not in other.last_message
         log_from = victim.debug_log_size(mode="rb")
         filler.send_message(msg_generic(b"isdlock", refused))
         self.wait_until(lambda: self.count_in_log(victim, f"islock={lock_id(refused)}: the lock of a P-384 quorum alone, before the cut: no room".encode(), log_from) == 1, timeout=30)
-        self.wait_asked(honest, inv_hash)
+        self.wait_asked_after_the_next(others, inv_hash)
+        honest = others[0]
 
         self.log.info("The lock of a transaction that the node has takes the place of one whose transaction it does not have")
         ours = txids[ROOM + 1]

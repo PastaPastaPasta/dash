@@ -153,24 +153,25 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
             """The lock, naming a BLS cycle whose block the node does not have."""
             return lock[:-128] + random.randbytes(32) + lock[-96:]
         peer = target.add_p2p_connection(P2PInterface())
-        other = target.add_p2p_connection(P2PInterface())
+        others = [target.add_p2p_connection(P2PInterface()) for _ in range(2)]
         first = unjudged(live_both)
         inv_hash = int(lock_id(first), 16)
-        # Two peers announce it. The first is asked; the second is known to have it, and is not
-        # asked while the first one's answer is awaited.
+        # Three peers announce it. The first is asked. The others are known to have it and are
+        # not asked while the first one's answer is awaited.
         peer.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
         self.wait_asked(peer, inv_hash)
-        other.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
-        other.sync_with_ping()
-        assert "getdata" not in other.last_message
+        for other in others:
+            other.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
+            other.sync_with_ping()
+            assert "getdata" not in other.last_message
         with target.assert_debug_log([f"islock={lock_id(first)}: the BLS signature it carries cannot be judged",
                                       "the lock of a P-384 quorum alone, before the cut: kept until then"], timeout=30):
             peer.send_message(msg_generic(b"isdlock", first))
         peer.sync_with_ping()
         assert peer.is_connected
         assert_equal(self.scheme(target, live), None)
-        # (the other announcer is asked: by the time its copy comes, this node may be able to judge it)
-        self.wait_asked(other, inv_hash)
+        # (the lock stays wanted: by the time another copy comes, this node may be able to judge it)
+        self.wait_asked_after_the_next(others, inv_hash)
         self.log.info("  one is kept for a transaction; it goes when the lock with both signatures is installed")
         self.not_looked_at(target, peer, live_alone)
         peer.send_message(msg_generic(b"isdlock", live_both))
@@ -180,7 +181,8 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
             peer.send_message(msg_generic(b"isdlock", unjudged(kept_both)))
         assert_equal(self.scheme(target, kept), None)
         peer.peer_disconnect()
-        other.peer_disconnect()
+        for other in others:
+            other.peer_disconnect()
 
         self.log.info("The cut: nothing is processed again for a transaction whose lock was installed or went under a ChainLock, and no node announces the bare certificates")
         while node.getblockcount() < E - 1:

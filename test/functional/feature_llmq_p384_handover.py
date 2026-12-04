@@ -113,13 +113,24 @@ class LLMQP384HandoverTest(DashTestFramework):
             self.empty_block(nodes)
         assert_equal(self.nodes[0].getblockcount(), height)
 
+    @staticmethod
+    def asked(peer, inv_hash):
+        getdata = peer.last_message.get("getdata")
+        return getdata is not None and inv_hash in [inv.hash for inv in getdata.inv]
+
     def wait_asked(self, peer, inv_hash, timeout=60):
         """The node asks this peer for the object (requests are scheduled by the node's clock)."""
-        def asked():
-            self.bump_mocktime(1)
-            getdata = peer.last_message.get("getdata")
-            return getdata is not None and inv_hash in [inv.hash for inv in getdata.inv]
-        self.wait_until(asked, timeout=timeout, sleep=0.5)
+        self.wait_until(lambda: self.bump_mocktime(1) or self.asked(peer, inv_hash), timeout=timeout, sleep=0.5)
+
+    def wait_asked_after_the_next(self, peers, inv_hash):
+        """Two peers announced an object that a third has just delivered and the node did not keep.
+        One of the two is asked at once and does not answer. The other is asked when that request
+        has run out, if the node still wants the object then."""
+        self.wait_until(lambda: any(self.asked(peer, inv_hash) for peer in peers), timeout=30)
+        time.sleep(1)
+        waiting = [peer for peer in peers if not self.asked(peer, inv_hash)]
+        assert_equal(len(waiting), 1)
+        self.wait_asked(waiting[0], inv_hash)
 
     def lock_bytes(self, node, txid):
         return bytes.fromhex(node.getislocks([txid])[0]['hex'])
