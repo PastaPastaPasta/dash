@@ -78,9 +78,9 @@ BOOST_AUTO_TEST_CASE(platform_recovered_sigs_persistence_and_expiry)
     {
         CRecoveredSigsDb db({.path = path, .wipe = true});
         SetMockTime(now);
-        db.WriteRecoveredSig(first);
+        BOOST_REQUIRE(db.WriteRecoveredSig(first));
         SetMockTime(now + 100);
-        db.WriteRecoveredSig(second);
+        BOOST_REQUIRE(db.WriteRecoveredSig(second));
     }
     {
         CRecoveredSigsDb db({.path = path});
@@ -126,7 +126,7 @@ BOOST_AUTO_TEST_CASE(truncated_recovered_sig_markers_expire_after_reopen)
     SetMockTime(now);
     {
         CRecoveredSigsDb db({.path = path, .wipe = true});
-        db.WriteRecoveredSig(sig);
+        BOOST_REQUIRE(db.WriteRecoveredSig(sig));
         db.TruncateRecoveredSig(type, id);
         BOOST_CHECK(!db.HasRecoveredSigForId(type, id));
         BOOST_CHECK(db.HasRecoveredSigForHash(sig.GetHash()));
@@ -179,10 +179,10 @@ BOOST_AUTO_TEST_CASE(recovered_sig_reinsertion_survives_stale_expiry)
         {
             CRecoveredSigsDb db({.path = path, .wipe = true});
             SetMockTime(now);
-            db.WriteRecoveredSig(first);
+            BOOST_REQUIRE(db.WriteRecoveredSig(first));
             db.TruncateRecoveredSig(type, id);
             SetMockTime(now + 60);
-            db.WriteRecoveredSig(second);
+            BOOST_REQUIRE(db.WriteRecoveredSig(second));
         }
         {
             CRecoveredSigsDb db({.path = path});

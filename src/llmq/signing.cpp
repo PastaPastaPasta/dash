@@ -144,9 +144,17 @@ bool CRecoveredSigsDb::GetRecoveredSig(Consensus::LLMQType llmqType, const uint2
     return ReadRecoveredSig(llmqType, id, ret) && ret.getMsgHash() == msgHash;
 }
 
-void CRecoveredSigsDb::WriteRecoveredSig(const llmq::CRecoveredSig& recSig)
+bool CRecoveredSigsDb::WriteRecoveredSig(const llmq::CRecoveredSig& recSig)
 {
     LOCK(cs_cache);
+    const Consensus::P384FormsScope stored_forms{true};
+    if (recSig.IsP384()) {
+        std::pair<uint256, uint32_t> chain_has;
+        if (db->Read(std::make_tuple(std::string("rs_c"), recSig.getLlmqType(), recSig.getQuorumHash()), chain_has) &&
+            chain_has.first != recSig.p384Commitment) {
+            return false;
+        }
+    }
     CDBBatch batch(*db);
 
     uint32_t curTime = GetTime<std::chrono::seconds>().count();
@@ -169,7 +177,7 @@ void CRecoveredSigsDb::WriteRecoveredSig(const llmq::CRecoveredSig& recSig)
     if (recSig.IsP384()) {
         // by quorum, for SetP384Commitment
         batch.Write(std::make_tuple(std::string("rs_q"), recSig.getLlmqType(), recSig.getQuorumHash(), recSig.GetHash()),
-                    std::make_pair(recSig.getId(), recSig.getMsgHash()));
+                    std::make_tuple(recSig.getId(), recSig.getMsgHash(), recSig.p384Commitment));
     }
 
     // store by object hash
@@ -192,6 +200,7 @@ void CRecoveredSigsDb::WriteRecoveredSig(const llmq::CRecoveredSig& recSig)
     }
     hasSigForSessionCache.insert(signHash.Get(), true);
     hasSigForHashCache.insert(recSig.GetHash(), true);
+    return true;
 }
 
 size_t CRecoveredSigsDb::SetP384Commitment(Consensus::LLMQType llmqType, const uint256& quorumHash, const uint256& vvecHash)
@@ -211,9 +220,10 @@ size_t CRecoveredSigsDb::SetP384Commitment(Consensus::LLMQType llmqType, const u
         auto key{std::make_tuple(std::string("rs_q"), llmqType, quorumHash, uint256{})};
         for (cursor->Seek(key); cursor->Valid(); cursor->Next()) {
             if (!cursor->GetKey(key) || std::get<0>(key) != "rs_q" || std::get<1>(key) != llmqType || std::get<2>(key) != quorumHash) break;
-            std::pair<uint256, uint256> request;
+            std::tuple<uint256, uint256, uint256> request;
             if (!cursor->GetValue(request)) continue;
-            const auto& [id, msg_hash]{request};
+            const auto& [id, msg_hash, made_under]{request};
+            if (made_under == vvecHash) continue;
             const uint256& hash{std::get<3>(key)};
             const uint256 sign_hash{SignHash(llmqType, quorumHash, id, msg_hash).Get()};
             if (platform) {
@@ -738,10 +748,13 @@ bool CSigningManager::ProcessRecoveredSig(const std::shared_ptr<const CRecovered
         }
     }
 
-    db.WriteRecoveredSig(*recoveredSig);
+    const bool written{db.WriteRecoveredSig(*recoveredSig)};
     WITH_LOCK(cs_pending, pendingReconstructedRecoveredSigs.erase(recoveredSig->GetHash()));
-
-    return true;
+    if (!written) {
+        LogPrintf("CSigningManager::%s -- quorum %s has another commitment than the one the signature for signHash=%s was made under: it is not kept\n",
+                  __func__, recoveredSig->getQuorumHash().ToString(), signHash.ToString());
+    }
+    return written;
 }
 
 std::vector<CRecoveredSigsListener*> CSigningManager::GetListeners() const

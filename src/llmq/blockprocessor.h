@@ -238,7 +238,8 @@ public:
 
     /**
      * Called, with ::cs_main held, each time a block that mines the commitment of a P-384 quorum
-     * is connected: (type, quorum hash, hash of the verification vector). What a node keeps
+     * has been connected, with every check of the block passed: (type, quorum hash, hash of the
+     * verification vector). What a node keeps
      * that was made under a quorum's key is tied to that hash, since a reorganisation can mine
      * another commitment for the same quorum hash. Set once, before blocks are connected.
      */

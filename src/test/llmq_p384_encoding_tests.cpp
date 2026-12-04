@@ -318,11 +318,12 @@ BOOST_AUTO_TEST_CASE(recovered_sig)
     const TestQuorum quorum;
     const uint256 quorum_hash{GetRandHash()}, id{GetRandHash()}, msg_hash{GetRandHash()};
 
-    const llmq::CRecoveredSig a{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, quorum.Cert(0, 1)};
-    const llmq::CRecoveredSig b{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, quorum.Cert(1, 2)};
+    const uint256 commitment{GetRandHash()};
+    const llmq::CRecoveredSig a{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, quorum.Cert(0, 1), commitment};
+    const llmq::CRecoveredSig b{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, quorum.Cert(1, 2), commitment};
     BOOST_CHECK(Ser(a) != Ser(b));
     BOOST_CHECK(a.GetHash() == b.GetHash());
-    BOOST_CHECK(a.GetHash() != llmq::CRecoveredSig(LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, GetRandHash(), quorum.Cert(0, 1)).GetHash());
+    BOOST_CHECK(a.GetHash() != llmq::CRecoveredSig(LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, GetRandHash(), quorum.Cert(0, 1), commitment).GetHash());
     BOOST_CHECK_EQUAL(Ser(a).size(), 1 + 32 + 32 + 32 + 1 + 1 + 2 * 113);
     const auto read{Deser<llmq::CRecoveredSig>(Ser(a))};
     BOOST_REQUIRE(read.p384Cert != nullptr);
@@ -335,6 +336,50 @@ BOOST_AUTO_TEST_CASE(recovered_sig)
     BOOST_CHECK_EQUAL(Ser(bls).size(), 1 + 32 + 32 + 32 + 96);
     BOOST_CHECK(bls.GetHash() == Hash(Ser(bls)));
     BOOST_CHECK(Deser<llmq::CRecoveredSig>(Ser(bls)).GetHash() == bls.GetHash());
+}
+
+// A recovered signature of a P-384 quorum is kept under the commitment of the quorum that it was
+// made under. When the chain has another commitment for the quorum hash, the ones held go, and
+// one that was verified before that and is written after it is not kept either.
+BOOST_AUTO_TEST_CASE(recovered_sigs_of_a_replaced_commitment)
+{
+    const TestQuorum quorum;
+    const auto type{LLMQType::LLMQ_P384_CHAINLOCKS};
+    const uint256 quorum_hash{GetRandHash()}, first{GetRandHash()}, second{GetRandHash()};
+    const auto sig_under{[&](const uint256& commitment) {
+        return llmq::CRecoveredSig{type, quorum_hash, GetRandHash(), GetRandHash(), quorum.Cert(0, 1), commitment};
+    }};
+    const auto held{[](const llmq::CRecoveredSigsDb& db, const llmq::CRecoveredSig& sig) {
+        return db.HasRecoveredSigForHash(sig.GetHash()) && db.HasRecoveredSigForSession(sig.buildSignHash().Get()) &&
+               db.HasRecoveredSig(sig.getLlmqType(), sig.getId(), sig.getMsgHash());
+    }};
+    llmq::CRecoveredSigsDb db({.path = m_args.GetDataDirBase() / "p384_sigs", .wipe = true});
+
+    BOOST_CHECK_EQUAL(db.SetP384Commitment(type, quorum_hash, first), 0U);
+    const auto a{sig_under(first)}, b{sig_under(first)};
+    BOOST_REQUIRE(db.WriteRecoveredSig(a));
+    BOOST_REQUIRE(db.WriteRecoveredSig(b));
+    // of another quorum hash: not touched by any of this
+    const llmq::CRecoveredSig other{type, GetRandHash(), GetRandHash(), GetRandHash(), quorum.Cert(0, 1), first};
+    BOOST_REQUIRE(db.WriteRecoveredSig(other));
+    BOOST_CHECK_EQUAL(db.SetP384Commitment(type, quorum_hash, first), 0U);
+    BOOST_CHECK(held(db, a) && held(db, b));
+
+    BOOST_CHECK_EQUAL(db.SetP384Commitment(type, quorum_hash, second), 2U);
+    BOOST_CHECK(!held(db, a) && !held(db, b) && held(db, other));
+    // verified under the first commitment while the block with the second was connected
+    const auto late{sig_under(first)};
+    BOOST_CHECK(!db.WriteRecoveredSig(late));
+    BOOST_CHECK(!db.HasRecoveredSigForHash(late.GetHash()) && !db.HasRecoveredSigForSession(late.buildSignHash().Get()));
+    const auto c{sig_under(second)};
+    BOOST_REQUIRE(db.WriteRecoveredSig(c));
+    BOOST_CHECK_EQUAL(db.SetP384Commitment(type, quorum_hash, second), 0U);
+    BOOST_CHECK(held(db, c));
+    // back on the first chain
+    BOOST_CHECK_EQUAL(db.SetP384Commitment(type, quorum_hash, first), 1U);
+    BOOST_CHECK(!held(db, c) && held(db, other));
+    BOOST_CHECK(db.WriteRecoveredSig(a));
+    BOOST_CHECK(held(db, a));
 }
 
 BOOST_AUTO_TEST_CASE(chainlock_sig)

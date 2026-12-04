@@ -442,6 +442,7 @@ public:
         llmq::SignHash signHash;
 
         CQuorumCPtr quorum;
+        uint256 recvCommitment;
     };
 
     struct Session {
@@ -455,6 +456,12 @@ public:
         llmq::SignHash signHash;
 
         CQuorumCPtr quorum;
+        //! For a P-384 quorum, the commitment (hash of the verification vector) that the peer
+        //! announced the session it sends in for, and the one this node announced its own for.
+        //! The shares of a batch name no commitment: they are of the one their sender announced,
+        //! whatever commitment the chain of either side has for the quorum by the time they arrive.
+        uint256 recvCommitment;
+        uint256 sendCommitment;
 
         CSigSharesInv announced;
         CSigSharesInv requested;
@@ -620,6 +627,14 @@ private:
                                                                const uint256& msgHash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     bool GetSessionInfoByRecvId(NodeId nodeId, uint32_t sessionId, CSigSharesNodeState::SessionInfo& retInfo)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    /**
+     * Whether what a peer sends in this session is for the commitment the chain has for the
+     * quorum. It is not when the peer announced the session for another commitment of the quorum
+     * hash (its chain has it, or this node's had): that is then dropped, and nobody is to blame.
+     * Refreshes the quorum of the session, which may be that of a chain this node has left.
+     */
+    bool IsOfOurCommitment(NodeId from, uint32_t recv_session_id, CSigSharesNodeState::SessionInfo& session_info)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
     static CSigShare RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, CBLSLazySignature>& in);
     static CSigShare RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::LazyPartialEval>& in);

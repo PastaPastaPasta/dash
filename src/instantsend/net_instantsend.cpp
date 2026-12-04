@@ -227,8 +227,8 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
         const bool scoring_only{ban && llmq_params.useRotation};
         if (!scoring_only && !m_sigman.HasRecoveredSigForId(llmq_params.type, id)) {
             if (is_p384) {
-                data->recSigs.try_emplace(hash, llmq::CRecoveredSig(llmq_params.type, quorum->qc->quorumHash, id,
-                                                                    islock->txid, islock->p384Cert));
+                data->recSigs.try_emplace(hash, llmq::CRecoveredSig(llmq_params.type, quorum->qc->quorumHash, id, islock->txid,
+                                                                    islock->p384Cert, quorum->qc->quorumVvecHash));
             } else {
                 data->recSigs.try_emplace(hash, llmq::CRecoveredSig(llmq_params.type, quorum->qc->quorumHash, id, islock->txid,
                                                                     islock->sig));

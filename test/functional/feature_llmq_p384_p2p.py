@@ -144,6 +144,13 @@ class LLMQP384P2PTest(DashTestFramework):
         assert node.mnauth(peer_id, protx_hash or member.proTxHash, member.pubKeyOperator)
         return peer
 
+    def drop_peer(self, node, peer):
+        """Disconnects one of the test's peers and waits until the node has let go of it."""
+        count = len(node.getpeerinfo())
+        peer.peer_disconnect()
+        peer.wait_for_disconnect()
+        self.wait_until(lambda: len(node.getpeerinfo()) < count)
+
     def expect_ban(self, node, message, log, setup=None, member=False):
         """A fresh peer sends `message` (after the `setup` messages) and is disconnected for it."""
         peer = self.member_peer(node) if member else node.add_p2p_connection(P2PInterface())
@@ -632,6 +639,12 @@ class LLMQP384P2PTest(DashTestFramework):
         self.wait_until(lambda: self.has_recsig(receiver, *recovered_request), timeout=20)
         assert peer.is_connected
         assert not self.has_recsig(receiver, *open_request)
+        # another member opens its session for the open request, and will be behind when the chain changes
+        lagging_mn = [mn for mn in members if mn is not receiver_mn and mn.get_node(self) is not receiver and
+                      mn is not next(m for m in self.mninfo if m.get_node(self) is not receiver)][0]
+        lagging = self.member_peer(receiver, lagging_mn.proTxHash)
+        lagging.send_message(self.session(9, *open_request, commitment=first_id))
+        lagging.sync_with_ping()
         first_recsig = recsig(receiver, recovered_request)
         # another member has that signature too, from a peer
         other_peer = restarted.add_p2p_connection(P2PInterface())
@@ -665,7 +678,7 @@ class LLMQP384P2PTest(DashTestFramework):
         self.wait_until(lambda: restarted.getconnectioncount() == 0)
 
         # The other member takes it, on a thread of its own, and mines it
-        receiver.disconnect_p2ps()
+        self.drop_peer(receiver, peer)
         peer = self.member_peer(receiver)
         with receiver.assert_debug_log(["CQuorumBlockProcessor::VerifyPendingCommitment -- received commitment for quorum"], timeout=20):
             self.offer_commitment(peer, second_commitment)
@@ -681,23 +694,36 @@ class LLMQP384P2PTest(DashTestFramework):
         self.log.info("  the signature recovered under the first commitment is gone, and the request is not taken for signed")
         assert not self.has_recsig(receiver, *recovered_request)
 
-        self.log.info("  a session of the first commitment is set aside, and its sender is not banned")
-        receiver.disconnect_p2ps()
+        self.log.info("  what is sent in a session of the first commitment is set aside, and its sender is not banned")
+        self.drop_peer(receiver, peer)
         old_chain_peer = self.member_peer(receiver)
+        another_request = self.new_request()
         with receiver.assert_debug_log(["session of another commitment of quorum"], timeout=20):
-            old_chain_peer.send_message(self.session(1, *self.new_request(), commitment=first_id))
-        old_chain_peer.send_message(shares_message(1, first_shares, open_request, range(threshold)))
-        old_chain_peer.sync_with_ping()
+            old_chain_peer.send_message(self.session(1, *another_request, commitment=first_id))
+            old_chain_peer.send_message(shares_message(1, first_shares, another_request, range(threshold)))
+            old_chain_peer.sync_with_ping()
         assert old_chain_peer.is_connected
-        receiver.disconnect_p2ps()
+        assert not self.has_recsig(receiver, *another_request)
+        self.drop_peer(receiver, old_chain_peer)
 
         self.log.info("  shares of the quorum as it is now: the held shares of the first commitment are dropped, and both requests are recovered")
         peer = self.member_peer(receiver)
         peer.send_message(self.session(1, *open_request, commitment=second_id))
-        with receiver.assert_debug_log([f"has another commitment than the {threshold - 1} shares held"]):
-            peer.send_message(shares_message(1, second_shares, open_request, range(threshold - 1, size)))
-            self.wait_until(lambda: self.has_recsig(receiver, *open_request), timeout=20)
-        assert peer.is_connected
+        with receiver.assert_debug_log([f"has another commitment than the {threshold - 1} shares held"], timeout=20):
+            peer.send_message(shares_message(1, second_shares, open_request, [threshold - 1]))
+        # The member that is behind answers in the session it opened under the first commitment.
+        # Its shares are of that commitment whatever this node's chain has now: they are set
+        # aside, not checked against the key of the second one, and it is not banned
+        lagging.send_message(shares_message(9, first_shares, open_request, range(threshold)))
+        lagging.sync_with_ping()
+        # (shares are verified on a thread of their own, some milliseconds after they arrive)
+        time.sleep(2)
+        lagging.sync_with_ping()
+        assert lagging.is_connected
+        assert not self.has_recsig(receiver, *open_request)
+        peer.send_message(shares_message(1, second_shares, open_request, range(threshold, size)))
+        self.wait_until(lambda: self.has_recsig(receiver, *open_request), timeout=20)
+        assert peer.is_connected and lagging.is_connected
         _, evals = tvrf.parse_certificate(recsig(receiver, open_request))
         assert_equal(sorted(evals), list(range(threshold - 1, size))[:threshold])
         assert tvrf.verify_certificate(second_vvec, size, self.sign_hash(*open_request), recsig(receiver, open_request))

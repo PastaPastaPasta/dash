@@ -212,6 +212,7 @@ bool CSigSharesNodeState::GetSessionInfoByRecvId(uint32_t sessionId, SessionInfo
     retInfo.msgHash = s->msgHash;
     retInfo.signHash = s->signHash;
     retInfo.quorum = s->quorum;
+    retInfo.recvCommitment = s->recvCommitment;
 
     return true;
 }
@@ -298,14 +299,6 @@ bool CSigSharesManager::ProcessMessageSigSesAnn(const CNode& pfrom, const CSigSe
         return true; // let's still try other announcements from the same message
     }
 
-    if (quorum->IsP384() && ann.getP384Commitment() != quorum->qc->quorumVvecHash) {
-        // The sender's chain has another commitment for this quorum than ours, or will have:
-        // its shares are not for the quorum key we know, and nobody is to blame for that
-        LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- session of another commitment of quorum %s, node=%d\n", __func__,
-                 ann.getQuorumHash().ToString(), pfrom.GetId());
-        return true;
-    }
-
     LOCK(cs);
     auto& nodeState = nodeStates[pfrom.GetId()];
     const size_t maxSessions = GetMaxSessionsForPeer(*llmq_params_opt);
@@ -321,6 +314,9 @@ bool CSigSharesManager::ProcessMessageSigSesAnn(const CNode& pfrom, const CSigSe
     nodeState.sessionByRecvId.erase(ann.getSessionId());
     session.recvSessionId = ann.getSessionId();
     session.quorum = quorum;
+    // The sender's chain may have another commitment for this quorum than ours, or ours will have
+    // it: what is sent in the session is taken for what it was announced as, see IsOfOurCommitment
+    session.recvCommitment = quorum->IsP384() ? ann.getP384Commitment() : uint256{};
     nodeState.sessionByRecvId.try_emplace(ann.getSessionId(), &session);
 
     return true;
@@ -350,6 +346,10 @@ bool CSigSharesManager::ProcessMessageSigShares(const CNode& pfrom, const CSigSh
 
     LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- signHash=%s, inv={%s}, node=%d\n", __func__,
             sessionInfo.signHash.ToString(), inv.ToString(), pfrom.GetId());
+
+    if (msg_type == NetMsgType::QSIGSHARESINV && !IsOfOurCommitment(pfrom.GetId(), inv.sessionId, sessionInfo)) {
+        return true;
+    }
 
     if (msg_type == NetMsgType::QSIGSHARESINV && !sessionInfo.quorum->HasVerificationVector()) {
         // TODO we should allow to ask other nodes for the quorum vvec if we missed it in the DKG
@@ -424,6 +424,22 @@ bool PreVerifyBatchedSigShares(const CSigSharesNodeState::SessionInfo& session, 
            std::ranges::all_of(batchedSigShares.p384Shares, [&](const auto& share) { return check_member(share.first); });
 }
 
+bool CSigSharesManager::IsOfOurCommitment(NodeId from, uint32_t recv_session_id, CSigSharesNodeState::SessionInfo& session_info)
+{
+    if (!session_info.quorum->IsP384() || session_info.quorum->qc->quorumVvecHash == session_info.recvCommitment) return true;
+    // The quorum the session was opened with may be the one of a chain this node has left since
+    const auto quorum{qman.GetQuorum(session_info.llmqType, session_info.quorumHash)};
+    if (quorum == nullptr || quorum->qc->quorumVvecHash != session_info.recvCommitment) {
+        LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- session of another commitment of quorum %s, node=%d\n", __func__,
+                 session_info.quorumHash.ToString(), from);
+        return false;
+    }
+    session_info.quorum = quorum;
+    LOCK(cs);
+    if (auto* const session{nodeStates[from].GetSessionByRecvId(recv_session_id)}; session != nullptr) session->quorum = quorum;
+    return true;
+}
+
 bool CSigSharesManager::ProcessMessageBatchedSigShares(const CNode& pfrom, const CBatchedSigShares& batchedSigShares)
 {
     CSigSharesNodeState::SessionInfo sessionInfo;
@@ -431,6 +447,9 @@ bool CSigSharesManager::ProcessMessageBatchedSigShares(const CNode& pfrom, const
         return true;
     }
 
+    if (!IsOfOurCommitment(pfrom.GetId(), batchedSigShares.sessionId, sessionInfo)) {
+        return true;
+    }
     if (!PreVerifySigShareQuorum(m_mn_activeman, qman, sessionInfo.quorum, sessionInfo.llmqType)) {
         return true;
     }
@@ -871,7 +890,8 @@ std::shared_ptr<CRecoveredSig> CSigSharesManager::TryRecoverP384Sig(const CQuoru
         if (const tvrf::LazyCertificate lazy_cert{*cert}; quorum.VerifyP384(sign_hash, lazy_cert)) {
             LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- built certificate. id=%s, msgHash=%s\n", __func__,
                      id.ToString(), msgHash.ToString());
-            return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, lazy_cert);
+            return std::make_shared<CRecoveredSig>(quorum.params.type, quorum.qc->quorumHash, id, msgHash, lazy_cert,
+                                                   quorum.qc->quorumVvecHash);
         }
 
         // A stored share does not fit the quorum, which happens when the quorum is not the one the
@@ -1303,20 +1323,24 @@ bool CSigSharesManager::SendMessages()
         auto& nodeState = nodeStates[nodeId];
         auto* session = nodeState.GetSessionBySignHash(signHash);
         assert(session);
+        // The commitment that the shares of the session are for: that of the shares held, which
+        // are of one commitment, or else of the quorum the session was opened with. The peer takes
+        // what it is sent in a session for what the session was announced as, so a session that
+        // was announced for another commitment than this is not used any more.
+        uint256 p384_commitment;
+        if (const auto* const held{sigShares.GetAllForSignHash(signHash)}; held != nullptr && !held->empty()) {
+            p384_commitment = held->begin()->second.p384Commitment;
+        } else if (session->quorum != nullptr && session->quorum->IsP384()) {
+            p384_commitment = session->quorum->qc->quorumVvecHash;
+        }
+        if (session->sendCommitment != p384_commitment) session->sendSessionId = UNINITIALIZED_SESSION_ID;
         while (session->sendSessionId == UNINITIALIZED_SESSION_ID) {
             const uint32_t session_id{GetRand<uint32_t>()};
             if (std::ranges::all_of(nodeState.sessions,
                                     [&session_id](const auto& s) { return s.second.sendSessionId != session_id; })) {
                 // No session is using this id yet
                 session->sendSessionId = session_id;
-                // The commitment that the shares of the session are for: that of the shares held,
-                // which are of one commitment, or else of the quorum the session was opened with
-                uint256 p384_commitment;
-                if (const auto* const held{sigShares.GetAllForSignHash(signHash)}; held != nullptr && !held->empty()) {
-                    p384_commitment = held->begin()->second.p384Commitment;
-                } else if (session->quorum != nullptr && session->quorum->IsP384()) {
-                    p384_commitment = session->quorum->qc->quorumVvecHash;
-                }
+                session->sendCommitment = p384_commitment;
                 sigSessionAnnouncements[nodeId].emplace_back(/*sessionId=*/session->sendSessionId, /*llmqType=*/session->llmqType,
                                                              /*quorumHash=*/session->quorumHash, /*id=*/session->id,
                                                              /*msgHash=*/session->msgHash, p384_commitment);
@@ -1492,8 +1516,7 @@ CSigShare CSigSharesManager::RebuildSigShare(const CSigSharesNodeState::SessionI
 CSigShare CSigSharesManager::RebuildSigShare(const CSigSharesNodeState::SessionInfo& session, const std::pair<uint16_t, tvrf::LazyPartialEval>& in)
 {
     const auto& [member, eval] = in;
-    CSigShare sigShare(session.llmqType, session.quorumHash, session.id, session.msgHash, member, eval,
-                       session.quorum->qc->quorumVvecHash);
+    CSigShare sigShare(session.llmqType, session.quorumHash, session.id, session.msgHash, member, eval, session.recvCommitment);
     sigShare.UpdateKey();
     return sigShare;
 }
@@ -1763,14 +1786,17 @@ bool CSigSharesManager::DropSharesOfOtherCommitment(const uint256& signHash, con
         auto* const session{nodeState.GetSessionBySignHash(signHash)};
         if (session == nullptr) continue;
         session->quorum = quorum;
-        // The peer is told of the session again, under this commitment, and is asked for every
-        // share: what it announced before was set aside when the share was held or of the other
-        // commitment, and it does not announce twice
+        // The peer is told of the session again, under this commitment. One that has announced
+        // its own for this commitment is asked for every share: what it announced it has was set
+        // aside while this node held shares of the other commitment, and it does not announce
+        // twice. One that has not sends shares of the other commitment, which are of no use.
         session->sendSessionId = UNINITIALIZED_SESSION_ID;
         session->requested.SetAll(false);
         session->knows.SetAll(false);
+        const bool of_this_commitment{session->recvCommitment == quorum->qc->quorumVvecHash};
         for (size_t member{0}; member < session->announced.inv.size(); ++member) {
-            session->announced.inv[member] = member < quorum->qc->validMembers.size() && quorum->qc->validMembers[member];
+            session->announced.inv[member] = of_this_commitment && member < quorum->qc->validMembers.size() &&
+                                             quorum->qc->validMembers[member];
         }
     }
     if (had_signed && quorum->IsValidMember(m_mn_activeman.GetProTxHash())) {

@@ -81,6 +81,10 @@ public:
     const CBLSLazySignature sig;
     //! What a P-384 quorum produces in place of sig: the partial evaluations of a threshold of members
     const std::shared_ptr<const tvrf::LazyCertificate> p384Cert;
+    //! Only in memory: the commitment (hash of the verification vector) of the quorum whose key
+    //! p384Cert was made or verified under, set by whoever did that. A reorganisation can mine
+    //! another commitment for the quorum hash; CRecoveredSigsDb::WriteRecoveredSig compares.
+    mutable uint256 p384Commitment;
 
     CRecoveredSig() = default;
 
@@ -94,9 +98,10 @@ public:
         UpdateHash();
     };
     CRecoveredSig(Consensus::LLMQType _llmqType, const uint256& _quorumHash, const uint256& _id,
-                  const uint256& _msgHash, const tvrf::LazyCertificate& cert) :
+                  const uint256& _msgHash, const tvrf::LazyCertificate& cert, const uint256& p384_commitment) :
         CSigBase(_llmqType, _quorumHash, _id, _msgHash),
-        p384Cert(std::make_shared<const tvrf::LazyCertificate>(cert))
+        p384Cert(std::make_shared<const tvrf::LazyCertificate>(cert)),
+        p384Commitment(p384_commitment)
     {
         UpdateHash();
     }
@@ -180,7 +185,9 @@ public:
     bool GetRecoveredSigByHash(const uint256& hash, CRecoveredSig& ret) const;
     bool GetRecoveredSigById(Consensus::LLMQType llmqType, const uint256& id, CRecoveredSig& ret) const;
     bool GetRecoveredSig(Consensus::LLMQType llmqType, const uint256& id, const uint256& msgHash, CRecoveredSig& ret) const;
-    void WriteRecoveredSig(const CRecoveredSig& recSig) EXCLUSIVE_LOCKS_REQUIRED(!cs_cache);
+    //! @return false for the certificate of a P-384 quorum that was made under another commitment
+    //! than the chain has for the quorum (see SetP384Commitment); nothing is written then
+    [[nodiscard]] bool WriteRecoveredSig(const CRecoveredSig& recSig) EXCLUSIVE_LOCKS_REQUIRED(!cs_cache);
     void TruncateRecoveredSig(Consensus::LLMQType llmqType, const uint256& id) EXCLUSIVE_LOCKS_REQUIRED(!cs_cache);
     /**
      * The chain has mined the commitment with this verification vector hash for a P-384 quorum.
@@ -188,7 +195,9 @@ public:
      * commitment. If those held for the quorum were made under another one (a reorganisation
      * mined another commitment for the quorum hash), they are removed in the same write that
      * records the new commitment: they do not verify any more, and held, they would make the node
-     * take the request for signed and refuse its signature under the key the chain has.
+     * take the request for signed and refuse its signature under the key the chain has. From
+     * then on WriteRecoveredSig takes those made under this commitment only, so one that was
+     * verified before the change and is written after it is not kept either.
      * @return how many were removed
      */
     size_t SetP384Commitment(Consensus::LLMQType llmqType, const uint256& quorumHash, const uint256& vvecHash)

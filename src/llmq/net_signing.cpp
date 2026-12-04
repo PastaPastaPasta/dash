@@ -291,6 +291,7 @@ bool NetSigning::ProcessPendingRecoveredSigs()
                     batchVerifier.badSources.emplace(nodeId);
                     break;
                 }
+                recSig->p384Commitment = quorum->qc->quorumVvecHash;
                 p384_verified.insert(recSig.get());
                 p384_verified_requests.insert(recSig->GetHash());
                 continue;

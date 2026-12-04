@@ -511,8 +511,6 @@ bool CQuorumBlockProcessor::ProcessCommitment(Chainstate& chainstate, int nHeigh
         return true;
     }
 
-    if (qc.IsP384() && m_p384_commitment_listener) m_p384_commitment_listener(qc.llmqType, quorumHash, qc.quorumVvecHash);
-
     bool rotation_enabled = IsQuorumRotationEnabled(llmq_params, pQuorumBaseBlockIndex);
 
     if (rotation_enabled) {
@@ -660,6 +658,12 @@ void CQuorumBlockProcessor::RemoveMineableCommitmentsForBlock(const CBlock& bloc
     std::multimap<Consensus::LLMQType, CFinalCommitment> qcs;
     if (BlockValidationState dummy; !Assume(GetCommitmentsFromBlock(block, pindex, qcs, dummy))) {
         return;
+    }
+
+    if (m_p384_commitment_listener) {
+        for (const auto& [_, qc] : qcs) {
+            if (!qc.IsNull() && qc.IsP384()) m_p384_commitment_listener(qc.llmqType, qc.quorumHash, qc.quorumVvecHash);
+        }
     }
 
     LOCK(minableCommitmentsCs);
