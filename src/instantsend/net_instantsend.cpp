@@ -624,13 +624,16 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
 {
     uint256 hash{received_hash};
     instantsend::InstantSendLockPtr islock{received};
-    if (islock->HasBLSPart() && (!bls_part_checked || m_is_manager.GetBLSLocks() == llmq::BLSLocks::RETIRED)) {
-        // After the cut the certificate is the lock, and that is what this node keeps and
-        // passes on: a signature of a BLS quorum that nobody checks any more is not relayed
+    // After the cut the certificate is the lock, and that is what this node keeps and passes
+    // on: a signature of a BLS quorum that nobody checks any more is not relayed
+    const auto keep_the_certificate_only = [&] {
         const auto alone{std::make_shared<instantsend::InstantSendLock>(*islock)};
         alone->SetP384(tvrf::LazyCertificate{islock->p384Cert});
         islock = alone;
         hash = ::SerializeHash(*alone);
+    };
+    if (islock->HasBLSPart() && (!bls_part_checked || m_is_manager.GetBLSLocks() == llmq::BLSLocks::RETIRED)) {
+        keep_the_certificate_only();
     }
     LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: processing islock, peer=%d\n", __func__,
              islock->txid.ToString(), hash.ToString(), from);
@@ -694,12 +697,15 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
                      __func__, islock->txid.ToString(), hash.ToString(), held ? "kept until then" : "not kept", from);
             return;
         }
+        // (the cut came while the lock was verified)
+        if (islock->HasBLSPart() && mode == llmq::BLSLocks::RETIRED) keep_the_certificate_only();
         if (islock->IsP384() && mode == llmq::BLSLocks::RETIRED) RemoveOverriddenBLSLocks(hash, *islock);
-        if (!islock->IsP384() && mode != llmq::BLSLocks::BINDING &&
+        if (!islock->IsP384() && mode != llmq::BLSLocks::BINDING && found_transaction &&
             Consensus::IsLLMQTypeP384(llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman))) {
-            // taken with the tip at the last block before the exclusive stage or above
+            // Taken with the tip at the last block before the exclusive stage or above. Where
+            // the node cannot hold it back from being shown, it does not take it.
+            if (!m_is_manager.MarkLateBLSLock(islock->txid)) return;
             late = true;
-            m_is_manager.MarkLateBLSLock(islock->txid);
         }
         keep();
     } else {
@@ -914,6 +920,7 @@ void NetInstantSend::BLSLocksChanged()
     if (now == llmq::BLSLocks::BINDING) {
         WITH_LOCK(m_relock_mutex, ClearRelocks());
         m_is_manager.ForgetLateBLSLocks();
+        m_is_manager.ForgetHeldForCut();
         return;
     }
     if (now == llmq::BLSLocks::RETIRED) {

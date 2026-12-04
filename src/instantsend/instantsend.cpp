@@ -494,10 +494,22 @@ bool CInstantSendManager::IsLocked(const uint256& txHash) const
     return true;
 }
 
-void CInstantSendManager::MarkLateBLSLock(const uint256& txid)
+bool CInstantSendManager::MarkLateBLSLock(const uint256& txid)
 {
     LOCK(cs_late);
-    if (m_late_bls_locks.size() < MAX_LATE_BLS_LOCKS) m_late_bls_locks.insert(txid);
+    if (m_late_bls_locks.size() >= MAX_LATE_BLS_LOCKS) {
+        // (the marks of locks that are gone)
+        std::erase_if(m_late_bls_locks, [&](const uint256& marked) { return !db.KnownInstantSendLock(db.GetInstantSendLockHashByTxid(marked)); });
+    }
+    if (m_late_bls_locks.size() >= MAX_LATE_BLS_LOCKS) return false;
+    m_late_bls_locks.insert(txid);
+    return true;
+}
+
+void CInstantSendManager::ForgetHeldForCut()
+{
+    LOCK(cs_pendingLocks);
+    m_held_for_cut.clear();
 }
 
 void CInstantSendManager::ForgetLateBLSLocks()

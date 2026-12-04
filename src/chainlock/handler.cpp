@@ -238,11 +238,13 @@ bool ChainlockHandler::IsP384InPlay(const chainlock::ChainLockSig& clsig) const
 }
 
 MessageProcessingResult ChainlockHandler::ProcessChainLockBeforeP384(const NodeId from, const chainlock::ChainLockSig& clsig,
-                                                                     const llmq::CQuorumManager& qman, const uint256& hash)
+                                                                     const llmq::CQuorumManager& qman, const uint256& hash,
+                                                                     const bool held)
 {
     {
         LOCK(cs);
-        if (seenChainLocks.count(hash) != 0) {
+        // (one that was held was remembered then, and has not been processed)
+        if (!held && seenChainLocks.count(hash) != 0) {
             return {};
         }
         seenChainLocks.insert({hash, GetTime<std::chrono::seconds>()});
@@ -293,7 +295,7 @@ MessageProcessingResult ChainlockHandler::ProcessChainLock(const NodeId from, co
 {
     CheckActiveState();
 
-    if (!IsP384InPlay(clsig)) return ProcessChainLockBeforeP384(from, clsig, qman, hash);
+    if (!IsP384InPlay(clsig)) return ProcessChainLockBeforeP384(from, clsig, qman, hash, held);
 
     // Which scheme decides for the block this ChainLock signs. BLS decides until the P-384
     // deployment reaches its exclusive stage; from its shadow stage on, P-384 ChainLocks exist

@@ -83,7 +83,11 @@ void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList
     if (pindex->nHeight - period >= first) {
         const CBlockIndex* const checked_before{pindex->GetAncestor(pindex->nHeight - period)};
         const auto record{ReadP384SwitchDecision(checked_before, evodb, P384SwitchRuleId(checked_before, chainman, *activation_height))};
-        if (!record && fixed) return; // (a chain state that was built before the records were written with a fixed height)
+        if (!record && fixed) {
+            // a chain state that was built before the records were written with a fixed height
+            LogPrintf("p384tvrf: no record of the switch check after block %d: the fixed height is not compared on this chain state\n", checked_before->nHeight);
+            return;
+        }
         if (!record) {
             // Without it this check cannot tell whether the stage has started. Not an answer of "no".
             throw P384SwitchRecordError(strprintf("p384tvrf: no record under the current parameters of the switch check "

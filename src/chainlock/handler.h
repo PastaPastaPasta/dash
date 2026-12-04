@@ -147,9 +147,10 @@ private:
      */
     [[nodiscard]] bool IsP384InPlay(const chainlock::ChainLockSig& clsig) const;
     //! A ChainLock as it was processed before the P-384 deployment
+    //! (`held`: one that was held and is looked at again, see ReprocessHeldChainLocks)
     [[nodiscard]] MessageProcessingResult ProcessChainLockBeforeP384(NodeId from, const chainlock::ChainLockSig& clsig,
-                                                                     const llmq::CQuorumManager& qman, const uint256& hash)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs);
+                                                                     const llmq::CQuorumManager& qman, const uint256& hash,
+                                                                     bool held) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     //! Looks again at the ChainLocks that were held for `block_hash`, or at all that are held.
     void ReprocessHeldChainLocks(const uint256* block_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     //! Whether a ChainLock that this node may not be able to judge is looked at for this peer now.

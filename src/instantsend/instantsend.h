@@ -144,13 +144,17 @@ public:
     bool IsLocked(const uint256& txHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
     /**
      * The BLS lock of this transaction was taken with the tip at the last block before the
-     * exclusive stage or above. The BLS quorums have stopped signing by then, so an honest lock
-     * that arrives now was held back, and the nodes that have passed the cut do not take it.
-     * It binds like any lock, and the transaction is shown as locked only once it holds the
-     * lock of the P-384 quorum: nobody acts on a lock that part of the network refuses.
+     * exclusive stage or above. The BLS quorums start no signing by then (a session that was
+     * open can still end), so a lock that arrives now was finished late or held back, and the
+     * nodes that have passed the cut do not take it. It binds like any lock, and the
+     * transaction is shown as locked only once it holds the lock of the P-384 quorum: nobody
+     * acts on a lock that part of the network refuses. Kept in memory: a node that restarts
+     * shows such a lock. Returns false if no more can be marked.
      */
-    void MarkLateBLSLock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
+    [[nodiscard]] bool MarkLateBLSLock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
     void ForgetLateBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
+    //! No height is named any more: what was kept for a cut is dropped
+    void ForgetHeldForCut() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! Whether the transaction holds the lock of a P-384 quorum
     bool HasP384Lock(const uint256& txHash) const;
     instantsend::InstantSendLockPtr GetInstantSendLockByInput(const COutPoint& outpoint) const { return db.GetInstantSendLockByInput(outpoint); }
