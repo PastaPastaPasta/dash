@@ -977,7 +977,8 @@ llmq::BLSLocks NetInstantSend::UpdateBLSLocks()
     if (last_bls_block != nullptr) {
         view.cut_before = m_is_manager.HasCutAt(last_bls_block->GetBlockHash());
         if (!view.cut_before) {
-            view.waited = m_is_manager.WaitedSince(last_bls_block->GetBlockHash());
+            view.waited = m_is_manager.WaitedSince(last_bls_block->GetBlockHash(),
+                                                   tip->nHeight >= last_bls_block->nHeight + llmq::BLS_LOCKS_CUT_DEPTH);
             view.highest_chainlock_height = m_chainlocks.GetHighestChainLockHeight();
             // A node that was not there for the ChainLock, or has restarted since, reads it
             // from its tip (only where that decides)

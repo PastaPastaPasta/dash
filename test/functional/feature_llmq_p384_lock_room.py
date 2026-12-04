@@ -18,7 +18,7 @@ is no room:
 
 import time
 
-from feature_llmq_p384_handover import ACTIVATION_HEIGHT, E, SPORK_OFF, LLMQP384HandoverTest
+from feature_llmq_p384_handover import ACTIVATION_HEIGHT, BLS_LOCKS_CUT_DELAY, E, SPORK_OFF, LLMQP384HandoverTest
 from test_framework.messages import CInv, hash256, msg_generic, msg_inv
 from test_framework.p2p import P2PInterface
 from test_framework.util import assert_equal, softfork_active
@@ -65,7 +65,7 @@ class LLMQP384LockRoomTest(LLMQP384HandoverTest):
         self.bump_mocktime(10 * 60 + 1)
         self.generate(node, 2)
         node.lockunspent(False, [{'txid': txid, 'vout': vout} for txid, vout in coins])
-        # without ChainLocks the cut is eight blocks past block E - 1
+        # without ChainLocks the cut is eight blocks past block E - 1, a minute after it at the earliest
         self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", SPORK_OFF, self.nodes)
         self.to_height(E + 6, self.nodes)
         assert_equal([self.bls_locks(n) for n in self.nodes], ["handover"] * len(self.nodes))
@@ -73,6 +73,7 @@ class LLMQP384LockRoomTest(LLMQP384HandoverTest):
         self.log.info("One node stays a block short of its cut; the others cut, and the P-384 quorums lock alone")
         self.isolate(1)
         connected = [n for n in self.nodes if n is not victim]
+        self.bump_mocktime(BLS_LOCKS_CUT_DELAY + 1)
         cut_block = self.empty_block(connected)
         self.wait_until(lambda: [self.bls_locks(n) for n in connected] == ["retired"] * len(connected), timeout=20)
 

@@ -1692,7 +1692,7 @@ const std::vector<RPCResult> RPCHelpForDeployment{
     {RPCResult::Type::OBJ, "stages", /*optional=*/true, "the stages of the p384tvrf deployment (only for that deployment, once it is active)",
     {
         {RPCResult::Type::STR, "stage", "the stage whose rules apply to the next block: \"keys\", \"dkg\", \"shadow\" or \"exclusive\""},
-        {RPCResult::Type::STR, "bls_instantsend_locks", "whether this node takes an InstantSend lock of a BLS quorum, by the block and the ChainLocks it holds: \"binding\" (yes, and the start of the exclusive stage is not named); \"handover\" (yes, and the P-384 quorums sign what the BLS quorums lock); \"retired\" (not any more: this node has passed its cut, with a ChainLock for a block of the exclusive stage and a minute since the last block before it, or with that block buried). A lock that was taken binds until its transaction has the P-384 quorum's lock or is under a ChainLock"},
+        {RPCResult::Type::STR, "bls_instantsend_locks", "whether this node takes an InstantSend lock of a BLS quorum, by the block and the ChainLocks it holds: \"binding\" (yes, and the start of the exclusive stage is not named); \"handover\" (yes, and the P-384 quorums sign what the BLS quorums lock); \"retired\" (not any more: this node has passed its cut: a minute after the last block before the exclusive stage, with a ChainLock for a block of the stage or with that block buried). A lock that was taken binds until its transaction has the P-384 quorum's lock or is under a ChainLock"},
         {RPCResult::Type::NUM, "keys_height", "first block at which masternodes can register P-384 operator keys"},
         {RPCResult::Type::NUM, "dkg_height", "first block at which the P-384 quorum types run their DKG"},
         {RPCResult::Type::NUM, "signing_height", "first block at which P-384 quorums sign next to the BLS quorums"},
@@ -1763,11 +1763,11 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
         UniValue stages(UniValue::VOBJ);
         stages.pushKV("stage", std::string{llmq::ToString(llmq::GetP384Stage(blockindex, chainman))});
         // For the tip: where this node is. For another block: what a node with that tip does
-        // that knows of the ChainLocks this node knows of and has not waited.
+        // that knows of the ChainLocks this node knows of and has had that block's chain for a while.
         const Chainstate& active{chainman.ActiveChainstate()};
         const llmq::BLSLocks bls_locks{blockindex == active.m_chain.Tip() && active.m_isman != nullptr
                                            ? active.m_isman->GetBLSLocks()
-                                           : llmq::GetBLSLocks(blockindex, chainman, llmq::BLSLocksView{.highest_chainlock_height = active.m_chainlocks.GetHighestChainLockHeight()})};
+                                           : llmq::GetBLSLocks(blockindex, chainman, llmq::BLSLocksView{.highest_chainlock_height = active.m_chainlocks.GetHighestChainLockHeight(), .waited = true})};
         stages.pushKV("bls_instantsend_locks", bls_locks == llmq::BLSLocks::BINDING ? "binding" : bls_locks == llmq::BLSLocks::HANDOVER ? "handover" : "retired");
         stages.pushKV("keys_height", *p384_activation);
         stages.pushKV("dkg_height", *p384_activation + consensus.nP384DkgDelay);

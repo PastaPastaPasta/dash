@@ -78,11 +78,12 @@ class LLMQP384LockDeliveryTest(DashTestFramework):
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
         self.wait_for_sporks_same()
         self.bump_mocktime(10 * 60 + 1)
-        # (eight blocks on the last one before the exclusive stage: every node is past its cut,
-        # with or without a ChainLock, and the P-384 quorums lock alone)
+        # (eight blocks on the last one before the exclusive stage, and a minute: every node is
+        # past its cut, with or without a ChainLock, and the P-384 quorums lock alone)
         while node.getblockcount() < EXCLUSIVE_HEIGHT + 7:
             self.bump_mocktime(1)
             self.generate(node, 1)
+        self.bump_mocktime(61)
         txid = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_instantlock(txid)
         assert_equal(node.getislocks([txid])[0]['scheme'], 'p384tvrf')

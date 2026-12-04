@@ -4,9 +4,10 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """InstantSend locks across the start of the exclusive stage of the p384tvrf deployment.
 
-The BLS quorums lock until block E - 1 and the P-384 quorums from the cut: the first moment at
-which a node holds a ChainLock for a block at E - 1 or above, or has eight blocks on E - 1. E is
-named a switch period ahead by the block N = E - period - 1. Three properties must hold:
+The BLS quorums lock until block E - 1 and the P-384 quorums from the cut: the first moment, a
+minute or more after a node saw block E - 1, at which it holds a ChainLock for a block at E or
+above, or has eight blocks on E - 1. E is named a switch period ahead by the block
+N = E - period - 1. Three properties must hold:
 
   P1  whether a block is valid does not depend on a lock that one node holds and another, a few
       blocks ahead or behind, never will;
@@ -348,7 +349,7 @@ class LLMQP384HandoverTest(DashTestFramework):
         last = self.empty_block(connected)
         last_hex = blocks[E - 1] = node.getblock(last, 0)
         assert_equal(node.getblockcount(), E - 1)
-        # (without a ChainLock the cut comes eight blocks on)
+        # (without a ChainLock the cut comes eight blocks on, and not within a minute)
         assert_equal([self.bls_locks(n) for n in connected], ["handover"] * len(connected))
         for n in (only_bls, raced):
             assert_equal(n.submitblock(last_hex), None)
@@ -417,8 +418,14 @@ class LLMQP384HandoverTest(DashTestFramework):
         assert peer.is_connected
         peer.peer_disconnect()
 
-        self.log.info("The cut: eight blocks on E - 1. The P-384 quorums lock alone from here")
+        self.log.info("The cut: eight blocks on E - 1, and a minute after it. The P-384 quorums lock alone from here")
         self.empty_block(connected)
+        for _ in range(3):
+            self.bump_mocktime(1)
+            time.sleep(0.5)
+        # (eight blocks can come in less time than a lock takes)
+        assert_equal([self.bls_locks(n) for n in connected], ["handover"] * len(connected))
+        self.bump_mocktime(BLS_LOCKS_CUT_DELAY + 1)
         self.wait_until(lambda: [self.bls_locks(n) for n in connected] == ["retired"] * len(connected), timeout=20)
         self.wait_for_p384_locks([between], connected, timeout=120)
         assert_equal(self.lock_bytes(node, between)[0], 2)

@@ -85,10 +85,11 @@ BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, 
     if (!exclusive_height) return BLSLocks::BINDING;
     const int last_bls_height{*exclusive_height - 1};
     if (tip->nHeight < last_bls_height) return BLSLocks::HANDOVER;
-    if (view.cut_before || tip->nHeight >= last_bls_height + BLS_LOCKS_CUT_DEPTH) return BLSLocks::RETIRED;
-    return view.waited && tip->nHeight >= *exclusive_height && view.highest_chainlock_height >= *exclusive_height
-               ? BLSLocks::RETIRED
-               : BLSLocks::HANDOVER;
+    if (view.cut_before) return BLSLocks::RETIRED;
+    if (!view.waited) return BLSLocks::HANDOVER;
+    if (tip->nHeight >= last_bls_height + BLS_LOCKS_CUT_DEPTH) return BLSLocks::RETIRED;
+    return tip->nHeight >= *exclusive_height && view.highest_chainlock_height >= *exclusive_height ? BLSLocks::RETIRED
+                                                                                                   : BLSLocks::HANDOVER;
 }
 
 bool IsBLSSigningOver(const Consensus::LLMQType type, const CBlockIndex* tip, const ChainstateManager& chainman)

@@ -226,15 +226,15 @@ enum class BLSLocks : uint8_t {
 };
 
 //! How far past block E - 1 the tip of a node must be for the node to stop taking BLS locks
-//! whatever else it knows: the cut of a network without ChainLocks, and of a node that connects
+//! without a ChainLock: the cut of a network without ChainLocks, and of a node that connects
 //! these blocks long after they were made.
 static constexpr int BLS_LOCKS_CUT_DEPTH{8};
 
-//! The least time between a node's seeing block E - 1 connected and its cut by a ChainLock. A
+//! The least time between a node's seeing block E - 1 connected and its cut, by either rule. A
 //! signing session that was open when its members reached block E - 1 can still end, and a
 //! member drops a session that long after its last new share (CSigSharesManager): by then no
-//! lock that honest members were making is still on its way. The block after E - 1 can follow
-//! it at once, so the number of blocks says nothing about that.
+//! lock that honest members were making is still on its way. Blocks can follow block E - 1 at
+//! once, one or eight of them, so the number of blocks says nothing about that.
 static constexpr std::chrono::seconds BLS_LOCKS_CUT_DELAY{60};
 
 //! What a node knows, beyond its tip, that decides whether it has passed its cut
@@ -242,7 +242,9 @@ struct BLSLocksView {
     //! The greatest height that a ChainLock names which this node verified (of either scheme,
     //! its block known or not) or which the coinbase of its tip proves. -1 if none.
     int highest_chainlock_height{-1};
-    //! BLS_LOCKS_CUT_DELAY has passed since this node saw the block E - 1 of its chain connected
+    //! BLS_LOCKS_CUT_DELAY has passed since this node saw the block E - 1 of its chain connected,
+    //! or the chain was BLS_LOCKS_CUT_DEPTH blocks past it when the node first looked (it
+    //! started there, or took those blocks in one step): what the delay waits for was over
     bool waited{false};
     //! The node passed its cut before, with the same block E - 1 in its chain
     bool cut_before{false};
@@ -253,9 +255,10 @@ struct BLSLocksView {
  *
  * The BLS InstantSend quorums stop signing when a member's tip is block E - 1 (IsBLSSigningOver).
  * The cut is where a node stops taking their locks, and it is put well after that, so that no
- * lock the quorums were still making falls on both sides of different nodes' cuts:
- * - the node holds a ChainLock for a block at height E or above with its tip at E or above (a
- *   whole block after the quorums stopped), and BLS_LOCKS_CUT_DELAY has passed; or
+ * lock the quorums were still making falls on both sides of different nodes' cuts.
+ * BLS_LOCKS_CUT_DELAY has passed for the node (BLSLocksView::waited), and
+ * - it holds a ChainLock for a block at height E or above with its tip at E or above (a whole
+ *   block after the quorums stopped); or
  * - its tip is BLS_LOCKS_CUT_DEPTH blocks past E - 1.
  * A node that has passed its cut stays past it while that block E - 1 is in its chain.
  */

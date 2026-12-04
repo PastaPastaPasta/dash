@@ -40,13 +40,13 @@ void CInstantSendManager::RecordCut(const uint256& last_bls_block)
     db.WriteBLSLocksCut(last_bls_block);
 }
 
-bool CInstantSendManager::WaitedSince(const uint256& last_bls_block)
+bool CInstantSendManager::WaitedSince(const uint256& last_bls_block, const bool past_depth)
 {
     const auto now{GetTime<std::chrono::seconds>()};
     LOCK(cs_cut);
     if (m_last_bls_block != last_bls_block) {
         m_last_bls_block = last_bls_block;
-        m_last_bls_block_seen = now;
+        m_last_bls_block_seen = past_depth ? now - llmq::BLS_LOCKS_CUT_DELAY : now;
     }
     return now - m_last_bls_block_seen >= llmq::BLS_LOCKS_CUT_DELAY;
 }
