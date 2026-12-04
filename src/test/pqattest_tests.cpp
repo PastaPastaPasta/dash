@@ -1094,6 +1094,21 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
         BOOST_CHECK_EQUAL(read.nVersion, entry.nVersion);
         BOOST_CHECK(read.CalcHash() == with);
     }
+    {
+        // A peer of a protocol version before the keyed form is sent the entry as that version
+        // has it: the version field without the bit it would take for a version number, and no
+        // key. It reads what it is sent, and its list does not add up to the root.
+        const auto older{ProtocolSerParams::Network(SMNLE_ATTESTATION_KEYS_PROTO_VERSION - 1)};
+        BOOST_CHECK(Ser(older(entry)) == entry_plain_bytes);
+        DataStream stream{Ser(older(entry))};
+        CSimplifiedMNListEntry read;
+        stream >> older(read);
+        BOOST_CHECK(stream.empty() && read.attKeys.empty());
+        BOOST_CHECK_EQUAL(read.nVersion, entry.nVersion);
+        BOOST_CHECK(read.CalcHash() == without);
+        BOOST_CHECK_EQUAL(SMNLE_ATTESTATION_KEYS_PROTO_VERSION, PROTOCOL_VERSION);
+        BOOST_CHECK_GT(SMNLE_ATTESTATION_KEYS_PROTO_VERSION, MIN_MASTERNODE_PROTO_VERSION);
+    }
     // Since when a key holds its slot is consensus state: authorisations name it and the freeze
     // goes by it, so the entry's hash, and with it the list root, covers it
     entry_keys.Set(xmss_key, 881);

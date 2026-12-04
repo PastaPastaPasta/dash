@@ -86,7 +86,10 @@ public:
         bool net_attestation_keys{false};
         if (network && params.nVersion >= SMNLE_VERSIONED_PROTO_VERSION) {
             uint16_t net_version{0};
-            SER_WRITE(obj, net_version = obj.nVersion | (obj.attKeys.empty() ? 0 : NET_ATTESTATION_KEYS_FLAG));
+            // Only a peer that knows the flag gets it. To any other the version would read as
+            // a very high one, and the bytes behind the entry as something they are not.
+            const bool with_keys{params.nVersion >= SMNLE_ATTESTATION_KEYS_PROTO_VERSION && !obj.attKeys.empty()};
+            SER_WRITE(obj, net_version = obj.nVersion | (with_keys ? NET_ATTESTATION_KEYS_FLAG : 0));
             READWRITE(net_version);
             SER_READ(obj, obj.nVersion = net_version & ~NET_ATTESTATION_KEYS_FLAG);
             net_attestation_keys = (net_version & NET_ATTESTATION_KEYS_FLAG) != 0;

@@ -11,7 +11,7 @@
  */
 
 
-static const int PROTOCOL_VERSION = 70242;
+static const int PROTOCOL_VERSION = 70243;
 
 //! initial proto version, to be increased after version/verack negotiation
 static const int INIT_PROTO_VERSION = 209;
@@ -33,6 +33,12 @@ static const int DMN_TYPE_PROTO_VERSION = 70227;
 
 //! Versioned Simplified Masternode List Entries were introduced in this version
 static const int SMNLE_VERSIONED_PROTO_VERSION = 70228;
+
+//! Simplified Masternode List Entries name a masternode's attestation keys (DEPLOYMENT_PQCL)
+//! to peers of this version. A peer below it is sent the entry without them, in the form it
+//! knows: the list root in the coinbase commits to the keys, so it cannot reproduce the root
+//! of a list that has keys, and that is how it learns that it has to be updated.
+static const int SMNLE_ATTESTATION_KEYS_PROTO_VERSION = 70243;
 
 //! Versioned Simplified Masternode List Entries were introduced in this version
 static const int MNLISTDIFF_VERSION_ORDER = 70229;

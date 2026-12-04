@@ -88,6 +88,14 @@ class ListPeer(P2PInterface):
         self.diff = message
 
 
+class OlderListPeer(ListPeer):
+    """A peer of the last protocol version without attestation keys in a list entry."""
+
+    def peer_connect_send_version(self, services):
+        super().peer_connect_send_version(services)
+        self.on_connection_send_msg.nVersion = 70242
+
+
 class PQCLNetworkTest(PQCLTestFramework):
     CYCLE = CYCLE
 
@@ -926,9 +934,30 @@ class PQCLNetworkTest(PQCLTestFramework):
             assert_equal(sum(1 for entry in sent.values() if entry.attKeys), 4)
             cbtx = CCbTx()
             cbtx.deserialize(BytesIO(light.diff.cbTx.vExtraPayload))
-            hashes = [hash256(entry.serialize(with_version=False))
-                      for entry in sorted(sent.values(), key=lambda entry: ser_uint256(entry.proRegTxHash))]
-            assert_equal(CBlock.get_merkle_root(hashes), cbtx.merkleRootMNList)
+
+            def root(entries):
+                return CBlock.get_merkle_root([hash256(entry.serialize(with_version=False)) for entry in
+                                               sorted(entries, key=lambda entry: ser_uint256(entry.proRegTxHash))])
+            assert_equal(root(sent.values()), cbtx.merkleRootMNList)
+            # A peer of an earlier protocol version is sent what it can read: every entry under
+            # the version field it knows, and no key. That is not the list the coinbase commits
+            # to, and the peer finds that out when it computes the root.
+            older = node0.add_p2p_connection(OlderListPeer())
+            older.send_message(msg_getmnlistd(0, tip))
+            older.wait_until(lambda: older.diff is not None)
+            assert_equal(older.diff.cbTx.serialize(), light.diff.cbTx.serialize())
+            unkeyed = {format(entry.proRegTxHash, "064x"): entry for entry in older.diff.mnList}
+            assert_equal(sorted(unkeyed), sorted(sent))
+            for pro_tx_hash, entry in unkeyed.items():
+                assert_equal(entry.attKeys, [])
+                assert_equal(entry.nVersion, sent[pro_tx_hash].nVersion)
+                keyed = sent[pro_tx_hash].serialize()
+                # The same bytes but for the bit that announces keys and the keys behind the entry
+                assert_equal(entry.serialize(), keyed if not sent[pro_tx_hash].attKeys else
+                             bytes([keyed[0], keyed[1] & 0x7f]) + keyed[2:len(entry.serialize())])
+            assert root(unkeyed.values()) != cbtx.merkleRootMNList
+            older.peer_disconnect()
+            older.wait_for_disconnect()
         # The rotation info is made of such lists and is served like them
         rotation = node0.quorum("rotationinfo", format(tip, "064x"))
         assert any(entry.get("attestationKeys") for entry in rotation["mnListDiffTip"]["mnList"])

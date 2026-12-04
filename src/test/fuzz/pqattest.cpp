@@ -301,6 +301,25 @@ FUZZ_TARGET(pqattest_deserialize)
     case 5:
         if (const auto registration{ReadCanonical<Registration>(data)}) TouchKey(registration->key);
         break;
+    case 6: {
+        // A simplified masternode list entry as a peer below the keyed form gets it: without
+        // the keys, and under a version field that does not say there are any
+        DataStream stream{data};
+        CSimplifiedMNListEntry entry;
+        try {
+            stream >> ProtocolSerParams::Network(PROTOCOL_VERSION)(entry);
+        } catch (const std::exception&) {
+            break;
+        }
+        const auto older{ProtocolSerParams::Network(SMNLE_ATTESTATION_KEYS_PROTO_VERSION - 1)};
+        DataStream written{};
+        written << older(entry);
+        CSimplifiedMNListEntry reread;
+        written >> older(reread);
+        assert(written.empty());
+        assert(reread.attKeys.empty());
+        break;
+    }
     case 7: {
         // A simplified masternode list entry as a peer sends it, with the keys it names by id
         DataStream stream{data};
