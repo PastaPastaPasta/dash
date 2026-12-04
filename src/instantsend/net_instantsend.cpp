@@ -43,6 +43,8 @@ constexpr auto WORK_THREAD_SLEEP_INTERVAL{std::chrono::milliseconds{100}};
 //! P-384 locks are kept for the start of the exclusive stage when it is at most this many blocks ahead, and at most this many of them
 constexpr int EARLY_P384_LOCK_BLOCKS{2};
 constexpr size_t MAX_EARLY_P384_LOCKS{1000};
+//! and at most this many from one peer, so that it takes many connections to crowd the others out
+constexpr int MAX_EARLY_P384_LOCKS_PER_PEER{50};
 //! How many blocks without a ChainLock below the one that starts the exclusive stage get their transactions locked again
 constexpr int RELOCK_UNLOCKED_BLOCKS{6};
 } // namespace
@@ -340,20 +342,36 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
 
     // The scheme that signs InstantSend locks at this node's tip decides which version is taken:
     // BLS locks until the exclusive stage of the P-384 deployment, P-384 locks from then on
-    const Consensus::LLMQType llmqType{WITH_LOCK(::cs_main, return llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman))};
-    if (islock->nVersion != (Consensus::IsLLMQTypeP384(llmqType) ? instantsend::InstantSendLock::P384_VERSION
-                                                                  : instantsend::InstantSendLock::CURRENT_VERSION)) {
+    const auto version_fits_tip = [&]() EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        const Consensus::LLMQType llmqType{llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman)};
+        return islock->nVersion == (Consensus::IsLLMQTypeP384(llmqType) ? instantsend::InstantSendLock::P384_VERSION
+                                                                         : instantsend::InstantSendLock::CURRENT_VERSION);
+    };
+    if (!WITH_LOCK(::cs_main, return version_fits_tip())) {
         // Not scored: peers that predate this check accept and relay such locks, and a lock made
         // just before the switch can arrive just after it.
-        if (islock->IsP384() && ExclusiveStageIsNear()) {
-            // A node that is a block behind when the P-384 quorums start must not lose their
-            // first locks: a lock is announced once. Kept unverified until the tip is there.
-            LOCK(m_early_locks_mutex);
-            if (m_early_p384_locks.size() < MAX_EARLY_P384_LOCKS) {
-                m_early_p384_locks.emplace_back(from, hash, std::move(islock));
-            }
+        //
+        // A node that is a block behind when the P-384 quorums start must not lose their first
+        // locks: a lock is announced once. One that passes the checks that cost nothing is kept,
+        // unverified, until the tip is there.
+        if (!islock->IsP384() || !WITH_LOCK(::cs_main, return ExclusiveStageIsNear(m_chainman.ActiveTip())) ||
+            !ValidateIncomingISLock(*islock, from) || !ResolveCycleHeight(islock->cycleHash)) {
+            return;
         }
-        return;
+        // Decided and stored in one step with respect to the tip: the block that starts the
+        // stage takes what is held when it is connected, and nothing may be added behind it
+        LOCK(::cs_main);
+        if (!version_fits_tip()) {
+            if (ExclusiveStageIsNear(m_chainman.ActiveTip())) {
+                LOCK(m_early_locks_mutex);
+                const auto from_this_peer{std::ranges::count_if(m_early_p384_locks, [&](const auto& held) { return held.second.first == from; })};
+                if (m_early_p384_locks.size() < MAX_EARLY_P384_LOCKS && from_this_peer < MAX_EARLY_P384_LOCKS_PER_PEER) {
+                    m_early_p384_locks.try_emplace(hash, from, std::move(islock));
+                }
+            }
+            return;
+        }
+        // the tip got there meanwhile: the lock is taken like any other
     }
     if (islock->IsP384() && (m_is_manager.IsLocked(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid))) {
         // Any threshold of members makes a valid certificate and a member can make any number of
@@ -373,7 +391,8 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
         return;
     }
 
-    const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
+    // (the lock's version is the one of the scheme that signs at the tip)
+    const auto& llmq_params_opt = Params().GetLLMQ(LockLLMQType(*islock));
     assert(llmq_params_opt);
     if (!ValidateDeterministicCycleHeight(*cycle_height, *llmq_params_opt, from)) {
         return;
@@ -396,6 +415,19 @@ void NetInstantSend::Start()
         assert(false);
     }
 
+    if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+        // The block before the exclusive stage removed every BLS lock when it was connected. A
+        // node that went down between the flush of that block and the write of the removal
+        // would hold such locks for good, so the removal is repeated at every start past that block.
+        LOCK(::cs_main);
+        if (const CBlockIndex* const tip{m_chainman.ActiveTip()};
+            tip != nullptr && Consensus::IsLLMQTypeP384(llmq::GetInstantSendLLMQType(tip, m_chainman))) {
+            if (const size_t retired{m_is_manager.RetireBLSLocks()}; retired > 0) {
+                LogPrintf("NetInstantSend::%s -- the tip is past the start of the exclusive stage of p384tvrf: %d BLS InstantSend locks removed\n",
+                          __func__, retired);
+            }
+        }
+    }
     workThread = std::thread(&util::TraceThread, "isman", [this] { WorkThreadMain(); });
 }
 
@@ -510,19 +542,37 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, co
     }
     // we ignore failure here as we must be able to propagate the lock even if we don't have the TX locally
     const auto minedHeight = GetBlockHeight(m_is_manager, m_chainman.ActiveChainstate(), hashBlock);
-    if (found_transaction) {
-        // Let's see if the TX that was locked by this islock is already mined in a ChainLocked block. If yes,
-        // we can simply ignore the islock, as the ChainLock implies locking of all TXs in that chain
-        if (minedHeight.has_value() && m_chainlocks.HasChainLock(*minedHeight, hashBlock)) {
-            LogPrint(BCLog::INSTANTSEND,
-                     "NetInstantSend::%s -- txlock=%s, islock=%s: dropping islock as it already got a "
-                     "ChainLock in block %s, peer=%d\n",
-                     __func__, islock->txid.ToString(), hash.ToString(), hashBlock.ToString(), from);
+    // Let's see if the TX that was locked by this islock is already mined in a ChainLocked block. If yes,
+    // we can simply ignore the islock, as the ChainLock implies locking of all TXs in that chain
+    if (found_transaction && minedHeight.has_value() && m_chainlocks.HasChainLock(*minedHeight, hashBlock)) {
+        LogPrint(BCLog::INSTANTSEND,
+                 "NetInstantSend::%s -- txlock=%s, islock=%s: dropping islock as it already got a "
+                 "ChainLock in block %s, peer=%d\n",
+                 __func__, islock->txid.ToString(), hash.ToString(), hashBlock.ToString(), from);
+        return;
+    }
+    const auto keep = [&] {
+        if (found_transaction) {
+            m_is_manager.WriteNewISLock(hash, islock, minedHeight);
+        } else {
+            m_is_manager.AddPendingISLock(hash, islock, from);
+        }
+    };
+    if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+        // The scheme was compared with the tip when the lock was taken from the queue, and the tip
+        // may have moved while the lock was verified. The block before the exclusive stage removes
+        // every BLS lock under cs_main (CInstantSendManager::RetireBLSLocks), so the comparison
+        // and the write are one step under it: a BLS lock is either written before that block is
+        // connected, and removed with it, or not written at all.
+        LOCK(::cs_main);
+        if (islock->IsP384() != Consensus::IsLLMQTypeP384(llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman))) {
+            LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: not of the scheme that signs at the tip any more, peer=%d\n",
+                     __func__, islock->txid.ToString(), hash.ToString(), from);
             return;
         }
-        m_is_manager.WriteNewISLock(hash, islock, minedHeight);
+        keep();
     } else {
-        m_is_manager.AddPendingISLock(hash, islock, from);
+        keep();
     }
 
     // This will also add children TXs to pendingRetryTxs
@@ -669,10 +719,9 @@ bool NetInstantSend::StartsExclusiveStage(const CBlockIndex* pindex) const
            llmq::GetP384Stage(pindex->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE;
 }
 
-bool NetInstantSend::ExclusiveStageIsNear() const
+bool NetInstantSend::ExclusiveStageIsNear(const CBlockIndex* tip) const
 {
-    LOCK(::cs_main);
-    const CBlockIndex* const tip{m_chainman.ActiveTip()};
+    AssertLockHeld(::cs_main);
     if (tip == nullptr) return false;
     const auto exclusive_height{llmq::GetP384ExclusiveHeight(tip, m_chainman)};
     return exclusive_height && tip->nHeight + 1 < *exclusive_height && tip->nHeight + 1 + EARLY_P384_LOCK_BLOCKS >= *exclusive_height;
@@ -692,12 +741,14 @@ void NetInstantSend::RelockForExclusiveStage(const CBlockIndex* pindex)
          ancestor = ancestor->pprev, ++depth) {
         CBlock block;
         if (!m_chainman.m_blockman.ReadBlockFromDisk(block, *ancestor)) break;
+        // parents before children (a transaction is signed for once its inputs are locked or
+        // confirmed): an older block goes in front, with its transactions in their order
+        std::vector<std::pair<CTransactionRef, const CBlockIndex*>> of_block;
         for (const auto& tx : block.vtx) {
-            if (instantsend::HasLockInputs(*tx)) unlocked.emplace_back(tx, ancestor);
+            if (instantsend::HasLockInputs(*tx)) of_block.emplace_back(tx, ancestor);
         }
+        unlocked.insert(unlocked.begin(), of_block.begin(), of_block.end());
     }
-    // parents before children: a transaction is signed for once its inputs are locked or confirmed
-    std::reverse(unlocked.begin(), unlocked.end());
     {
         LOCK(m_mempool.cs);
         for (const auto& entry : m_mempool.mapTx.get<entry_time>()) {
@@ -716,12 +767,6 @@ void NetInstantSend::RelockForExclusiveStage(const CBlockIndex* pindex)
     LogPrintf("NetInstantSend::%s -- the exclusive stage of p384tvrf starts after block %d: %d transactions without a lock again\n",
               __func__, pindex->nHeight, unlocked.size());
 
-    // P-384 locks that came before this node's tip was here
-    decltype(m_early_p384_locks) early;
-    WITH_LOCK(m_early_locks_mutex, early.swap(m_early_p384_locks));
-    for (auto& [from, hash, islock] : early) {
-        m_is_manager.EnqueueInstantSendLock(from, hash, std::move(islock));
-    }
 }
 
 void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)
@@ -732,9 +777,12 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
 
     m_is_manager.CacheTipHeight(pindex);
 
-    const bool exclusive_stage_starts{m_mn_sync.IsBlockchainSynced() && StartsExclusiveStage(pindex)};
-    if (!exclusive_stage_starts && WITH_LOCK(m_early_locks_mutex, return !m_early_p384_locks.empty()) && !ExclusiveStageIsNear()) {
-        // the height that was named has been withdrawn, or the stage has started without this node noticing in time
+    // Decided for this block, not for the tip: the tip may be further on when this is called
+    const bool starts_exclusive_stage{StartsExclusiveStage(pindex)};
+    const bool exclusive_stage_starts{starts_exclusive_stage && m_mn_sync.IsBlockchainSynced()};
+    if (!starts_exclusive_stage && WITH_LOCK(m_early_locks_mutex, return !m_early_p384_locks.empty()) &&
+        !WITH_LOCK(::cs_main, return ExclusiveStageIsNear(pindex))) {
+        // the height that was named has been withdrawn, or this block is past it
         WITH_LOCK(m_early_locks_mutex, m_early_p384_locks.clear());
     }
 
@@ -765,6 +813,14 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
     }
     if (exclusive_stage_starts) {
         RelockForExclusiveStage(pindex);
+    }
+    if (starts_exclusive_stage) {
+        // P-384 locks that came before this node's tip was here
+        decltype(m_early_p384_locks) early;
+        WITH_LOCK(m_early_locks_mutex, early.swap(m_early_p384_locks));
+        for (auto& [hash, held] : early) {
+            m_is_manager.EnqueueInstantSendLock(held.first, hash, std::move(held.second));
+        }
     }
     m_is_manager.WriteBlockISLocks(pblock, pindex);
 }

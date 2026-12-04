@@ -5,10 +5,12 @@
 #ifndef BITCOIN_INSTANTSEND_NET_INSTANTSEND_H
 #define BITCOIN_INSTANTSEND_NET_INSTANTSEND_H
 
+#include <kernel/cs_main.h>
 #include <net_processing.h>
 #include <util/threadinterrupt.h>
 #include <validationinterface.h>
 
+#include <map>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -112,9 +114,9 @@ private:
     //! Whether `pindex` is the block before the first block of the exclusive stage of the P-384 deployment.
     bool StartsExclusiveStage(const CBlockIndex* pindex) const;
     //! What follows the removal of the BLS locks at that block: see the definition.
-    void RelockForExclusiveStage(const CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(!m_early_locks_mutex);
-    //! Whether the P-384 quorums take over InstantSend within a block or two of this node's tip.
-    bool ExclusiveStageIsNear() const;
+    void RelockForExclusiveStage(const CBlockIndex* pindex);
+    //! Whether the P-384 quorums take over InstantSend within a block or two of `tip`.
+    bool ExclusiveStageIsNear(const CBlockIndex* tip) const EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     void ClearConflicting(const Uint256HashMap<CTransactionRef>& to_delete);
 
     llmq::CInstantSendManager& m_is_manager;
@@ -129,7 +131,7 @@ private:
     //! P-384 locks that arrived a block or two before this node's tip reached the exclusive
     //! stage, by their hash. They are looked at when it does.
     mutable Mutex m_early_locks_mutex;
-    std::vector<std::tuple<NodeId, uint256, instantsend::InstantSendLockPtr>> m_early_p384_locks GUARDED_BY(m_early_locks_mutex);
+    std::map<uint256, std::pair<NodeId, instantsend::InstantSendLockPtr>> m_early_p384_locks GUARDED_BY(m_early_locks_mutex);
 
     std::thread workThread;
     CThreadInterrupt workInterrupt;

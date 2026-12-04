@@ -216,7 +216,8 @@ std::vector<uint256> CInstantSendDb::RemoveBLSInstantSendLocks()
         it->Next();
     }
     if (!txids.empty()) {
-        db->WriteBatch(batch);
+        // synced: the block that removes them must not be flushed with the chain state and the removal lost
+        db->WriteBatch(batch, /*fSync=*/true);
     }
     return txids;
 }
