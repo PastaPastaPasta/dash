@@ -277,14 +277,14 @@ class PQCLSignerTest(PQCLTestFramework):
         attested_since_copy = max(attested_since_copy, self.key_info(restored)["highestAttestedHeight"])
         network_tip = node0.getblockcount()
         # The peer is a node on the same copy, without the key: it knows of no later certificate
-        # that would keep it from building there
-        feeder_mn = next(mn for mn in self.mninfo if mn not in seated)
-        feeder = feeder_mn.get_node(self)
+        # that would keep it from building there. It is no masternode: a connection to a
+        # masternode's address that does not authenticate as that masternode is dropped.
+        feeder = self.plain
         feeder_datadir = feeder.datadir_path / self.chain
         feeder_own = feeder.datadir_path / "own"
         self.stop_node(feeder.index)
         self.stop_node(restored.nodeIdx)
-        bystanders = [mn.get_node(self) for mn in self.mninfo if mn not in (restored, feeder_mn)]
+        bystanders = [mn.get_node(self) for mn in self.mninfo if mn != restored]
         self.set_aside(bystanders)
         feeder_datadir.rename(feeder_own)
         shutil.copytree(backup, feeder_datadir)
@@ -323,9 +323,9 @@ class PQCLSignerTest(PQCLTestFramework):
         self.stop_node(feeder.index)
         shutil.rmtree(feeder_datadir)
         feeder_own.rename(feeder_datadir)
-        self.start_masternode(feeder_mn)
-        for other in (0, self.plain.index):
-            self.connect_running(feeder.index, other)
+        self.start_node(feeder.index)
+        force_finish_mnsync(feeder)
+        self.connect_running(feeder.index, 0)
         self.bring_back(bystanders)
         self.connect_running(restored.nodeIdx, self.plain.index)
         self.sync_blocks()
