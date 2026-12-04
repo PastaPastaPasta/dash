@@ -159,9 +159,12 @@ void CInstantSendManager::WriteNewISLock(const uint256& hash, const instantsend:
         db.WriteInstantSendLockMined(hash, *minedHeight);
     }
     if (islock->IsP384()) {
-        // (the lock that a late BLS lock waited for)
-        LOCK(cs_late);
-        if (m_late_bls_locks.erase(islock->txid) != 0) db.EraseLateBLSLocks({islock->txid});
+        {
+            // (the lock that a late BLS lock waited for)
+            LOCK(cs_late);
+            if (m_late_bls_locks.erase(islock->txid) != 0) db.EraseLateBLSLocks({islock->txid});
+        }
+        DropHeldForCut({islock->txid});
     }
 }
 
@@ -195,15 +198,48 @@ bool CInstantSendManager::HasWaitingP384Lock(const uint256& txid) const
     });
 }
 
-bool CInstantSendManager::HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, const NodeId from)
+CInstantSendManager::Held CInstantSendManager::HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, const NodeId from)
 {
     LOCK(cs_pendingLocks);
-    if (m_held_for_cut.size() >= MAX_PENDING_INSTANTSEND_LOCKS) return false;
     if (std::ranges::any_of(m_held_for_cut, [&](const auto& entry) { return entry.second.islock->txid == islock->txid; })) {
-        return false;
+        return Held::HAS_ONE;
     }
+    if (m_held_for_cut.size() >= MAX_PENDING_INSTANTSEND_LOCKS) return Held::NO_ROOM;
     m_held_for_cut.try_emplace(hash, instantsend::PendingISLockFromPeer{.node_id = from, .islock = islock, .verified = true, .also_from = {}});
-    return true;
+    return Held::KEPT;
+}
+
+std::vector<uint256> CInstantSendManager::GetHeldForCutTxids() const
+{
+    LOCK(cs_pendingLocks);
+    std::vector<uint256> txids;
+    txids.reserve(m_held_for_cut.size());
+    for (const auto& [_, held] : m_held_for_cut) txids.push_back(held.islock->txid);
+    return txids;
+}
+
+void CInstantSendManager::DropHeldForCut(const std::vector<uint256>& txids)
+{
+    LOCK(cs_pendingLocks);
+    if (m_held_for_cut.empty()) return;
+    for (const uint256& txid : txids) {
+        std::erase_if(m_held_for_cut, [&](const auto& entry) { return entry.second.islock->txid == txid; });
+    }
+}
+
+bool CInstantSendManager::KnowsP384LockOf(const uint256& txid) const
+{
+    return HasP384Lock(txid) || db.IsP384LockArchived(txid);
+}
+
+bool CInstantSendManager::HasPendingP384LockFrom(const uint256& txid, const NodeId from) const
+{
+    LOCK(cs_pendingLocks);
+    return std::ranges::any_of(pendingInstantSendLocks, [&](const auto& entry) {
+        const auto& pending{entry.second};
+        return !pending.verified && pending.islock->IsP384() && pending.islock->txid == txid &&
+               (pending.node_id == from || std::ranges::find(pending.also_from, from) != pending.also_from.end());
+    });
 }
 
 bool CInstantSendManager::IsHeldForCut(const uint256& txid) const
@@ -739,6 +775,10 @@ Uint256HashMap<instantsend::InstantSendLockPtr> CInstantSendManager::RemoveConfi
         // This will also add children to pendingRetryTxs
         RemoveNonLockedTx(txid, true);
     }
+    // (a lock kept for the cut says nothing new about a transaction under a ChainLock)
+    for (const auto& [_, islock] : removeISLocks) toRemove.push_back(islock->txid);
+    DropHeldForCut(toRemove);
+
     return removeISLocks;
 }
 } // namespace llmq

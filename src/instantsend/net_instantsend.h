@@ -123,9 +123,15 @@ private:
     /**
      * @param bls_part_checked The signature of the BLS quorum that the lock carries was verified
      * @param taken_before The lock was verified before and waited for its transaction
+     * @return false if the lock is one this node should still ask its peers for: it verified
+     *         and could not be kept
      */
-    void ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock,
+    bool ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock,
                                 bool bls_part_checked, bool taken_before) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    //! Whether the transaction is in a block of the active chain that a ChainLock holds: one this
+    //! node has, or one that the coinbase of its tip proves. Needs the transaction index for a
+    //! transaction that is not in the mempool.
+    bool IsUnderChainLock(const uint256& txid);
     //! The block from which the quorum of a BLS lock is selected: SelectQuorumForSigningStartBlock,
     //! and for a tip in the exclusive stage the last block before it
     const CBlockIndex* BLSLockStartBlock(const CChain& active_chain, int sign_height, int sign_offset) const

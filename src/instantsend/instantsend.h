@@ -197,7 +197,7 @@ public:
     void RemoveBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
     void WriteBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
     void WriteNewISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, std::optional<int> minedHeight)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_late, !cs_pendingLocks);
     void AddPendingISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! Whether a verified P-384 lock of this transaction is waiting for the transaction to arrive
@@ -205,11 +205,22 @@ public:
     /**
      * A verified lock of a P-384 quorum alone, at a node that still takes the locks of BLS
      * quorums: it is not installed, since until the cut a lock of the P-384 quorum binds only
-     * together with the BLS quorum's signature, and it is not lost either. Returns whether it
-     * is kept (there is room, and no other is kept for the transaction).
+     * together with the BLS quorum's signature, and it is not lost either. One is kept per
+     * transaction.
      */
-    bool HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
+    enum class Held { KEPT, HAS_ONE, NO_ROOM };
+    Held HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    //! The transactions for which a lock is kept for the cut
+    [[nodiscard]] std::vector<uint256> GetHeldForCutTxids() const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    //! A lock of the P-384 quorum is installed for these transactions, or they are under a
+    //! ChainLock: what was kept for the cut for them is not needed
+    void DropHeldForCut(const std::vector<uint256>& txids) EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    //! Whether this node holds or held a lock of a P-384 quorum for the transaction: one that
+    //! is installed, or one that was removed with a ChainLock and is still remembered
+    bool KnowsP384LockOf(const uint256& txid) const;
+    //! Whether a lock of a P-384 quorum from this peer for this transaction waits to be verified
+    bool HasPendingP384LockFrom(const uint256& txid, NodeId from) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! Whether such a lock is kept for the transaction
     bool IsHeldForCut(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! The cut has come: those locks go to the queue of the locks that are processed
@@ -251,7 +262,7 @@ public:
 
     bool IsInstantSendEnabled() const;
     Uint256HashMap<instantsend::InstantSendLockPtr> RemoveConfirmedInstantSendLocks(const CBlockIndex* pindex)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingRetry, !cs_timingsTxSeen);
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingRetry, !cs_timingsTxSeen, !cs_pendingLocks);
 };
 } // namespace llmq
 

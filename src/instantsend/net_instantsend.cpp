@@ -161,12 +161,14 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
             nodeId = *other;
         }
         data->account[hash] = nodeId;
-        if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.HasP384Lock(islock->txid) ||
+        if (is_p384 && (data->p384_locked_txids.count(islock->txid) != 0 || m_is_manager.KnowsP384LockOf(islock->txid) ||
                         (!pending.verified && (m_is_manager.HasWaitingP384Lock(islock->txid) ||
-                                               (!islock->HasBLSPart() && m_is_manager.IsHeldForCut(islock->txid)))))) {
+                                               (!islock->HasBLSPart() && m_is_manager.IsHeldForCut(islock->txid)) ||
+                                               IsUnderChainLock(islock->txid))))) {
             // Another certificate for a transaction whose lock this node holds (installed, or
-            // verified and waiting for the transaction), or verified earlier in this batch (see
-            // ProcessMessage)
+            // verified and waiting for the transaction) or held until a ChainLock took its
+            // place, or verified earlier in this batch, or a lock for a transaction that a
+            // ChainLock holds anyway (see ProcessMessage): none is worth its verification
             data->redundant.emplace(hash);
             continue;
         }
@@ -231,17 +233,26 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
             // Until the cut the lock of a P-384 quorum binds together with the BLS quorum's
             // signature for the same request. (The cheaper check first.)
             const BLSPart part{CheckBLSPart(*islock)};
-            if (part != BLSPart::GOOD) {
-                LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries %s, peer=%d\n", __func__,
-                         islock->txid.ToString(), hash.ToString(), part == BLSPart::BAD ? "is not valid" : "cannot be judged", nodeId);
+            if (part == BLSPart::BAD) {
+                LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries is not valid, peer=%d\n", __func__,
+                         islock->txid.ToString(), hash.ToString(), nodeId);
                 // A forged one ends the peer's turn like a certificate that fails, and is scored once for the batch
-                if (part == BLSPart::BAD && data->batchVerifier.badSources.emplace(nodeId).second) {
+                if (data->batchVerifier.badSources.emplace(nodeId).second) {
                     m_peer_manager->PeerMisbehaving(nodeId, OLD_ACTIVE_SET_FAILURE_MISBEHAVIOR_SCORE);
                 }
                 data->dropped.emplace(hash);
                 continue;
             }
-            data->bls_part_checked.emplace(hash);
+            if (part == BLSPart::GOOD) {
+                data->bls_part_checked.emplace(hash);
+            } else {
+                // This node cannot judge it yet: it is behind, or has not the quorum. The
+                // certificate is verified all the same and kept for the cut, where it is the
+                // lock (ProcessInstantSendLock), and the lock stays wanted from its other
+                // announcers, whose copy this node may be able to judge.
+                LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries cannot be judged, peer=%d\n", __func__,
+                         islock->txid.ToString(), hash.ToString(), nodeId);
+            }
         }
         llmq::CRecoveredSig recovered_sig;
         if (m_sigman.GetRecoveredSig(llmq_params.type, id, islock->txid, recovered_sig) &&
@@ -394,11 +405,15 @@ Uint256HashMap<NodeId> NetInstantSend::ApplyVerificationResults(
             continue;
         }
 
-        if (islock->IsP384()) {
-            // Verified: now it is a lock this node has, and nobody else is asked for it
+        const bool bls_part_checked{data.bls_part_checked.count(hash) != 0};
+        const bool wanted_still{islock->HasBLSPart() && !bls_part_checked && m_is_manager.GetBLSLocks() != llmq::BLSLocks::RETIRED};
+        const bool kept{ProcessInstantSendLock(nodeId, hash, islock, bls_part_checked, pending.verified)};
+        if (islock->IsP384() && kept && !wanted_still) {
+            // Verified and kept: now it is a lock this node has, and nobody else is asked for
+            // it. Not so one that found no room, nor one whose BLS signature could not be
+            // judged before the cut (see BuildVerificationBatch).
             WITH_LOCK(::cs_main, m_peer_manager->PeerForgetObjectRequest(CInv{MSG_ISDLOCK, hash}));
         }
-        ProcessInstantSendLock(nodeId, hash, islock, data.bls_part_checked.count(hash) != 0, pending.verified);
 
         // Pass a reconstructed recovered sig to the signing manager to avoid double-verification of the sig.
         auto it = data.recSigs.find(hash);
@@ -467,11 +482,16 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
                  islock->txid.ToString(), hash.ToString(), from);
         return;
     }
-    if (islock->IsP384() && (m_is_manager.HasP384Lock(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid) ||
-                             (!islock->HasBLSPart() && m_is_manager.IsHeldForCut(islock->txid)))) {
+    if (islock->IsP384() && (m_is_manager.KnowsP384LockOf(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid) ||
+                             (!islock->HasBLSPart() && m_is_manager.IsHeldForCut(islock->txid)) ||
+                             m_is_manager.HasPendingP384LockFrom(islock->txid, from))) {
         // Any threshold of members makes a valid certificate and a member can make any number of
-        // proofs, so there are many valid locks of one transaction. They say the same thing: once
-        // one is held the others are not worth their verification.
+        // proofs, so there are many valid locks of one transaction, and the hash of one says
+        // nothing about another. They say the same thing, so what this node has is asked by
+        // transaction: once it holds a lock of the transaction, or held one until a ChainLock
+        // took its place, the others are not worth their verification. And one peer has one
+        // lock of a transaction waiting for its verification, not one per certificate. (Not one
+        // for all peers: the first to come can be forged, and then the next peer's is the lock.)
         return;
     }
 
@@ -625,7 +645,7 @@ void NetInstantSend::RemoveOverriddenBLSLocks(const uint256& hash, const instant
     }
 }
 
-void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received_hash, const instantsend::InstantSendLockPtr& received,
+bool NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received_hash, const instantsend::InstantSendLockPtr& received,
                                             const bool bls_part_checked, const bool taken_before)
 {
     uint256 hash{received_hash};
@@ -647,7 +667,7 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
     if (m_signer) {
         m_signer->ClearLockFromQueue(islock);
     }
-    if (!m_is_manager.PreVerifyIsLock(hash, islock, from)) return;
+    if (!m_is_manager.PreVerifyIsLock(hash, islock, from)) return true;
 
     uint256 hashBlock{};
     auto tx = GetTransaction(nullptr, &m_mempool, islock->txid, hashBlock, m_chainman.m_blockman);
@@ -661,18 +681,19 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
         // transaction arrives; until then its inputs are trusted like any quorum-signed lock's.
         LogPrintf("NetInstantSend::%s -- txid=%s, islock=%s: lock inputs do not match the transaction, peer=%d\n",
                   __func__, islock->txid.ToString(), hash.ToString(), from);
-        return;
+        return true;
     }
     // we ignore failure here as we must be able to propagate the lock even if we don't have the TX locally
     const auto minedHeight = GetBlockHeight(m_is_manager, m_chainman.ActiveChainstate(), hashBlock);
     // Let's see if the TX that was locked by this islock is already mined in a ChainLocked block. If yes,
     // we can simply ignore the islock, as the ChainLock implies locking of all TXs in that chain
-    if (found_transaction && minedHeight.has_value() && m_chainlocks.HasChainLock(*minedHeight, hashBlock)) {
+    if (found_transaction && minedHeight.has_value() &&
+        (m_chainlocks.HasChainLock(*minedHeight, hashBlock) || (islock->IsP384() && IsUnderChainLock(islock->txid)))) {
         LogPrint(BCLog::INSTANTSEND,
                  "NetInstantSend::%s -- txlock=%s, islock=%s: dropping islock as it already got a "
                  "ChainLock in block %s, peer=%d\n",
                  __func__, islock->txid.ToString(), hash.ToString(), hashBlock.ToString(), from);
-        return;
+        return true;
     }
     // (the lock of the P-384 quorum that takes the place of the BLS quorum's says nothing new)
     const bool had_lock{m_is_manager.IsLocked(islock->txid)};
@@ -695,13 +716,28 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
         if (!islock->IsP384() && mode == llmq::BLSLocks::RETIRED && !taken_before) {
             LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: a BLS lock is not taken any more, peer=%d\n",
                      __func__, islock->txid.ToString(), hash.ToString(), from);
-            return;
+            return true;
         }
         if (islock->IsP384() && !islock->HasBLSPart() && mode != llmq::BLSLocks::RETIRED) {
-            const bool held{m_is_manager.HoldForCut(hash, islock, from)};
+            using Held = llmq::CInstantSendManager::Held;
+            Held held{m_is_manager.HoldForCut(hash, islock, from)};
+            if (held == Held::NO_ROOM && found_transaction) {
+                // Every lock that is kept is a valid one of a different transaction. What a peer
+                // can add at will are locks of transactions that are long gone, and one of
+                // those (its transaction is not in the mempool nor in a block this node can
+                // look up) gives way to the lock of a transaction this node has.
+                for (const uint256& txid : m_is_manager.GetHeldForCutTxids()) {
+                    uint256 block_hash{};
+                    if (GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman) != nullptr) continue;
+                    m_is_manager.DropHeldForCut({txid});
+                    held = m_is_manager.HoldForCut(hash, islock, from);
+                    break;
+                }
+            }
             LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: the lock of a P-384 quorum alone, before the cut: %s, peer=%d\n",
-                     __func__, islock->txid.ToString(), hash.ToString(), held ? "kept until then" : "not kept", from);
-            return;
+                     __func__, islock->txid.ToString(), hash.ToString(),
+                     held == Held::KEPT ? "kept until then" : held == Held::HAS_ONE ? "one is kept for the transaction" : "no room", from);
+            return held != Held::NO_ROOM;
         }
         // (the cut came while the lock was verified)
         if (islock->HasBLSPart() && mode == llmq::BLSLocks::RETIRED) keep_the_certificate_only();
@@ -710,7 +746,7 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
             Consensus::IsLLMQTypeP384(llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman))) {
             // Taken with the tip at the last block before the exclusive stage or above. Where
             // the node cannot hold it back from being shown, it does not take it.
-            if (!m_is_manager.MarkLateBLSLock(islock->txid)) return;
+            if (!m_is_manager.MarkLateBLSLock(islock->txid)) return true;
             late = true;
         }
         keep();
@@ -746,6 +782,7 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
         m_peer_manager->PeerRelayInvFiltered(inv, islock->txid);
         m_peer_manager->PeerAskPeersForTransaction(islock->txid);
     }
+    return true;
 }
 
 void NetInstantSend::WorkThreadMain()
@@ -876,6 +913,21 @@ bool NetInstantSend::TakesLock(const instantsend::InstantSendLock& islock) const
         return llmq::GetP384BaseStage(m_chainman.ActiveTip(), m_chainman) >= llmq::P384Stage::SHADOW;
     }
     return islock.nVersion == instantsend::InstantSendLock::CURRENT_VERSION && m_is_manager.GetBLSLocks() != llmq::BLSLocks::RETIRED;
+}
+
+bool NetInstantSend::IsUnderChainLock(const uint256& txid)
+{
+    uint256 block_hash{};
+    if (GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman) == nullptr || block_hash.IsNull()) return false;
+    const auto height{GetBlockHeight(m_is_manager, m_chainman.ActiveChainstate(), block_hash)};
+    if (!height) return false;
+    if (m_chainlocks.HasChainLock(*height, block_hash)) return true;
+    // A node that has restarted holds no ChainLock until the next one comes
+    LOCK(::cs_main);
+    const CBlockIndex* const tip{m_chainman.ActiveTip()};
+    if (tip == nullptr || !Consensus::g_p384_active_at_tip) return false;
+    const CBlockIndex* const in_chain{tip->GetAncestor(*height)};
+    return in_chain != nullptr && in_chain->GetBlockHash() == block_hash && *height <= ChainLockHeightProvenByTip(*tip);
 }
 
 int NetInstantSend::ChainLockHeightProvenByTip(const CBlockIndex& tip)

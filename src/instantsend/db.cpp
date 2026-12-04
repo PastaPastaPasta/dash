@@ -11,6 +11,8 @@
 
 static constexpr std::string_view DB_ARCHIVED_BY_HASH{"is_a2"};
 static constexpr std::string_view DB_ARCHIVED_BY_HEIGHT_AND_HASH{"is_a1"};
+static constexpr std::string_view DB_P384_ARCHIVED_BY_HEIGHT_AND_TXID{"is_a3"};
+static constexpr std::string_view DB_P384_ARCHIVED_BY_TXID{"is_a4"};
 static constexpr std::string_view DB_HASH_BY_OUTPOINT{"is_in"};
 static constexpr std::string_view DB_HASH_BY_TXID{"is_tx"};
 static constexpr std::string_view DB_ISLOCK_BY_HASH{"is_i"};
@@ -187,6 +189,11 @@ Uint256HashMap<InstantSendLockPtr> CInstantSendDb::RemoveConfirmedInstantSendLoc
 
         if (auto islock = GetInstantSendLockByHashInternal(islockHash, false)) {
             RemoveInstantSendLock(batch, islockHash, *islock);
+            if (islock->IsP384()) {
+                // (its other valid forms have other hashes)
+                batch.Write(BuildInversedISLockKey(DB_P384_ARCHIVED_BY_HEIGHT_AND_TXID, nHeight, islock->txid), true);
+                batch.Write(std::make_tuple(DB_P384_ARCHIVED_BY_TXID, islock->txid), true);
+            }
             ret.try_emplace(islockHash, std::move(islock));
         }
 
@@ -284,29 +291,28 @@ void CInstantSendDb::RemoveArchivedInstantSendLocks(int nUntilHeight)
         return;
     }
 
-    auto it = std::unique_ptr<CDBIterator>(db->NewIterator());
-
-    auto firstKey = BuildInversedISLockKey(DB_ARCHIVED_BY_HEIGHT_AND_HASH, nUntilHeight, uint256());
-
-    it->Seek(firstKey);
-
     CDBBatch batch(*db);
-    while (it->Valid()) {
-        decltype(firstKey) curKey;
-        if (!ReadInversedISLockKey(*it, DB_ARCHIVED_BY_HEIGHT_AND_HASH, curKey)) {
-            break;
+    //! Erases the entries of one archive up to the height, with the entry that each has by its hash or txid
+    const auto erase_archived = [&](const std::string_view by_height, const std::string_view by_id) EXCLUSIVE_LOCKS_REQUIRED(cs_db) {
+        auto it = std::unique_ptr<CDBIterator>(db->NewIterator());
+        auto firstKey = BuildInversedISLockKey(by_height, nUntilHeight, uint256());
+        it->Seek(firstKey);
+        while (it->Valid()) {
+            decltype(firstKey) curKey;
+            if (!ReadInversedISLockKey(*it, by_height, curKey)) {
+                break;
+            }
+            uint32_t nHeight = std::numeric_limits<uint32_t>::max() - be32toh_internal(std::get<1>(curKey));
+            if (nHeight > static_cast<uint32_t>(nUntilHeight)) {
+                break;
+            }
+            batch.Erase(std::make_tuple(by_id, std::get<2>(curKey)));
+            batch.Erase(curKey);
+            it->Next();
         }
-        uint32_t nHeight = std::numeric_limits<uint32_t>::max() - be32toh_internal(std::get<1>(curKey));
-        if (nHeight > static_cast<uint32_t>(nUntilHeight)) {
-            break;
-        }
-
-        auto& islockHash = std::get<2>(curKey);
-        batch.Erase(std::make_tuple(DB_ARCHIVED_BY_HASH, islockHash));
-        batch.Erase(curKey);
-
-        it->Next();
-    }
+    };
+    erase_archived(DB_ARCHIVED_BY_HEIGHT_AND_HASH, DB_ARCHIVED_BY_HASH);
+    erase_archived(DB_P384_ARCHIVED_BY_HEIGHT_AND_TXID, DB_P384_ARCHIVED_BY_TXID);
 
     if (batch.SizeEstimate() > 0) {
         db->WriteBatch(batch);
@@ -357,6 +363,12 @@ bool CInstantSendDb::KnownInstantSendLock(const uint256& islockHash) const
     LOCK(cs_db);
     return GetInstantSendLockByHashInternal(islockHash) != nullptr ||
            db->Exists(std::make_tuple(DB_ARCHIVED_BY_HASH, islockHash));
+}
+
+bool CInstantSendDb::IsP384LockArchived(const uint256& txid) const
+{
+    LOCK(cs_db);
+    return db->Exists(std::make_tuple(DB_P384_ARCHIVED_BY_TXID, txid));
 }
 
 size_t CInstantSendDb::GetInstantSendLockCount() const

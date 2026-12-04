@@ -126,6 +126,13 @@ public:
     void RemoveBlockInstantSendLocks(const gsl::not_null<std::shared_ptr<const CBlock>>& pblock, gsl::not_null<const CBlockIndex*> pindexDisconnected) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     bool KnownInstantSendLock(const uint256& islockHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /**
+     * Whether a lock of a P-384 quorum for this transaction was removed because the transaction
+     * is under a ChainLock, and is still remembered: as long as the hashes of removed locks are.
+     * There are many valid locks of one transaction, so the hash of the one that was held says
+     * nothing about the next.
+     */
+    bool IsP384LockArchived(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    /**
      * Gets the number of IS Locks which have not been confirmed by a block
      * @return size_t value of the number of IS Locks not confirmed by a block
      */
