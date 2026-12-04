@@ -35,6 +35,7 @@
 #include <algorithm>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -1185,6 +1186,24 @@ ProviderTxResult<ProviderTxSubmission> UpdateAttestationKey(node::NodeContext& n
     return Finish(node, wallet, tx, request.submit);
 }
 
+namespace {
+//! What PrepareAttestationKeyUpdate() has returned since this node was started and
+//! SubmitAttestationKeyUpdate() has not completed yet: each as the hash of the transaction
+//! without its authorisation and its input scripts
+Mutex g_prepared_updates_mutex;
+std::set<uint256> g_prepared_updates GUARDED_BY(g_prepared_updates_mutex);
+
+uint256 PreparedUpdateId(CMutableTransaction tx, CProUpAttTx payload)
+{
+    payload.vchAuthSig.assign(payload.vchAuthSig.size(), 0);
+    SetTxPayload(tx, payload);
+    for (CTxIn& txin : tx.vin) {
+        txin.scriptSig.clear();
+    }
+    return tx.GetHash();
+}
+} // namespace
+
 ProviderTxResult<CMutableTransaction> PrepareAttestationKeyUpdate(node::NodeContext& node, Wallet& wallet,
                                                                   const ProviderAttestationRequest& request)
 {
@@ -1263,6 +1282,12 @@ ProviderTxResult<CMutableTransaction> PrepareAttestationKeyUpdate(node::NodeCont
     for (const CTxIn& txin : tx.vin) {
         wallet.lockCoin(txin.prevout, /*write_to_db=*/false);
     }
+    {
+        LOCK(g_prepared_updates_mutex);
+        // Far more than a wallet prepares between two restarts
+        if (g_prepared_updates.size() >= 10000) g_prepared_updates.clear();
+        g_prepared_updates.insert(PreparedUpdateId(tx, payload));
+    }
     return tx;
 }
 
@@ -1283,18 +1308,21 @@ ProviderTxResult<ProviderTxSubmission> SubmitAttestationKeyUpdate(node::NodeCont
                                static_cast<unsigned int>(authorization.size()),
                                static_cast<unsigned int>(payload->vchAuthSig.size())));
     }
-    // The transaction has been with whoever holds the key, and this wallet is about to sign
-    // every input of its own in it: what it pays out is to come back to this wallet
-    for (const CTxOut& txout : tx.vout) {
-        if (!wallet.isSpendable(txout.scriptPubKey)) {
-            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
-                         "an output of the transaction does not pay this wallet: it is not as this wallet prepared it");
-        }
+    // The transaction has been with whoever holds the key, who signs for whatever inputs it
+    // names, and this wallet is about to sign every input of its own in it. So it is taken
+    // back only as it was prepared: with other inputs or outputs it could pay this wallet's
+    // coins to somebody else, or to the miner.
+    const uint256 prepared_id{PreparedUpdateId(tx, *payload)};
+    if (WITH_LOCK(g_prepared_updates_mutex, return g_prepared_updates.count(prepared_id) == 0)) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     "not a transaction that this node has prepared since it was started, or not as it was prepared: "
+                     "prepare it again");
     }
     payload->vchAuthSig = authorization;
     SetTxPayload(tx, *payload);
     auto finished{Finish(node, wallet, tx, submit)};
     if (std::holds_alternative<ProviderTxSubmission>(finished)) {
+        WITH_LOCK(g_prepared_updates_mutex, g_prepared_updates.erase(prepared_id));
         for (const CTxIn& txin : tx.vin) {
             wallet.unlockCoin(txin.prevout);
         }

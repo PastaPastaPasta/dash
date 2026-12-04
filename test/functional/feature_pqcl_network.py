@@ -807,12 +807,18 @@ class PQCLNetworkTest(PQCLTestFramework):
             return {(int(coin["txid"], 16), coin["vout"]) for coin in node0.listlockunspent()}
         assert inputs(prepared) | inputs(other_prepared) <= kept()
         assert_equal(inputs(prepared) & inputs(other_prepared), set())
-        # And it signs them for a transaction that pays out to itself alone, as the one it
-        # prepared does: the outputs are not what the key signs for
-        redirected = tx_from_hex(prepared)
-        redirected.vout[0].scriptPubKey = bytes.fromhex("51")
-        assert_raises_rpc_error(-8, "does not pay this wallet", node0.protx, "pqcl_submit", redirected.serialize().hex(),
-                                authorization)
+        # And it signs them for the transaction it prepared and no other. The outputs are not
+        # what the key signs for, and the key signs for whatever inputs it is shown.
+        for change in ("pays somebody else", "pays less", "pays nobody"):
+            changed = tx_from_hex(prepared)
+            if change == "pays somebody else":
+                changed.vout[0].scriptPubKey = bytes.fromhex("51")
+            elif change == "pays less":
+                changed.vout[0].nValue -= 1000
+            else:
+                changed.vout = []
+            assert_raises_rpc_error(-8, "or not as it was prepared", node0.protx, "pqcl_submit", changed.serialize().hex(),
+                                    authorization)
         assert inputs(prepared) <= kept()
         assert_raises_rpc_error(-1, "bad-proupatt-auth", node0.protx, "pqcl_submit", other_prepared, authorization)
         assert_raises_rpc_error(-8, "the authorisation has 5 bytes", node0.protx, "pqcl_submit", prepared, "00" * 5)

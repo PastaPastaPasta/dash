@@ -1314,8 +1314,8 @@ static const std::string PQCL_PREPARE_HELP{
     "that key, and the authorisation with the transaction to \"protx pqcl_submit\" on this wallet.\n"
     "The authorisation is for these inputs: nobody else can put it on another transaction.\n"
     "The wallet keeps the inputs for it (as \"lockunspent\" does, until \"protx pqcl_submit\" or a\n"
-    "restart), and \"protx pqcl_submit\" takes the transaction back only if all it pays out is this\n"
-    "wallet's.\n"};
+    "restart), and \"protx pqcl_submit\" takes the transaction back only as it was prepared, and\n"
+    "until this node is restarted: prepare it again then.\n"};
 
 static UniValue PrepareAttestationKeyUpdate(const JSONRPCRequest& request,
                                             interfaces::ProviderAttestationRequest&& typed_request)
