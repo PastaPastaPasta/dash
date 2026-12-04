@@ -251,7 +251,8 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
                 // This node cannot judge it yet: it is behind, or has not the quorum. The
                 // certificate is verified all the same and kept for the cut, where it is the
                 // lock (ProcessInstantSendLock), and the lock stays wanted from its other
-                // announcers, whose copy this node may be able to judge.
+                // announcers: theirs is the same lock, and by the time it comes this node may
+                // have the blocks to judge it.
                 LogPrint(BCLog::INSTANTSEND,
                          "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries cannot be judged, "
                          "peer=%d\n",
