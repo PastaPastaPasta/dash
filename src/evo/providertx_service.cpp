@@ -1148,31 +1148,22 @@ ProviderTxResult<ProviderTxSubmission> UpdateAttestationKey(node::NodeContext& n
                      strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
     }
 
+    if (!request.operator_key.IsValid()) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER, "an operator key is required");
+    }
+    if (request.operator_key.GetPublicKey() != dmn->pdmnState->pubKeyOperator.Get()) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     "the operator key does not belong to the registered public key");
+    }
+    if (auto error{RequireV19ForOperatorSignature(chain_snapshot)}) return *error;
+
     CProUpAttTx payload;
     payload.proTxHash = request.pro_tx_hash;
     payload.key = request.key;
     payload.vchPopSig = request.pop_sig;
-    if (request.operator_key.IsValid()) {
-        if (request.operator_key.GetPublicKey() != dmn->pdmnState->pubKeyOperator.Get()) {
-            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
-                         "the operator key does not belong to the registered public key");
-        }
-        if (auto error{RequireV19ForOperatorSignature(chain_snapshot)}) return *error;
-        payload.authType = CProUpAttTx::AUTH_OPERATOR;
-        // Sized now so that the fee covers the signature added after funding
-        payload.vchAuthSig.assign(CBLSSignature::SerSize, 0);
-    } else {
-        if (request.auth_sig.empty() ||
-            (request.auth_type != CProUpAttTx::AUTH_ATTESTATION_KEY && request.auth_type != CProUpAttTx::AUTH_EXIT)) {
-            return Error(ProviderTxErrorCode::INVALID_PARAMETER,
-                         "an operator key or an authorisation by the attestation key in the slot is required");
-        }
-        payload.authType = request.auth_type;
-        payload.nAuthExpiry = request.auth_expiry;
-        payload.authKeyId = request.auth_key_id;
-        payload.nAuthSince = request.auth_since;
-        payload.vchAuthSig = request.auth_sig;
-    }
+    payload.authType = CProUpAttTx::AUTH_OPERATOR;
+    // Sized now so that the fee covers the signature added after funding
+    payload.vchAuthSig.assign(CBLSSignature::SerSize, 0);
 
     CTxDestination fund_destination;
     if (auto error{ResolveFeeSource(request.fee_source, dmn->pdmnState->scriptOperatorPayout, *dmn->pdmnState,
@@ -1188,11 +1179,99 @@ ProviderTxResult<ProviderTxSubmission> UpdateAttestationKey(node::NodeContext& n
     if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
     tx = std::get<CMutableTransaction>(std::move(funded_result));
     UpdateInputsHash(tx, payload);
-    if (payload.authType == CProUpAttTx::AUTH_OPERATOR) {
-        payload.vchAuthSig = request.operator_key.Sign(::SerializeSigHash(payload)).ToByteVector(BLSScheme::Basic);
-    }
+    payload.vchAuthSig = request.operator_key.Sign(::SerializeSigHash(payload)).ToByteVector(BLSScheme::Basic);
     SetTxPayload(tx, payload);
     return Finish(node, wallet, tx, request.submit);
+}
+
+ProviderTxResult<CMutableTransaction> PrepareAttestationKeyUpdate(node::NodeContext& node, Wallet& wallet,
+                                                                  const ProviderAttestationRequest& request)
+{
+    if (auto error{CheckDestination(request.fee_source, "fee source")}) return *error;
+    if (request.auth_type != CProUpAttTx::AUTH_ATTESTATION_KEY && request.auth_type != CProUpAttTx::AUTH_EXIT) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER, "a replacement or an exit is prepared");
+    }
+    const bool is_exit{request.auth_type == CProUpAttTx::AUTH_EXIT};
+
+    const ChainSnapshot chain_snapshot{SnapshotChain(node, request.pro_tx_hash, std::nullopt)};
+    if (auto error{CheckWallet(wallet)}) return *error;
+    const int tip_height{WITH_LOCK(::cs_main, return Assert(node.chainman)->ActiveChain().Height())};
+    // A holder of frozen keys that is no longer a masternode still changes them
+    const auto dmn{chain_snapshot.dmn ? chain_snapshot.dmn
+                                      : WITH_LOCK(::cs_main, return Assert(node.chainman)
+                                                                 ->ActiveEvo()
+                                                                 .dmnman->GetListAtChainTip()
+                                                                 .GetDepartedAttester(request.pro_tx_hash))};
+    if (!dmn) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     strprintf("masternode %s not found", request.pro_tx_hash.ToString()));
+    }
+    const uint8_t scheme{is_exit ? request.exit_scheme : request.key.SchemeByte()};
+    const pqattest::CAttestationKey* const current{dmn->pdmnState->attKeys.Get(scheme)};
+    if (current == nullptr) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     is_exit ? "the masternode has no key of this scheme" : "the masternode has no key of this scheme to replace");
+    }
+
+    CProUpAttTx payload;
+    payload.proTxHash = request.pro_tx_hash;
+    payload.authType = request.auth_type;
+    if (is_exit) {
+        payload.key = *current;
+    } else {
+        payload.key = request.key;
+        payload.vchPopSig = request.pop_sig;
+    }
+    payload.nAuthExpiry = request.auth_expiry != 0 ? request.auth_expiry : tip_height + 576;
+    if (payload.nAuthExpiry <= tip_height || payload.nAuthExpiry > tip_height + CProUpAttTx::MAX_AUTH_VALIDITY) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     strprintf("the expiry height must be above the tip (%d) by at most %d blocks", tip_height,
+                               CProUpAttTx::MAX_AUTH_VALIDITY));
+    }
+    // The tenure the key in the slot is asked to sign for
+    payload.authKeyId = current->GetId();
+    payload.nAuthSince = dmn->pdmnState->attKeys.SinceHeight(scheme);
+    // Sized now so that the fee covers the authorisation added after funding
+    payload.vchAuthSig.assign(pqattest::ManagementSignatureSize(static_cast<pqattest::Scheme>(scheme)), 0);
+
+    CTxDestination fund_destination;
+    if (auto error{ResolveFeeSource(request.fee_source, dmn->pdmnState->scriptOperatorPayout, *dmn->pdmnState,
+                                    "No payout or fee source addresses found, can't update an attestation key",
+                                    fund_destination)}) {
+        return *error;
+    }
+
+    CMutableTransaction tx;
+    tx.nVersion = 3;
+    tx.nType = TRANSACTION_PROVIDER_UPDATE_ATTESTATION;
+    auto funded_result{Fund(wallet, std::move(tx), payload, fund_destination)};
+    if (const auto* error{std::get_if<ProviderTxError>(&funded_result)}) return *error;
+    tx = std::get<CMutableTransaction>(std::move(funded_result));
+    UpdateInputsHash(tx, payload);
+    SetTxPayload(tx, payload);
+    return tx;
+}
+
+ProviderTxResult<ProviderTxSubmission> SubmitAttestationKeyUpdate(node::NodeContext& node, Wallet& wallet,
+                                                                  CMutableTransaction tx,
+                                                                  const std::vector<uint8_t>& authorization, bool submit)
+{
+    if (auto error{CheckWallet(wallet)}) return *error;
+    auto payload{tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION ? GetTxPayload<CProUpAttTx>(tx) : std::nullopt};
+    if (!payload || payload->authType == CProUpAttTx::AUTH_OPERATOR) {
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     "not an attestation key update that an attestation key authorises");
+    }
+    if (authorization.size() != payload->vchAuthSig.size()) {
+        // The fee was paid for the size the transaction was prepared with
+        return Error(ProviderTxErrorCode::INVALID_PARAMETER,
+                     strprintf("the authorisation has %u bytes, the transaction was prepared for %u",
+                               static_cast<unsigned int>(authorization.size()),
+                               static_cast<unsigned int>(payload->vchAuthSig.size())));
+    }
+    payload->vchAuthSig = authorization;
+    SetTxPayload(tx, *payload);
+    return Finish(node, wallet, tx, submit);
 }
 
 ProviderTxResult<PreparedSharedRegistration> PrepareSharedRegistration(node::NodeContext& node,

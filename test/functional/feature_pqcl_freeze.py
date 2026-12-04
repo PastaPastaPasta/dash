@@ -222,19 +222,16 @@ class PQCLFreezeTest(PQCLTestFramework):
                 kinds[holder.proTxHash] = (action, key_action)
 
             def by_key():
-                if key_action == "replace":
-                    key_id, registration = self.new_key(holder)
-                    authorization = node0.pqcl("authorize", registration)
-                    expected[holder.proTxHash] = [key_id]
-                elif key_action == "exit":
-                    leaving = node0.pqcl("exit", holder.proTxHash, before[holder.proTxHash][0])
-                    registration, authorization = leaving["registration"], leaving["authorization"]
-                    del expected[holder.proTxHash]
-                else:
+                if key_action is None:
                     return
                 self.set_fee(places[0])
-                own[holder.proTxHash] = node0.protx("pqcl_register", holder.proTxHash, registration, authorization,
-                                                    self.fee_addr)
+                if key_action == "replace":
+                    key_id, registration = self.new_key(holder)
+                    own[holder.proTxHash] = self.rotate_key(holder.proTxHash, registration, node0)
+                    expected[holder.proTxHash] = [key_id]
+                elif key_action == "exit":
+                    own[holder.proTxHash] = self.exit_key(holder.proTxHash, node0)
+                    del expected[holder.proTxHash]
 
             def by_other_keys():
                 if action is None:
@@ -334,9 +331,8 @@ class PQCLFreezeTest(PQCLTestFramework):
                 # empties the slot ahead of the freeze. A miner that leaves it out leaves it
                 # for the freeze block, where it would be mined for nothing.
                 in_window = voided[0]
-                leaving = node0.pqcl("exit", in_window.proTxHash, new_keys[in_window.proTxHash])
-                waiting = node0.protx("pqcl_register", in_window.proTxHash, leaving["registration"], leaving["authorization"],
-                                      self.fee_addr)
+                leaving = self.prepare_exit(in_window.proTxHash, node0)
+                waiting = node0.protx("pqcl_submit", *leaving)
                 node0.prioritisetransaction(waiting, -COIN)
                 self.sync_mempools()
             new_keys[holder.proTxHash], registration = self.new_key(holder)
@@ -347,8 +343,8 @@ class PQCLFreezeTest(PQCLTestFramework):
                 # No mempool keeps it for the freeze block, and none takes it again
                 for node in self.nodes:
                     assert waiting not in node.getrawmempool()
-                assert_raises_rpc_error(-26, "proupatt-slot-voided-at-freeze", node0.protx, "pqcl_register", in_window.proTxHash,
-                                        leaving["registration"], leaving["authorization"], self.fee_addr)
+                assert_raises_rpc_error(-26, "proupatt-slot-voided-at-freeze", node0.protx, "pqcl_submit",
+                                        *self.prepare_exit(in_window.proTxHash, node0))
             state = node0.protx("info", holder.proTxHash)["state"]
             assert_equal([(key["keyId"], key["registeredHeight"]) for key in state["attestationKeys"]],
                          [(new_keys[holder.proTxHash], height)])
@@ -364,7 +360,8 @@ class PQCLFreezeTest(PQCLTestFramework):
             _, registration = self.new_key(holder)
             assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", holder.proTxHash,
                                     registration, holder.operator["secret"], self.fee_addr)
-            assert_raises_rpc_error(-8, "no key of this scheme to replace", node0.pqcl, "authorize", registration)
+            assert_raises_rpc_error(-8, "no key of this scheme to replace", node0.protx, "pqcl_prepare_rotate",
+                                    holder.proTxHash, registration, self.fee_addr)
 
         self.log.info(f"{ROUNDS} blocks after the freeze: what the attestation keys sign, mixed with what other keys sign")
         # From here on node 2 has no peers: it is handed the blocks, and the transactions it is to mine

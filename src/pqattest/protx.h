@@ -53,9 +53,9 @@ public:
     //! Proof of possession: `key` signs pqattest::PopHash (an XMSS key through its management key)
     std::vector<uint8_t> vchPopSig;
     uint8_t authType{AUTH_OPERATOR};
-    //! Last block height an authorisation by an attestation key is good for. Such an
-    //! authorisation is not bound to the inputs that pay for the transaction, so it is bound to
-    //! time. 0 for AUTH_OPERATOR, whose signature covers the inputs.
+    //! Last block height an authorisation by an attestation key is good for. 0 for
+    //! AUTH_OPERATOR. Every authorisation covers inputsHash: it is good for this transaction
+    //! and no other.
     int32_t nAuthExpiry{0};
     //! AUTH_ATTESTATION_KEY and AUTH_EXIT: the tenure the authorisation was signed in. The id
     //! of the key that signs (for an exit, the id of `key`) and the height at which that key
@@ -68,6 +68,15 @@ public:
     //! AUTH_ATTESTATION_KEY: signature by the replaced key over pqattest::RotateHash.
     //! AUTH_EXIT: signature by the key over pqattest::ExitHash.
     std::vector<uint8_t> vchAuthSig;
+
+    /** AUTH_ATTESTATION_KEY and AUTH_EXIT: what the key named by authKeyId signs (RotateHash
+     *  or ExitHash of this payload). */
+    [[nodiscard]] uint256 KeyAuthHash(const uint256& chain_id) const
+    {
+        return authType == AUTH_EXIT
+                   ? pqattest::ExitHash(chain_id, proTxHash, authKeyId, nAuthSince, nAuthExpiry, inputsHash)
+                   : pqattest::RotateHash(chain_id, proTxHash, authKeyId, nAuthSince, key, nAuthExpiry, inputsHash);
+    }
 
     SERIALIZE_METHODS(CProUpAttTx, obj)
     {

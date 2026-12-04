@@ -201,15 +201,17 @@ public:
 [[nodiscard]] uint256 AttestationHash(const uint256& chain_id, int32_t height, const uint256& block_hash);
 /** What a new key signs to prove possession when it is registered for a masternode. */
 [[nodiscard]] uint256 PopHash(const uint256& chain_id, const uint256& pro_tx_hash, const CAttestationKey& key);
-/** What the key in a slot signs to authorise its successor. The authorisation names the last
- *  block height it is good for: it is handed to whoever pays for the transaction. It also names
- *  the height since which the key holds the slot, so that it is good for this tenure of the key
- *  and no later one. */
+/** What the key in a slot signs to authorise its successor. The authorisation is for one
+ *  transaction: it names the inputs that pay for it (the transaction's inputsHash), as every
+ *  provider transaction's signature does, so that nobody can put it on a transaction of their
+ *  own. It also names the height since which the key holds the slot, so that it is good for
+ *  this tenure of the key and no later one, and the last block height it is good for. */
 [[nodiscard]] uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& old_key_id,
-                                 int32_t since_height, const CAttestationKey& new_key, int32_t expiry_height);
-/** What the key in a slot signs to leave the slot empty. */
+                                 int32_t since_height, const CAttestationKey& new_key, int32_t expiry_height,
+                                 const uint256& inputs_hash);
+/** What the key in a slot signs to leave the slot empty, in the transaction with these inputs. */
 [[nodiscard]] uint256 ExitHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& key_id,
-                               int32_t since_height, int32_t expiry_height);
+                               int32_t since_height, int32_t expiry_height, const uint256& inputs_hash);
 /** What the general signing interface signs: a request in a caller-named domain. */
 [[nodiscard]] uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const uint256& request_id,
                                      const uint256& msg_hash);

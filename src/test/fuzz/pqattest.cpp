@@ -295,15 +295,11 @@ FUZZ_TARGET(pqattest_deserialize)
         (void)payload.ToString();
         (void)payload.ToJson();
         (void)::SerializeSigHash(payload);
+        (void)payload.KeyAuthHash(uint256::ONE);
         break;
     }
     case 5:
         if (const auto registration{ReadCanonical<Registration>(data)}) TouchKey(registration->key);
-        break;
-    case 6:
-        if (const auto authorization{ReadCanonical<Authorization>(data)}) {
-            assert(authorization->vchSig.size() <= MAX_MANAGEMENT_SIGNATURE_SIZE);
-        }
         break;
     case 7: {
         // A simplified masternode list entry as a peer sends it, with the keys it names by id

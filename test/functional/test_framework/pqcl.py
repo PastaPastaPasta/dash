@@ -85,6 +85,26 @@ class PQCLTestFramework(DashTestFramework):
         self.nodes[0].protx("pqcl_register", mn.proTxHash, registration, mn.keyOperator, self.fee_addr)
         return key
 
+    def prepare_rotation(self, pro_tx_hash, registration, key_node, expiry=None):
+        """A replacement of the masternode's key by the registration's, paid for by the controller
+        wallet and authorised by the key in the slot, which `key_node` holds. Returns the
+        prepared transaction and the authorisation: what "protx pqcl_submit" takes."""
+        prepared = self.nodes[0].protx("pqcl_prepare_rotate", pro_tx_hash, registration, self.fee_addr,
+                                       *([] if expiry is None else [expiry]))
+        return prepared, key_node.pqcl("authorize", prepared)["authorization"]
+
+    def rotate_key(self, pro_tx_hash, registration, key_node, expiry=None, submit=True):
+        return self.nodes[0].protx("pqcl_submit", *self.prepare_rotation(pro_tx_hash, registration, key_node, expiry), submit)
+
+    def prepare_exit(self, pro_tx_hash, key_node, expiry=None, scheme=None):
+        """The same for the transaction by which the masternode's key leaves its slot."""
+        prepared = self.nodes[0].protx("pqcl_prepare_exit", pro_tx_hash, scheme or self.options.scheme, self.fee_addr,
+                                       *([] if expiry is None else [expiry]))
+        return prepared, key_node.pqcl("authorize", prepared)["authorization"]
+
+    def exit_key(self, pro_tx_hash, key_node, expiry=None, scheme=None, submit=True):
+        return self.nodes[0].protx("pqcl_submit", *self.prepare_exit(pro_tx_hash, key_node, expiry, scheme), submit)
+
     def registered_key(self, mn, node=None):
         keys = (node or self.nodes[0]).protx("info", mn.proTxHash)["state"].get("attestationKeys", [])
         return next((key for key in keys if key["scheme"] == self.options.scheme), None)

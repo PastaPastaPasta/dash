@@ -30,6 +30,10 @@ from test_framework.messages import (
     CBlock,
     CCbTx,
     CInv,
+    COIN,
+    COutPoint,
+    CTxIn,
+    CTxOut,
     MSG_PQCL_ATT,
     MSG_PQCL_CERT,
     hash256,
@@ -219,6 +223,24 @@ class PQCLNetworkTest(PQCLTestFramework):
         tx.vExtraPayload = bytes(payload)
         for vin in tx.vin:
             vin.scriptSig = b""
+        signed = node.signrawtransactionwithwallet(tx.serialize().hex())
+        assert signed["complete"]
+        return signed["hex"]
+
+    def on_other_inputs(self, node, tx_hex, registration, name_inputs=True):
+        """The update's payload, signatures and all, on other coins of the wallet."""
+        tx = tx_from_hex(tx_hex)
+        spent = {(vin.prevout.hash, vin.prevout.n) for vin in tx.vin}
+        coin = next(coin for coin in node.listunspent()
+                    if (int(coin["txid"], 16), coin["vout"]) not in spent and coin["amount"] >= 1)
+        tx.vin = [CTxIn(COutPoint(int(coin["txid"], 16), coin["vout"]))]
+        tx.vout = [CTxOut(int(coin["amount"] * COIN) - 100000, bytes.fromhex(coin["scriptPubKey"]))]
+        if name_inputs:
+            payload = bytearray(tx.vExtraPayload)
+            # ... | inputsHash | compact size | proof of possession | ...
+            hash_at = payload.index(bytes.fromhex(registration)[-self.management_sig_size:]) - 3 - 32
+            payload[hash_at:hash_at + 32] = hash256(b"".join(vin.prevout.serialize() for vin in tx.vin))
+            tx.vExtraPayload = bytes(payload)
         signed = node.signrawtransactionwithwallet(tx.serialize().hex())
         assert signed["complete"]
         return signed["hex"]
@@ -527,9 +549,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert not node0.pqcl("status")["frozen"]
         rotating = self.mninfo[0]
         new_key, registration = self.new_registration(rotating)
-        by_old_key = rotating.get_node(self).pqcl("authorize", registration)
-        assert_raises_rpc_error(-1, "bad-proupatt-auth-type", node0.protx, "pqcl_register", rotating.proTxHash,
-                                registration, by_old_key, self.fee_addr)
+        assert_raises_rpc_error(-1, "bad-proupatt-auth-type", self.rotate_key, rotating.proTxHash, registration,
+                                rotating.get_node(self))
         node0.protx("pqcl_register", rotating.proTxHash, registration, rotating.keyOperator, self.fee_addr)
         self.log.info("One registration per slot waits in the mempool")
         _, second_registration = self.new_registration(rotating)
@@ -555,8 +576,7 @@ class PQCLNetworkTest(PQCLTestFramework):
             assert_equal(node0.pqcl("txstatus", txid, both_block)["status"], "applied")
         keys[rotating.proTxHash] = new_key
         # The key of the other scheme gives its slot up again: an exit needs no freeze
-        leaving = rotating.get_node(self).pqcl("exit", rotating.proTxHash, other_key["keyId"])
-        exit_tx = node0.protx("pqcl_register", rotating.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr)
+        exit_tx = self.exit_key(rotating.proTxHash, rotating.get_node(self), scheme=other_scheme)
         exit_block = self.mine_transactions()
         assert_equal([key["scheme"] for key in node0.protx("info", rotating.proTxHash)["state"]["attestationKeys"]],
                      [self.options.scheme])
@@ -611,8 +631,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(len(second_registration), key_end + 3 + signature_size)
         assert first_registration != second_registration
 
-        def acceptable(registration, authorization):
-            tx = node0.protx("pqcl_register", victim.proTxHash, registration, authorization, self.fee_addr, False)
+        def acceptable(registration, operator_key):
+            tx = node0.protx("pqcl_register", victim.proTxHash, registration, operator_key, self.fee_addr, False)
             result = node0.testmempoolaccept([tx])[0]
             return result["allowed"] or result["reject-reason"]
         # The slot is empty, so the key may have it again, under whatever journal it was signed
@@ -659,8 +679,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(self.registered_key(rotating)["keyId"], new_key["keyId"])
         assert_equal(node0.pqcl("txstatus", raced_txid, raced_block)["status"], "applied")
         # The key leaves the slot it got, and the masternode that was reassigned is without a key again
-        leaving = rotating.get_node(self).pqcl("exit", victim.proTxHash, shared_key["keyId"])
-        node0.protx("pqcl_register", victim.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr)
+        self.exit_key(victim.proTxHash, rotating.get_node(self))
         self.mine_transactions()
         assert self.registered_key(victim) is None
 
@@ -704,14 +723,19 @@ class PQCLNetworkTest(PQCLTestFramework):
         _, victim_registration = self.new_registration(victim)
         assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", victim.proTxHash,
                                 victim_registration, victim_operator["secret"], self.fee_addr)
-        assert_raises_rpc_error(-8, "no key of this scheme to replace", victim.get_node(self).pqcl, "authorize",
-                                victim_registration)
-        authorization = second.get_node(self).pqcl("authorize", frozen_registration)
+        assert_raises_rpc_error(-8, "no key of this scheme to replace", node0.protx, "pqcl_prepare_rotate",
+                                victim.proTxHash, victim_registration, self.fee_addr)
+        prepared, authorization = self.prepare_rotation(second.proTxHash, frozen_registration, second.get_node(self))
+        # The key signs for one transaction: this masternode, this successor, these inputs
         _, other_registration = self.new_registration(second)
-        assert_raises_rpc_error(-1, "bad-proupatt-auth", node0.protx, "pqcl_register", second.proTxHash,
-                                other_registration, authorization, self.fee_addr)
+        other_prepared = node0.protx("pqcl_prepare_rotate", second.proTxHash, other_registration, self.fee_addr)
+        assert_raises_rpc_error(-1, "bad-proupatt-auth", node0.protx, "pqcl_submit", other_prepared, authorization)
+        assert_raises_rpc_error(-8, "the authorisation has 5 bytes", node0.protx, "pqcl_submit", prepared, "00" * 5)
+        assert_raises_rpc_error(-8, "not an attestation key update that an attestation key authorises",
+                                second.get_node(self).pqcl, "authorize",
+                                node0.getblock(node0.getbestblockhash(), 2)["tx"][0]["hex"])
         self.log.info("What a transaction with a signature that fails costs the peer that sends it")
-        rotation_hex = node0.protx("pqcl_register", second.proTxHash, frozen_registration, authorization, self.fee_addr, False)
+        rotation_hex = node0.protx("pqcl_submit", prepared, authorization, False)
         assert node0.testmempoolaccept([rotation_hex])[0]["allowed"]
         self.check_scores(node0, rotation_hex, frozen_registration, authorization)
 
@@ -729,13 +753,26 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert sender.is_connected
         node0.disconnect_p2ps()
 
-        rotation = node0.sendrawtransaction(rotation_hex)
-        # An authorisation and a proof of possession do not name the inputs that pay for them:
-        # anybody can send the pending update again on other inputs, under another id. Its
-        # slot's place in the mempool is taken, and that is found before a signature is looked
-        # at: with both signatures broken the answer is the same, and it costs the sender nothing.
-        copy_hex = node0.protx("pqcl_register", second.proTxHash, frozen_registration, authorization, self.fee_addr, False)
+        self.log.info("An authorisation is for the inputs it was made for: nobody else takes the update's place")
+        # Whoever sees the update before a node does could otherwise send that node its payload
+        # on inputs of their own: one update per slot waits in a mempool, so the node would
+        # refuse the real one, and what happens to the copy is up to whoever pays for it.
+        copy_hex = self.on_other_inputs(node0, rotation_hex, frozen_registration)
+        stale_hash_copy = self.on_other_inputs(node0, rotation_hex, frozen_registration, name_inputs=False)
         assert tx_from_hex(copy_hex).vin[0].prevout.hash != tx_from_hex(rotation_hex).vin[0].prevout.hash
+        # Before the update is anywhere: the copy is not valid, and the node says why
+        assert_equal(node0.testmempoolaccept([copy_hex])[0]["reject-reason"], "bad-proupatt-auth")
+        assert_equal(node0.testmempoolaccept([stale_hash_copy])[0]["reject-reason"], "bad-protx-inputs-hash")
+        for node in (node0, plain):
+            sender = node.add_p2p_connection(P2PInterface())
+            with node.assert_debug_log(["bad-proupatt-auth"]):
+                sender.send_message(msg_tx(tx_from_hex(copy_hex)))
+                sender.wait_for_disconnect()
+            assert_equal(node.getrawmempool(), [])
+        rotation = node0.sendrawtransaction(rotation_hex)
+        self.sync_mempools([node0, plain])
+        # While it waits, the slot's place in the mempool is taken. That is found before a
+        # signature is looked at, and costs the sender of a copy nothing.
         broken_copy = self.with_broken_signatures(node0, copy_hex, frozen_registration, authorization)
         for tx_hex in (copy_hex, broken_copy):
             assert_equal(node0.testmempoolaccept([tx_hex])[0]["reject-reason"], "protx-dup")
@@ -752,8 +789,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.log.info("A reorganisation that takes a rotation back does not lose it to what its new key signed since")
         # The new key signs its exit, good for the next block only. That block is mined before
         # the exit is ten minutes old, so it is never mined.
-        leaving = second.get_node(self).pqcl("exit", second.proTxHash, frozen_key["keyId"], node0.getblockcount() + 1)
-        exit_tx = node0.protx("pqcl_register", second.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr)
+        exit_tx = self.exit_key(second.proTxHash, second.get_node(self), expiry=node0.getblockcount() + 1)
         self.sync_mempools()
         node0.invalidateblock(rotation_block)
         # The exit names a key that is not in the slot on this tip. It goes, and the rotation
@@ -797,8 +833,7 @@ class PQCLNetworkTest(PQCLTestFramework):
             # The other two keys are as old and are replaced with them
             for mn in self.mninfo[:4]:
                 keys[mn.proTxHash], registration = self.new_registration(mn)
-                authorization = mn.get_node(self).pqcl("authorize", registration)
-                node0.protx("pqcl_register", mn.proTxHash, registration, authorization, self.fee_addr)
+                self.rotate_key(mn.proTxHash, registration, mn.get_node(self))
             self.mine_transactions()
             for mn in self.mninfo[:4]:
                 assert_equal(self.registered_key(mn)["keyId"], keys[mn.proTxHash]["keyId"])
@@ -917,8 +952,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         new_key, registration = self.new_registration(departed)
         assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", departed.proTxHash,
                                 registration, departed.keyOperator, self.fee_addr)
-        authorization = departed.get_node(self).pqcl("authorize", registration, node0.getblockcount() + 20)
-        node0.protx("pqcl_register", departed.proTxHash, registration, authorization, self.fee_addr)
+        self.rotate_key(departed.proTxHash, registration, departed.get_node(self), expiry=node0.getblockcount() + 20)
         self.mine_transactions()
         keys[departed.proTxHash] = new_key
         self.mine(2 * CYCLE)
@@ -930,9 +964,9 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.log.info("A transaction of the owner key ahead of a key's own in one block does not stop it")
         # The veto an operator, owner or collateral key had: both are mined, the other first
         vetoed_key, registration = self.new_registration(reassigned)
-        authorization = reassigned.get_node(self).pqcl("authorize", registration)
         node0.settxfee(Decimal("0.00001"))
-        rotation = node0.protx("pqcl_register", reassigned.proTxHash, registration, authorization, self.fee_addr)
+        prepared, authorization = self.prepare_rotation(reassigned.proTxHash, registration, reassigned.get_node(self))
+        rotation = node0.protx("pqcl_submit", prepared, authorization)
         node0.settxfee(Decimal("0.01"))
         veto = reassigned.update_registrar(node0, True, pubKeyOperator=node0.bls("generate")["public"], votingAddr="",
                                            rewards_address="", fundsAddr=self.fee_addr)
@@ -942,28 +976,24 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(self.registered_key(reassigned)["keyId"], vetoed_key["keyId"])
         keys[reassigned.proTxHash] = vetoed_key
         # A signature for the same replacement again is as good as the first and costs as little
-        assert authorization != reassigned.get_node(self).pqcl("authorize", registration)
-
         self.log.info("An authorisation is good until the height it names")
         expiring_key, registration = self.new_registration(departed)
-        authorization = departed.get_node(self).pqcl("authorize", registration, node0.getblockcount() + 2)
+        prepared, authorization = self.prepare_rotation(departed.proTxHash, registration, departed.get_node(self),
+                                                        expiry=node0.getblockcount() + 2)
         self.mine(2)
-        assert_raises_rpc_error(-1, "bad-proupatt-auth-expiry", node0.protx, "pqcl_register", departed.proTxHash,
-                                registration, authorization, self.fee_addr)
-        assert_raises_rpc_error(-8, "expiry_height must be above the tip", departed.get_node(self).pqcl, "authorize",
-                                registration, node0.getblockcount() + 5000)
+        assert_raises_rpc_error(-1, "bad-proupatt-auth-expiry", node0.protx, "pqcl_submit", prepared, authorization)
+        for expiry in (node0.getblockcount(), node0.getblockcount() + 5000):
+            assert_raises_rpc_error(-8, "the expiry height must be above the tip", node0.protx, "pqcl_prepare_rotate",
+                                    departed.proTxHash, registration, self.fee_addr, expiry)
         # An update that waits in the mempool until no block can take it is dropped there, and
         # does not keep the next one out
-        authorization = departed.get_node(self).pqcl("authorize", registration, node0.getblockcount() + 2)
-        waiting = node0.protx("pqcl_register", departed.proTxHash, registration, authorization, self.fee_addr)
+        waiting = self.rotate_key(departed.proTxHash, registration, departed.get_node(self), expiry=node0.getblockcount() + 2)
         self.mine(1)
         assert waiting in node0.getrawmempool()
-        assert_raises_rpc_error(-26, "protx-dup", node0.protx, "pqcl_register", departed.proTxHash, registration,
-                                departed.get_node(self).pqcl("authorize", registration), self.fee_addr)
+        assert_raises_rpc_error(-26, "protx-dup", self.rotate_key, departed.proTxHash, registration, departed.get_node(self))
         self.mine(1)
         assert waiting not in node0.getrawmempool()
-        node0.protx("pqcl_register", departed.proTxHash, registration,
-                    departed.get_node(self).pqcl("authorize", registration), self.fee_addr)
+        self.rotate_key(departed.proTxHash, registration, departed.get_node(self))
         self.mine_transactions()
         keys[departed.proTxHash] = expiring_key
 
@@ -971,21 +1001,23 @@ class PQCLNetworkTest(PQCLTestFramework):
         first_key = keys[reassigned.proTxHash]
         signer = reassigned.get_node(self)
         _, to_another = self.new_registration(reassigned)
-        from_first_tenure = signer.pqcl("authorize", to_another, node0.getblockcount() + 400)
+        from_first_tenure = self.prepare_rotation(reassigned.proTxHash, to_another, signer, expiry=node0.getblockcount() + 400)
+        # Its coins are kept for it
+        kept = [{"txid": format(vin.prevout.hash, "064x"), "vout": vin.prevout.n} for vin in tx_from_hex(from_first_tenure[0]).vin]
+        node0.lockunspent(False, kept)
         for make_registration in (
                 lambda: self.new_registration(reassigned)[1],
                 lambda: signer.pqcl("registration", reassigned.proTxHash, first_key["keyId"])["registration"]):
             registration = make_registration()
-            node0.protx("pqcl_register", reassigned.proTxHash, registration, signer.pqcl("authorize", registration),
-                        self.fee_addr)
+            self.rotate_key(reassigned.proTxHash, registration, signer)
             self.mine_transactions()
         # The key is back in its slot, since another height
         back = self.registered_key(reassigned)
         assert_equal((back["keyId"], back["registeredHeight"]), (first_key["keyId"], node0.getblockcount()))
-        assert_raises_rpc_error(-1, "bad-proupatt-auth-tenure", node0.protx, "pqcl_register", reassigned.proTxHash,
-                                to_another, from_first_tenure, self.fee_addr)
-        again = node0.protx("pqcl_register", reassigned.proTxHash, to_another, signer.pqcl("authorize", to_another),
-                            self.fee_addr, False)
+        assert_raises_rpc_error(-1, "bad-proupatt-auth-tenure", node0.protx, "pqcl_submit", *from_first_tenure)
+        assert_raises_rpc_error(-8, "prepare it again", signer.pqcl, "authorize", from_first_tenure[0])
+        node0.lockunspent(True, kept)
+        again = self.rotate_key(reassigned.proTxHash, to_another, signer, submit=False)
         assert node0.testmempoolaccept([again])[0]["allowed"]
 
         self.log.info("A masternode registered after the freeze gets no seat")
@@ -1010,8 +1042,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
 
         self.log.info("A key leaves its slot when it says so itself, and the slot stays empty")
-        leaving = serviced.get_node(self).pqcl("exit", serviced.proTxHash, keys[serviced.proTxHash]["keyId"])
-        node0.protx("pqcl_register", serviced.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr)
+        self.exit_key(serviced.proTxHash, serviced.get_node(self))
         self.mine_transactions()
         state = node0.protx("info", serviced.proTxHash)["state"]
         assert "attestationKeys" not in state and state["attestationKeysFrozen"]
@@ -1019,15 +1050,16 @@ class PQCLNetworkTest(PQCLTestFramework):
         _, registration = self.new_registration(serviced)
         assert_raises_rpc_error(-1, "bad-proupatt-frozen", node0.protx, "pqcl_register", serviced.proTxHash,
                                 registration, serviced.keyOperator, self.fee_addr)
-        assert_raises_rpc_error(-8, "no key of this scheme to replace", serviced.get_node(self).pqcl, "authorize",
-                                registration)
+        assert_raises_rpc_error(-8, "no key of this scheme to replace", node0.protx, "pqcl_prepare_rotate",
+                                serviced.proTxHash, registration, self.fee_addr)
+        assert_raises_rpc_error(-8, "the masternode has no key of this scheme", node0.protx, "pqcl_prepare_exit",
+                                serviced.proTxHash, self.options.scheme, self.fee_addr)
         # One seat short of a quorum: the network said so itself, nobody took it away
         self.mine(2 * CYCLE)
         assert not node0.pqcl("status")["tipQuorum"]["valid"]
 
         self.log.info("The holder that is no longer a masternode leaves the same way, and is gone from the list")
-        leaving = departed.get_node(self).pqcl("exit", departed.proTxHash, keys[departed.proTxHash]["keyId"])
-        node0.protx("pqcl_register", departed.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr)
+        self.exit_key(departed.proTxHash, departed.get_node(self))
         self.mine_transactions()
         status = node0.pqcl("status")
         assert_equal((status["registeredKeys"], status["departedAttesters"]), (2, 0))

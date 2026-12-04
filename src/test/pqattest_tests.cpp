@@ -316,22 +316,26 @@ BOOST_AUTO_TEST_CASE(signed_messages_are_domain_separated)
     distinct(PopHash(c, b, key));
     distinct(PopHash(a, c, key));
     distinct(PopHash(a, b, other_key));
-    distinct(RotateHash(a, b, key.GetId(), 90, other_key, 500));
-    distinct(RotateHash(c, b, key.GetId(), 90, other_key, 500));
-    distinct(RotateHash(a, c, key.GetId(), 90, other_key, 500));
-    distinct(RotateHash(a, b, other_key.GetId(), 90, other_key, 500));
-    distinct(RotateHash(a, b, key.GetId(), 90, key, 500));
+    const uint256 inputs{TestHash(11)};
+    distinct(RotateHash(a, b, key.GetId(), 90, other_key, 500, inputs));
+    distinct(RotateHash(c, b, key.GetId(), 90, other_key, 500, inputs));
+    distinct(RotateHash(a, c, key.GetId(), 90, other_key, 500, inputs));
+    distinct(RotateHash(a, b, other_key.GetId(), 90, other_key, 500, inputs));
+    distinct(RotateHash(a, b, key.GetId(), 90, key, 500, inputs));
     // An authorisation by an attestation key is good until one height and for one thing
-    distinct(RotateHash(a, b, key.GetId(), 90, other_key, 501));
-    distinct(ExitHash(a, b, key.GetId(), 90, 500));
-    distinct(ExitHash(c, b, key.GetId(), 90, 500));
-    distinct(ExitHash(a, c, key.GetId(), 90, 500));
-    distinct(ExitHash(a, b, other_key.GetId(), 90, 500));
-    distinct(ExitHash(a, b, key.GetId(), 90, 501));
+    distinct(RotateHash(a, b, key.GetId(), 90, other_key, 501, inputs));
+    distinct(ExitHash(a, b, key.GetId(), 90, 500, inputs));
+    distinct(ExitHash(c, b, key.GetId(), 90, 500, inputs));
+    distinct(ExitHash(a, c, key.GetId(), 90, 500, inputs));
+    distinct(ExitHash(a, b, other_key.GetId(), 90, 500, inputs));
+    distinct(ExitHash(a, b, key.GetId(), 90, 501, inputs));
     // And for one tenure of the key in its slot: a key that comes back to a slot it left does
     // not answer for what it signed the time before
-    distinct(RotateHash(a, b, key.GetId(), 91, other_key, 500));
-    distinct(ExitHash(a, b, key.GetId(), 91, 500));
+    distinct(RotateHash(a, b, key.GetId(), 91, other_key, 500, inputs));
+    distinct(ExitHash(a, b, key.GetId(), 91, 500, inputs));
+    // And for one transaction: the inputs that pay for it
+    distinct(RotateHash(a, b, key.GetId(), 90, other_key, 500, TestHash(12)));
+    distinct(ExitHash(a, b, key.GetId(), 90, 500, TestHash(12)));
     distinct(DomainSignHash(a, "platform/vote", b, c));
     distinct(DomainSignHash(c, "platform/vote", b, c));
     distinct(DomainSignHash(a, "platform/votf", b, c));
@@ -346,8 +350,8 @@ BOOST_AUTO_TEST_CASE(signed_messages_are_domain_separated)
     xmss_pub[3] = 1;
     distinct(PopHash(a, b, CAttestationKey{2, 100, xmss_pub}));
     distinct(PopHash(a, b, CAttestationKey{2, 101, xmss_pub}));
-    distinct(RotateHash(a, b, key.GetId(), 90, CAttestationKey{2, 100, xmss_pub}, 500));
-    distinct(RotateHash(a, b, key.GetId(), 90, CAttestationKey{2, 101, xmss_pub}, 500));
+    distinct(RotateHash(a, b, key.GetId(), 90, CAttestationKey{2, 100, xmss_pub}, 500, inputs));
+    distinct(RotateHash(a, b, key.GetId(), 90, CAttestationKey{2, 101, xmss_pub}, 500, inputs));
 
     BOOST_CHECK(ChainId(Params().GetConsensus()) == Params().GenesisBlock().GetHash());
     const auto regtest{CreateChainParams(ArgsManager{}, ChainType::REGTEST)};
@@ -1221,12 +1225,6 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     // The operator's authorisation has no such fields: the payload is as long as it was
     BOOST_CHECK_EQUAL(Ser(payload).size(),
                       size_t{2 + 32 + 1 + 4 + 3 + mldsa65::PUBKEY_SIZE + 32 + 3 + mldsa65::SIG_SIZE + 1 + 4 + 1 + 96});
-    {
-        Authorization authorization{CProUpAttTx::AUTH_EXIT, 700, TestHash(64), 650, std::vector<uint8_t>(64, 1)};
-        const auto auth_bytes{Ser(authorization)};
-        BOOST_CHECK(Deserializes<Authorization>(auth_bytes));
-        BOOST_CHECK(!Deserializes<Authorization>(Span{auth_bytes}.first(auth_bytes.size() - 1)));
-    }
 
     Registration registration{payload.proTxHash, payload.key, payload.vchPopSig};
     const auto reg_bytes{Ser(registration)};
@@ -1369,6 +1367,8 @@ BOOST_AUTO_TEST_CASE(what_a_refused_update_costs_its_sender)
         SetTxPayload(mtx, payload);
         return CTransaction{mtx};
     };
+    // Every transaction that make_tx() makes spends the same input
+    const uint256 inputs_hash{GetTxPayload<CProUpAttTx>(make_tx(CProUpAttTx{}))->inputsHash};
     // A registration by the operator key, a replacement by the key in the slot, and its exit
     const auto by_operator = [&](const uint256& pro_tx, TestKey& key) {
         CProUpAttTx payload;
@@ -1388,8 +1388,8 @@ BOOST_AUTO_TEST_CASE(what_a_refused_update_costs_its_sender)
         payload.nAuthExpiry = expiry;
         payload.authKeyId = in_slot.registered.GetId();
         payload.nAuthSince = since;
-        payload.vchAuthSig = management(in_slot, RotateHash(chain_id, with_key, payload.authKeyId, since,
-                                                            successor.registered, expiry));
+        payload.inputsHash = inputs_hash;
+        payload.vchAuthSig = management(in_slot, payload.KeyAuthHash(chain_id));
         return payload;
     };
     const auto by_key = [&](int since) { return by_key_until(since, HEIGHT + 100); };
@@ -1401,7 +1401,8 @@ BOOST_AUTO_TEST_CASE(what_a_refused_update_costs_its_sender)
         payload.nAuthExpiry = HEIGHT + 100;
         payload.authKeyId = in_slot.registered.GetId();
         payload.nAuthSince = since;
-        payload.vchAuthSig = management(in_slot, ExitHash(chain_id, with_key, payload.authKeyId, since, HEIGHT + 100));
+        payload.inputsHash = inputs_hash;
+        payload.vchAuthSig = management(in_slot, payload.KeyAuthHash(chain_id));
         return payload;
     };
     const AttestationTxRules before_freeze{true, false};
@@ -1535,6 +1536,17 @@ BOOST_AUTO_TEST_CASE(what_a_refused_update_costs_its_sender)
     const CProUpAttTx exit{leaves(SINCE)};
     check(make_tx(exit), before_freeze, "ok", scored);
     check(make_tx(exit), frozen, "ok", scored);
+    // What a key authorises is one transaction: its authorisation names the inputs. Whoever
+    // puts it on a transaction of their own has a transaction nobody accepts.
+    for (const CProUpAttTx* const authorised : {&rotation, &exit}) {
+        CMutableTransaction mtx{make_tx(*authorised)};
+        mtx.vin[0].prevout = COutPoint{TestHash(82), 0};
+        CProUpAttTx copied{*authorised};
+        copied.inputsHash = CalcTxInputsHash(CTransaction{mtx});
+        SetTxPayload(mtx, copied);
+        check(CTransaction{mtx}, frozen, "bad-proupatt-auth", scored);
+        check(CTransaction{mtx}, frozen, "ok", scored, /*check_sigs=*/false);
+    }
     {
         CProUpAttTx changed{exit};
         changed.vchAuthSig = garbled(changed.vchAuthSig);

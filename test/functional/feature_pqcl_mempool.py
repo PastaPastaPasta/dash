@@ -59,20 +59,20 @@ class PQCLMempoolTest(PQCLTestFramework):
         return {key["scheme"]: (key["keyId"], key["registeredHeight"]) for key in keys}
 
     def draw(self, mn, frozen):
-        """One update about the masternode, as (kind, scheme, key id, arguments of "protx pqcl_register")."""
+        """One update about the masternode, as (kind, scheme, key id, what sends it)."""
         node0 = self.nodes[0]
         held = self.slots(mn)
         scheme = random.choice(SCHEMES)
         if scheme in held and random.random() < (0.2 if frozen else 0.35):
-            leaving = node0.pqcl("exit", mn.proTxHash, held[scheme][0])
-            return "exit", scheme, held[scheme][0], (leaving["registration"], leaving["authorization"])
+            return "exit", scheme, held[scheme][0], lambda: self.exit_key(mn.proTxHash, node0, scheme=scheme)
         if frozen and scheme not in held:
             scheme = next(iter(held))
         key = node0.pqcl("keygen", scheme, 10)
         registration = node0.pqcl("registration", mn.proTxHash, key["keyId"])["registration"]
         if frozen:
-            return "replacement", scheme, key["keyId"], (registration, node0.pqcl("authorize", registration))
-        return "registration", scheme, key["keyId"], (registration, mn.keyOperator)
+            return "replacement", scheme, key["keyId"], lambda: self.rotate_key(mn.proTxHash, registration, node0)
+        return "registration", scheme, key["keyId"], lambda: node0.protx("pqcl_register", mn.proTxHash, registration,
+                                                                         mn.keyOperator, self.fee_addr)
 
     def without_fee(self, tx_hex):
         """The same transaction with its fee added to its change. A block that holds it besides
@@ -133,13 +133,13 @@ class PQCLMempoolTest(PQCLTestFramework):
         pending = {}
         height = node0.getblockcount() + 1
         for _ in range(random.choice((2, 3))):
-            kind, scheme, key_id, args = self.draw(mn, frozen)
+            kind, scheme, key_id, send = self.draw(mn, frozen)
             if scheme in pending:
                 # The mempool does not hold two updates of one slot: a block would apply one of them
-                assert_raises_rpc_error(-26, "protx-dup", node0.protx, "pqcl_register", mn.proTxHash, *args, self.fee_addr)
+                assert_raises_rpc_error(-26, "protx-dup", send)
                 self.log.info("  %s of %s refused: its slot has a pending update", kind, scheme)
                 continue
-            txid = node0.protx("pqcl_register", mn.proTxHash, *args, self.fee_addr)
+            txid = send()
             assert_equal(node0.getmempoolentry(txid)["depends"], [])
             assert_equal(node0.pqcl("txstatus", txid)["status"], "pending")
             pending[scheme] = (txid, kind)
@@ -209,9 +209,8 @@ class PQCLMempoolTest(PQCLTestFramework):
         scheme, (old_key, _) = sorted(self.slots(mn).items())[0]
         new_key = node0.pqcl("keygen", scheme, 10)
         registration = node0.pqcl("registration", mn.proTxHash, new_key["keyId"])["registration"]
-        replacement = node0.protx("pqcl_register", mn.proTxHash, registration, node0.pqcl("authorize", registration), self.fee_addr)
-        leaving = node0.pqcl("exit", mn.proTxHash, old_key)
-        exit_hex = node0.protx("pqcl_register", mn.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr, False)
+        replacement = self.rotate_key(mn.proTxHash, registration, node0)
+        exit_hex = self.exit_key(mn.proTxHash, node0, scheme=scheme, submit=False)
         # The mempool has no place for it; a miner that takes it from elsewhere can mine it
         assert_equal(node0.testmempoolaccept([exit_hex])[0]["reject-reason"], "protx-dup")
         exit_hex = self.without_fee(exit_hex)

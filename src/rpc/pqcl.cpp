@@ -159,8 +159,7 @@ RPCHelpMan pqcl_help()
         "  keygen        - Generate an attestation key on this node\n"
         "  listkeys      - List the attestation keys of this node\n"
         "  registration  - Create the registration of a key for a masternode (proof of possession)\n"
-        "  authorize     - Sign the replacement of a registered key with the key it replaces\n"
-        "  exit          - Sign that a registered key leaves its slot\n"
+        "  authorize     - Sign a transaction that replaces a registered key or empties its slot, with that key\n"
         "  txstatus      - Whether an attestation key update took effect\n"
         "  quorum        - Show the attestation quorum of a height\n"
         "  getcert       - Return a ChainLock certificate\n"
@@ -414,27 +413,14 @@ std::shared_ptr<pqattest::SigningKey> EnsureKey(const NodeContext& node, const U
     return key;
 }
 
-//! Last block height an authorisation by an attestation key is good for
-int32_t ParseAuthExpiry(const NodeContext& node, const UniValue& param)
-{
-    const CBlockIndex* const tip{ActiveTip(node)};
-    const int tip_height{tip ? tip->nHeight : 0};
-    const int expiry{param.isNull() ? tip_height + 576 : param.getInt<int>()};
-    if (expiry <= tip_height || expiry > tip_height + CProUpAttTx::MAX_AUTH_VALIDITY) {
-        throw JSONRPCError(RPC_INVALID_PARAMETER,
-                           strprintf("expiry_height must be above the tip (%d) by at most %d blocks", tip_height,
-                                     CProUpAttTx::MAX_AUTH_VALIDITY));
-    }
-    return expiry;
-}
-
 RPCHelpMan pqcl_registration()
 {
     return RPCHelpMan{
         "pqcl registration",
         "Creates the registration of one of this node's attestation keys for a masternode: the key, the\n"
         "first block height it attests, and its proof of possession. The result goes to a wallet's\n"
-        "\"protx pqcl_register\", which pays for the transaction and has it authorised.\n"
+        "\"protx pqcl_register\" (authorised by the operator key) or \"protx pqcl_prepare_rotate\"\n"
+        "(authorised by the key it replaces), which pays for the transaction.\n"
         "The proof is signed by the key itself (ML-DSA) or by its management key (XMSS). Neither keeps\n"
         "state: the call can be repeated. A key sits in one slot at a time.\n",
         {
@@ -484,99 +470,80 @@ RPCHelpMan pqcl_authorize()
 {
     return RPCHelpMan{
         "pqcl authorize",
-        "Signs the replacement of a masternode's registered attestation key with the key it replaces, which\n"
-        "must be in this node's keystore. This is how a key is rotated once registration by operator key\n"
-        "is frozen. Pass the result to \"protx pqcl_register\" in place of the operator key.\n"
-        "An XMSS key signs this with its management key, which keeps no state.\n"
-        "The authorisation is good until a block height and for nothing else than this replacement; whoever\n"
-        "holds it can pay for the transaction.\n",
-        {
-            {"registration", RPCArg::Type::STR_HEX, RPCArg::Optional::NO,
-             "The registration of the new key, from \"pqcl registration\""},
-            {"expiry_height", RPCArg::Type::NUM, RPCArg::DefaultHint{"576 blocks above the tip"},
-             "Last block height the authorisation is good for"},
-        },
-        RPCResult{RPCResult::Type::STR_HEX, "", "The authorisation"},
-        RPCExamples{HelpExampleCli("pqcl", "authorize \"registration\"")},
-        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
-            const NodeContext& node{EnsureAnyNodeContext(request.context)};
-            const ChainstateManager& chainman{EnsureChainman(node)};
-            const auto registration{DecodeHex<pqattest::Registration>(request.params[0].get_str())};
-            if (!registration) throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "registration does not decode");
-            const auto dmn{TipList(node).GetListedMN(registration->proTxHash)};
-            if (!dmn) throw JSONRPCError(RPC_INVALID_PARAMETER, "masternode not found");
-            const auto* current{dmn->pdmnState->attKeys.Get(registration->key.SchemeByte())};
-            if (current == nullptr)
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "the masternode has no key of this scheme to replace");
-            const auto key{EnsureKeyStore(node).Get(current->GetId())};
-            if (!key)
-                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "the key to be replaced is not in this node's keystore");
-            pqattest::Authorization authorization;
-            authorization.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
-            authorization.expiryHeight = ParseAuthExpiry(node, request.params[1]);
-            authorization.keyId = current->GetId();
-            authorization.sinceHeight = dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte());
-            const uint256 rotate_hash{pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()),
-                                                           registration->proTxHash, authorization.keyId,
-                                                           authorization.sinceHeight, registration->key,
-                                                           authorization.expiryHeight)};
-            if (const auto error{key->SignManagement(rotate_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
-                throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
-            }
-            return EncodeHex(authorization);
-        },
-    };
-}
-
-RPCHelpMan pqcl_exit()
-{
-    return RPCHelpMan{
-        "pqcl exit",
-        "Signs, with a registered attestation key of this node, that the key leaves its masternode's slot.\n"
-        "From the freeze on the slot stays empty for good and the masternode is no longer selected for\n"
-        "attestation quorums of that scheme. Pass both results to \"protx pqcl_register\".\n"
+        "Signs, with the attestation key that a masternode has in a slot, a transaction that replaces that key\n"
+        "or empties the slot. The transaction comes from a wallet's \"protx pqcl_prepare_rotate\" or \"protx\n"
+        "pqcl_prepare_exit\"; the key must be in this node's keystore. This is how a key is rotated or leaves\n"
+        "once registration by operator key is frozen. Pass the result with the transaction to \"protx\n"
+        "pqcl_submit\" on that wallet.\n"
+        "The authorisation is for this transaction: it names the inputs that pay for it, the key that signs\n"
+        "and since when that key holds the slot, and the last block height it is good for.\n"
         "An XMSS key signs this with its management key, which keeps no state.\n",
         {
-            {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The masternode"},
-            {"keyId", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The key, as listed by \"pqcl listkeys\""},
-            {"expiry_height", RPCArg::Type::NUM, RPCArg::DefaultHint{"576 blocks above the tip"},
-             "Last block height the authorisation is good for"},
+            {"tx", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The prepared transaction"},
         },
         RPCResult{RPCResult::Type::OBJ,
                   "",
                   "",
                   {
-                      {RPCResult::Type::STR_HEX, "registration", "The key that leaves, in the form of a registration"},
                       {RPCResult::Type::STR_HEX, "authorization", "The authorisation"},
+                      {RPCResult::Type::STR, "type", "What was authorised: \"replacement\" or \"exit\""},
+                      {RPCResult::Type::STR_HEX, "proTxHash", "The masternode"},
+                      {RPCResult::Type::STR_HEX, "keyId", "The key that signed, which is the key in the slot"},
+                      {RPCResult::Type::STR_HEX, "newKeyId", /*optional=*/true, "The key that replaces it"},
+                      {RPCResult::Type::NUM, "expiryHeight", "Last block height the authorisation is good for"},
                   }},
-        RPCExamples{HelpExampleCli("pqcl", "exit \"proTxHash\" \"keyId\"")},
+        RPCExamples{HelpExampleCli("pqcl", "authorize \"tx\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
             const ChainstateManager& chainman{EnsureChainman(node)};
-            pqattest::Registration registration;
-            registration.proTxHash = ParseHashV(request.params[0], "proTxHash");
-            const auto key{EnsureKey(node, request.params[1])};
-            const auto dmn{TipList(node).GetListedMN(registration.proTxHash)};
-            if (!dmn) throw JSONRPCError(RPC_INVALID_PARAMETER, "masternode not found");
-            const auto* current{dmn->pdmnState->attKeys.Get(static_cast<uint8_t>(key->GetScheme()))};
-            if (current == nullptr || current->GetId() != key->GetId()) {
-                throw JSONRPCError(RPC_INVALID_PARAMETER, "the key is not registered for this masternode");
+            CMutableTransaction mtx;
+            if (!DecodeHexTx(mtx, request.params[0].get_str())) {
+                throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "TX decode failed");
             }
-            registration.key = *current;
-            pqattest::Authorization authorization;
-            authorization.authType = CProUpAttTx::AUTH_EXIT;
-            authorization.expiryHeight = ParseAuthExpiry(node, request.params[2]);
-            authorization.keyId = current->GetId();
-            authorization.sinceHeight = dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte());
-            const uint256 exit_hash{pqattest::ExitHash(pqattest::ChainId(chainman.GetConsensus()),
-                                                       registration.proTxHash, authorization.keyId,
-                                                       authorization.sinceHeight, authorization.expiryHeight)};
-            if (const auto error{key->SignManagement(exit_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
+            const CTransaction tx{mtx};
+            const auto payload{tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION ? GetTxPayload<CProUpAttTx>(tx)
+                                                                                    : std::nullopt};
+            if (!payload || payload->authType == CProUpAttTx::AUTH_OPERATOR) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "not an attestation key update that an attestation key authorises");
+            }
+            const bool is_exit{payload->authType == CProUpAttTx::AUTH_EXIT};
+            const auto dmn{TipList(node).GetListedMN(payload->proTxHash)};
+            if (!dmn) throw JSONRPCError(RPC_INVALID_PARAMETER, "masternode not found");
+            const uint8_t scheme{payload->key.SchemeByte()};
+            const auto* current{dmn->pdmnState->attKeys.Get(scheme)};
+            if (current == nullptr) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "the masternode has no key of this scheme");
+            }
+            // What consensus will ask of the transaction, asked before a key signs for it
+            if (current->GetId() != payload->authKeyId ||
+                dmn->pdmnState->attKeys.SinceHeight(scheme) != payload->nAuthSince) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "the transaction was prepared for another key in the slot, or for an earlier time "
+                                   "of this key in it; prepare it again");
+            }
+            if (is_exit && payload->key != *current) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "the key that leaves is not the key in the slot");
+            }
+            if (payload->inputsHash != CalcTxInputsHash(tx)) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER, "the transaction does not name its own inputs");
+            }
+            const auto key{EnsureKeyStore(node).Get(current->GetId())};
+            if (!key) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "the key in the slot is not in this node's keystore");
+            }
+            std::vector<uint8_t> sig;
+            const uint256 auth_hash{payload->KeyAuthHash(pqattest::ChainId(chainman.GetConsensus()))};
+            if (const auto error{key->SignManagement(auth_hash, sig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
             }
             UniValue ret{UniValue::VOBJ};
-            ret.pushKV("registration", EncodeHex(registration));
-            ret.pushKV("authorization", EncodeHex(authorization));
+            ret.pushKV("authorization", HexStr(sig));
+            ret.pushKV("type", is_exit ? "exit" : "replacement");
+            ret.pushKV("proTxHash", payload->proTxHash.ToString());
+            ret.pushKV("keyId", current->GetId().ToString());
+            if (!is_exit) ret.pushKV("newKeyId", payload->key.GetId().ToString());
+            ret.pushKV("expiryHeight", payload->nAuthExpiry);
             return ret;
         },
     };
@@ -947,7 +914,7 @@ std::optional<pqattest::CChainLockCert> ResolveProof(const NodeContext& node, co
 
 const CRPCCommand COMMANDS[]{
     {"evo", &pqcl_help},         {"evo", &pqcl_status},     {"evo", &pqcl_keygen},     {"evo", &pqcl_listkeys},
-    {"evo", &pqcl_registration}, {"evo", &pqcl_authorize},  {"evo", &pqcl_exit},       {"evo", &pqcl_quorum},
+    {"evo", &pqcl_registration}, {"evo", &pqcl_authorize},  {"evo", &pqcl_quorum},
     {"evo", &pqcl_getcert},      {"evo", &pqcl_verifycert}, {"evo", &pqcl_submitcert}, {"evo", &pqcl_sign},
     {"evo", &pqcl_verifysig},    {"evo", &pqcl_txstatus},
 };

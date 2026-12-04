@@ -150,7 +150,7 @@ bool CheckPayload(const CTransaction& tx, const std::optional<CProUpAttTx>& opt_
         // A signature that fails here fails on every node and on every branch: the proof of
         // possession is by the key in the transaction over nothing but the chain, the masternode
         // and that key, and an authorisation is by the key the transaction names, which is the
-        // key in the slot, over what the transaction says. Verifying one costs up to twelve
+        // key in the slot, over what the transaction says, its inputs among it. Verifying one costs up to twelve
         // million instructions, so whoever sends a bad one is treated as the base treats the
         // sender of a bad provider signature.
         const uint256 chain_id{ChainId(consensus_params)};
@@ -168,11 +168,7 @@ bool CheckPayload(const CTransaction& tx, const std::optional<CProUpAttTx>& opt_
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-sig");
             }
         } else {
-            const uint256 auth_hash{is_exit ? ExitHash(chain_id, opt_ptx->proTxHash, opt_ptx->authKeyId,
-                                                       opt_ptx->nAuthSince, opt_ptx->nAuthExpiry)
-                                            : RotateHash(chain_id, opt_ptx->proTxHash, opt_ptx->authKeyId,
-                                                         opt_ptx->nAuthSince, key, opt_ptx->nAuthExpiry)};
-            if (!VerifyManagement(*current, auth_hash, opt_ptx->vchAuthSig)) {
+            if (!VerifyManagement(*current, opt_ptx->KeyAuthHash(chain_id), opt_ptx->vchAuthSig)) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-proupatt-auth");
             }
         }

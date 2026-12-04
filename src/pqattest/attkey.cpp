@@ -221,18 +221,18 @@ uint256 PopHash(const uint256& chain_id, const uint256& pro_tx_hash, const CAtte
 }
 
 uint256 RotateHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& old_key_id, int32_t since_height,
-                   const CAttestationKey& new_key, int32_t expiry_height)
+                   const CAttestationKey& new_key, int32_t expiry_height, const uint256& inputs_hash)
 {
-    return (HashWriter{} << std::string_view{"DashPQCL/rotate/v1"} << chain_id << pro_tx_hash << old_key_id
-                         << since_height << new_key.GetId() << new_key.StartHeight() << expiry_height)
+    return (HashWriter{} << std::string_view{"DashPQCL/rotate/v2"} << chain_id << pro_tx_hash << old_key_id
+                         << since_height << new_key.GetId() << new_key.StartHeight() << expiry_height << inputs_hash)
         .GetHash();
 }
 
 uint256 ExitHash(const uint256& chain_id, const uint256& pro_tx_hash, const uint256& key_id, int32_t since_height,
-                 int32_t expiry_height)
+                 int32_t expiry_height, const uint256& inputs_hash)
 {
-    return (HashWriter{} << std::string_view{"DashPQCL/exit/v1"} << chain_id << pro_tx_hash << key_id << since_height
-                         << expiry_height)
+    return (HashWriter{} << std::string_view{"DashPQCL/exit/v2"} << chain_id << pro_tx_hash << key_id << since_height
+                         << expiry_height << inputs_hash)
         .GetHash();
 }
 

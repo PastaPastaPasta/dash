@@ -1122,13 +1122,12 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     const CBlockIndex* tip{m_active_chainstate.m_chain.Tip()};
     const bool attestation_update{tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION && tip != nullptr};
     if (attestation_update) {
-        // An authorisation by an attestation key and a proof of possession do not name the
-        // inputs of the transaction that carries them: a copy of an update with other inputs
-        // has valid signatures and another id. Its signatures cost this node up to twelve
-        // million instructions each, so they are verified last of all, in PolicyScriptChecks():
-        // after every rule that needs none, after the mempool was asked whether it has a place
-        // for the update, and after the input scripts. Whoever gets that far has a valid
-        // transaction but for these signatures, and pays for a failure with its connection.
+        // The signatures of an update cost this node up to twelve million instructions each,
+        // and anybody can make an update that is right in everything but them. So they are
+        // verified last of all, in PolicyScriptChecks(): after every rule that needs none,
+        // after the mempool was asked whether it has a place for the update, and after the
+        // input scripts. Whoever gets that far has a valid transaction but for these
+        // signatures, and pays for a failure with its connection.
         if (!pqattest::CheckProUpAttTx(tx, tip, *m_active_chainstate.Evo().dmnman, chainparams.GetConsensus(),
                                        {pqcl_stages.Active(next_height), pqcl_stages.Frozen(next_height)}, state,
                                        /*check_sigs=*/false)) {
