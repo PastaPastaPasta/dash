@@ -547,7 +547,7 @@ void NetInstantSend::Start()
     }
 
     // A masternode that went down inside the handover takes up again what it was signing for
-    BLSLocksChanged();
+    BLSLocksChanged(/*at_start=*/true);
     workThread = std::thread(&util::TraceThread, "isman", [this] { WorkThreadMain(); });
 }
 
@@ -968,7 +968,7 @@ int NetInstantSend::ChainLockHeightProvenByTip(const CBlockIndex& tip)
     return height;
 }
 
-llmq::BLSLocks NetInstantSend::UpdateBLSLocks()
+llmq::BLSLocks NetInstantSend::UpdateBLSLocks(const bool at_start)
 {
     AssertLockHeld(::cs_main);
     const CBlockIndex* const tip{m_chainman.ActiveTip()};
@@ -977,8 +977,10 @@ llmq::BLSLocks NetInstantSend::UpdateBLSLocks()
     if (last_bls_block != nullptr) {
         view.cut_before = m_is_manager.HasCutAt(last_bls_block->GetBlockHash());
         if (!view.cut_before) {
-            view.waited = m_is_manager.WaitedSince(last_bls_block->GetBlockHash(),
-                                                   tip->nHeight >= last_bls_block->nHeight + llmq::BLS_LOCKS_CUT_DEPTH);
+            // (a running node that connects these blocks in one step waits like any other: the
+            // block E - 1 among them can be seconds old)
+            const bool started_past_depth{at_start && tip->nHeight >= last_bls_block->nHeight + llmq::BLS_LOCKS_CUT_DEPTH};
+            view.waited = m_is_manager.WaitedSince(last_bls_block->GetBlockHash(), started_past_depth);
             view.highest_chainlock_height = m_chainlocks.GetHighestChainLockHeight();
             // A node that was not there for the ChainLock, or has restarted since, reads it
             // from its tip (only where that decides)
@@ -1009,7 +1011,7 @@ llmq::BLSLocks NetInstantSend::UpdateBLSLocks()
 //   limited number of sessions at a time like the rest of the queue.
 // - Back to BINDING (the named height was withdrawn, or a reorganisation went below the naming
 //   block): nothing is signed for any more.
-void NetInstantSend::BLSLocksChanged()
+void NetInstantSend::BLSLocksChanged(const bool at_start)
 {
     if (!llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) return;
     // (dormancy) while the deployment is not active at the tip nothing is looked at
@@ -1021,7 +1023,7 @@ void NetInstantSend::BLSLocksChanged()
     llmq::BLSLocks now;
     {
         LOCK(::cs_main);
-        now = UpdateBLSLocks();
+        now = UpdateBLSLocks(at_start);
         if (now != llmq::BLSLocks::BINDING) {
             const CBlockIndex* const tip{m_chainman.ActiveTip()};
             if (const auto exclusive_height{llmq::GetP384ExclusiveHeight(tip, m_chainman)}) {

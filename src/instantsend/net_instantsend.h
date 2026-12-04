@@ -157,14 +157,14 @@ private:
     //! Whether this node still takes the locks of BLS quorums (llmq::BLSLocks), from the tip,
     //! the ChainLocks it knows of and what it knows of its own cut. Where it finds the node
     //! past its cut for the first time, that is recorded.
-    llmq::BLSLocks UpdateBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    llmq::BLSLocks UpdateBLSLocks(bool at_start = false) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     //! The greatest height of a ChainLock that the coinbase of the tip proves: a block is
     //! valid only if what its coinbase says of the best ChainLocks is. -1 if none.
     int ChainLockHeightProvenByTip(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     //! (one read of the tip's block per tip)
     std::pair<uint256, int> m_proven_by_tip GUARDED_BY(::cs_main){uint256{}, -1};
     //! Looks whether that has changed, and does what follows a change: see the definition
-    void BLSLocksChanged() EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    void BLSLocksChanged(bool at_start = false) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     //! A transaction is to get the lock of the P-384 quorum. Only a masternode signs.
     void QueueRelock(const CTransaction& tx, RelockGroup group) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     /**
