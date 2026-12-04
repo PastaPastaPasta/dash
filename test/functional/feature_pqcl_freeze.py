@@ -252,7 +252,7 @@ class PQCLFreezeTest(PQCLTestFramework):
             summary.append(f"{holder.proTxHash[:8]}{'s' if holder.shares else ''}: {key_action or '-'} + {action or '-'}")
         node0.settxfee(0)
         txids = list(own.values()) + list(other.values())
-        assert_equal(sorted(node0.getrawmempool()), sorted(txids))
+        assert_equal(sorted(self.mempool(node0)), sorted(txids))
         # No transaction waits for another one: the fee decides where it goes in the block
         assert_equal([txid for txid in txids if node0.getmempoolentry(txid)["depends"]], [])
 
@@ -374,7 +374,7 @@ class PQCLFreezeTest(PQCLTestFramework):
         control = self.nodes[2]
         self.restart_node(2)
         assert_equal(control.getconnectioncount(), 0)
-        assert_equal(control.getrawmempool(), [])
+        assert_equal(self.mempool(control), [])
         connected = self.nodes[:2]
         self.unmet = {"operator_key", "voting_key", "revoke", "service", "share", "dissolve", "spend", "reuse"}
         own = other = overtaken = 0

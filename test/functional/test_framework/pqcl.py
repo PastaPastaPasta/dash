@@ -6,12 +6,14 @@
 
 import time
 
+from test_framework.authproxy import JSONRPCException
 from test_framework.messages import CInv, msg_inv
 from test_framework.p2p import P2PInterface
-from test_framework.test_framework import BitcoinTestFramework, DashTestFramework
+from test_framework.test_framework import BitcoinTestFramework, DashTestFramework, throttled
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 ZERO_SIG = "00" * 96
+TRANSACTION_MNHF_SIGNAL = 7
 
 
 class PQCLTestFramework(DashTestFramework):
@@ -49,6 +51,37 @@ class PQCLTestFramework(DashTestFramework):
                 node.syncwithvalidationinterfacequeue()
         return self.generate(miner or self.nodes[0], count, sync_fun=sync)
 
+    def mempool(self, node):
+        """The node's mempool without EHF signals. A signal that reaches a node after the block that
+        mined it stays in that node's mempool for good (feature_mnehf.py: "duplicate EHF signal"),
+        and the masternodes of every test make one for v24 when their first quorum is there."""
+        signals = self.__dict__.setdefault("ehf_signals", {})
+        txids = node.getrawmempool()
+        for txid in txids:
+            if txid not in signals:
+                try:
+                    signals[txid] = node.getrawtransaction(txid, True)["type"] == TRANSACTION_MNHF_SIGNAL
+                except JSONRPCException:
+                    pass  # mined since, on a node without a transaction index
+        return [txid for txid in txids if not signals.get(txid)]
+
+    def sync_mempools(self, nodes=None, *, wait=0.05, timeout=60, flush_scheduler=True, wait_func=None):
+        """sync_mempools() of the framework, over mempool()."""
+        nodes = nodes or self.nodes
+        wait_func = wait_func or throttled(lambda: self.bump_mocktime(3, nodes=nodes))
+
+        def synced():
+            pools = [set(self.mempool(node)) for node in nodes]
+            if pools.count(pools[0]) == len(pools):
+                return True
+            assert all(len(node.getpeerinfo()) for node in nodes)
+            wait_func()
+            return False
+        self.wait_until(synced, timeout=timeout, sleep=wait)
+        if flush_scheduler:
+            for node in nodes:
+                node.syncwithvalidationinterfacequeue()
+
     def connect_running(self, a, b):
         """connect_nodes() of the Dash framework talks to every masternode, also a stopped one."""
         BitcoinTestFramework.connect_nodes(self, a, b)
@@ -85,7 +118,7 @@ class PQCLTestFramework(DashTestFramework):
         are neither InstantSend-locked nor ten minutes old."""
         self.bump_mocktime(10 * 60 + 1, nodes=nodes)
         block_hash = self.mine(1, nodes)[0]
-        assert_equal(self.nodes[0].getrawmempool(), [])
+        assert_equal(self.mempool(self.nodes[0]), [])
         return block_hash
 
     def key_dir(self, node, key_id):

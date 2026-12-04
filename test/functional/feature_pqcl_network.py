@@ -318,7 +318,7 @@ class PQCLNetworkTest(PQCLTestFramework):
             registrations.append(node0.protx("pqcl_register", mn.proTxHash, registration, mn.keyOperator, self.fee_addr))
         self.bump_mocktime(10 * 60 + 1, nodes=[node0])
         abandoned = self.generate(node0, 1, sync_fun=self.no_op)[0]
-        assert_equal(node0.getrawmempool(), [])
+        assert_equal(self.mempool(node0), [])
         assert_equal(node0.pqcl("status")["registeredKeys"], len(self.mninfo))
         for mn in self.mninfo:
             assert_equal(self.registered_key(mn)["keyId"], keys[mn.proTxHash]["keyId"])
@@ -630,7 +630,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         other_scheme = "xmss" if self.options.scheme == "mldsa65" else "mldsa65"
         other_key = rotating.get_node(self).pqcl("keygen", other_scheme, 10)
         other_registration = rotating.get_node(self).pqcl("registration", rotating.proTxHash, other_key["keyId"])["registration"]
-        this_slot = node0.getrawmempool()
+        this_slot = self.mempool(node0)
         assert_equal(len(this_slot), 1)
         other_slot = node0.protx("pqcl_register", rotating.proTxHash, other_registration, rotating.keyOperator,
                                  self.fee_addr)
@@ -864,7 +864,7 @@ class PQCLNetworkTest(PQCLTestFramework):
             with node.assert_debug_log(["bad-proupatt-auth"]):
                 sender.send_message(msg_tx(tx_from_hex(copy_hex)))
                 sender.wait_for_disconnect()
-            assert_equal(node.getrawmempool(), [])
+            assert_equal(self.mempool(node), [])
         rotation = node0.sendrawtransaction(rotation_hex)
         self.sync_mempools([node0, plain])
         # While it waits, the slot's place in the mempool is taken. That is found before a
@@ -899,11 +899,11 @@ class PQCLNetworkTest(PQCLTestFramework):
         plain.invalidateblock(rotation_block)
         # The exit names a key that is not in the slot on this tip. It goes, and the rotation
         # that the block had comes back: one place per slot, and it is the rotation's.
-        assert_equal(plain.getrawmempool(), [rotation])
+        assert_equal(self.mempool(plain), [rotation])
         # The fork block was a tip on the node's way: with the block back, the exit is too
         plain.reconsiderblock(rotation_block)
         assert_equal(plain.getbestblockhash(), rotation_block)
-        assert_equal(plain.getrawmempool(), [exit_tx])
+        assert_equal(self.mempool(plain), [exit_tx])
         assert exit_tx in node0.getrawmempool()
         plain.setnetworkactive(True)
         for i in range(len(self.nodes)):

@@ -104,10 +104,10 @@ class PQCLMempoolTest(PQCLTestFramework):
         updates = [tx for tx in block.vtx[1:] if tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION]
         assert_equal(len(block.vtx), 1 + len(head) + len(updates))
         assert_equal(sorted(tx.hash for tx in updates), sorted(expected))
-        assert_equal(node0.getrawmempool(), [])
+        assert_equal(self.mempool(node0), [])
 
         node0.invalidateblock(mined)
-        assert_equal(sorted(node0.getrawmempool()), sorted(expected))
+        assert_equal(sorted(self.mempool(node0)), sorted(expected))
         reordered = updates[:]
         while len(reordered) > 1 and reordered == updates:
             random.shuffle(reordered)
@@ -117,7 +117,7 @@ class PQCLMempoolTest(PQCLTestFramework):
         block.solve()
         assert_equal(node0.submitblock(block.serialize().hex()), None)
         assert_equal(node0.getbestblockhash(), block.hash)
-        assert_equal(node0.getrawmempool(), [])
+        assert_equal(self.mempool(node0), [])
         self.log.info("  mined as %s, kept as %s", [tx.hash[:8] for tx in updates], [tx.hash[:8] for tx in reordered])
 
         node0.setnetworkactive(True)
@@ -157,7 +157,7 @@ class PQCLMempoolTest(PQCLTestFramework):
             for txid, kind in pending.values():
                 status = node.pqcl("txstatus", txid, block_hash)
                 assert_equal((kind, status["status"], status["height"]), (kind, "applied", height))
-            assert_equal(node.getrawmempool(), [])
+            assert_equal(self.mempool(node), [])
         return len(pending)
 
     def run_test(self):

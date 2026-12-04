@@ -120,7 +120,7 @@ class PQCLSchemesTest(PQCLTestFramework):
         with node0.assert_debug_log(["bad-proupatt-scheme"]):
             sender.send_message(msg_tx(tx_from_hex(xmss_tx)))
             sender.sync_with_ping()
-        assert_equal(node0.getrawmempool(), [])
+        assert_equal(self.mempool(node0), [])
         node0.disconnect_p2ps()
         tip = node0.getbestblockhash()
         mined = self.generate(node0, 1, sync_fun=self.no_op)[0]

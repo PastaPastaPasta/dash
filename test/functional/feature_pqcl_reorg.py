@@ -115,7 +115,7 @@ class PQCLReorgTest(PQCLTestFramework):
         for height in range(1, builder.getblockcount() + 1):
             fresh.submitblock(builder.getblock(builder.getblockhash(height), 0))
         assert_equal(fresh.getbestblockhash(), builder.getbestblockhash())
-        assert_equal(fresh.getrawmempool(), [])
+        assert_equal(self.mempool(fresh), [])
         return fresh
 
     def reorganise(self, fork_height, new_height, expected, include=None):
@@ -129,8 +129,9 @@ class PQCLReorgTest(PQCLTestFramework):
         assert_greater_than(new_height, old_height)
         assert_greater_than(old_height, fork_height)
         # Parents ahead of their children
-        waiting = sorted(node0.getrawmempool(True).items(), key=lambda item: item[1]["ancestorcount"])
-        waiting = [node0.getrawtransaction(txid) for txid, _ in waiting]
+        entries = node0.getrawmempool(True)
+        waiting = sorted(self.mempool(node0), key=lambda txid: entries[txid]["ancestorcount"])
+        waiting = [node0.getrawtransaction(txid) for txid in waiting]
         disconnected = []
         for height in range(fork_height + 1, old_height + 1):
             disconnected += self.transactions(node0, node0.getblockhash(height))
@@ -144,13 +145,13 @@ class PQCLReorgTest(PQCLTestFramework):
         # held. A miner takes a transaction that is not InstantSend-locked once it is ten
         # minutes old: its blocks are empty but for the one that is to hold what `include` names.
         self.restart_node(2, extra_args=self.extra_args[2] + ["-persistmempool=0"])
-        assert_equal(builder.getrawmempool(), [])
+        assert_equal(self.mempool(builder), [])
         self.bump_mocktime(1, nodes=self.nodes[:3])
         builder.invalidateblock(builder.getblockhash(fork_height + 1))
         branch = []
         for height in range(fork_height + 1, new_height + 1):
             if height in include:
-                assert_equal(sorted(builder.getrawmempool()), sorted(include[height]))
+                assert_equal(sorted(self.mempool(builder)), sorted(include[height]))
                 self.bump_mocktime(10 * 60 + 1, nodes=self.nodes[:3])
             branch += self.generate(builder, 1, sync_fun=self.no_op)
             assert_equal(len(self.transactions(builder, branch[-1])), len(include.get(height, [])))
@@ -190,9 +191,9 @@ class PQCLReorgTest(PQCLTestFramework):
                 offered.remove(tx_hex)
                 accepted = True
                 break
-        reference = sorted(fresh.getrawmempool())
+        reference = sorted(self.mempool(fresh))
         for node in (node0, follower):
-            assert_equal(sorted(node.getrawmempool()), reference)
+            assert_equal(sorted(self.mempool(node)), reference)
         assert_equal(sorted(txid for txid in reference if txid in self.updates), sorted(expected))
         self.log.info("  %d -> %d over %d: %d transactions wait, %d of them updates", old_height, new_height, fork_height,
                       len(reference), len(expected))
@@ -222,7 +223,7 @@ class PQCLReorgTest(PQCLTestFramework):
 
         def confirm():
             block_hash = self.confirm()
-            assert_equal(node0.getrawmempool(), [])
+            assert_equal(self.mempool(node0), [])
             return block_hash
 
         self.log.info("A registration that waits below the activation, over a branch from further below")
