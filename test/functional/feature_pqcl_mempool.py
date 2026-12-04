@@ -16,14 +16,17 @@ the masternode's two slots. They are sent through the mempool. Then:
 - every transaction of that block took effect: the key is in its slot since
   that block, or the slot is empty, on the node that built the block and on a
   node that was handed it. `pqcl txstatus` says "applied" for each;
-- a block that is disconnected hands its updates back to the mempool.
+- a block that is disconnected hands its updates back to the mempool;
+- a block that is built by hand can hold what the mempool would not: behind a
+  replacement, the exit of the key it replaced. The block is valid, the exit
+  changes nothing, and `pqcl txstatus` says "ignored".
 
 The draw follows the test framework's --randomseed.
 """
 
 import random
 
-from test_framework.messages import CBlock, from_hex
+from test_framework.messages import CBlock, COIN, from_hex, tx_from_hex
 from test_framework.pqcl import PQCLTestFramework
 from test_framework.util import assert_equal, assert_greater_than, assert_raises_rpc_error
 
@@ -71,9 +74,24 @@ class PQCLMempoolTest(PQCLTestFramework):
             return "replacement", scheme, key["keyId"], (registration, node0.pqcl("authorize", registration))
         return "registration", scheme, key["keyId"], (registration, mn.keyOperator)
 
-    def mine_in_two_orders(self, expected):
+    def without_fee(self, tx_hex):
+        """The same transaction with its fee added to its change. A block that holds it besides
+        the miner's own then owes its payees exactly what the miner's block does."""
+        node0 = self.nodes[0]
+        tx = tx_from_hex(tx_hex)
+        fee = sum(int(node0.gettxout(f"{txin.prevout.hash:064x}", txin.prevout.n)["value"] * COIN) for txin in tx.vin)
+        fee -= sum(txout.nValue for txout in tx.vout)
+        tx.vout[0].nValue += fee
+        for txin in tx.vin:
+            txin.scriptSig = b""
+        signed = node0.signrawtransactionwithwallet(tx.serialize().hex())
+        assert signed["complete"]
+        return signed["hex"]
+
+    def mine_in_two_orders(self, expected, behind=()):
         """Mine the mempool on node 0, cut off. Then take that block back and hand node 0 the same
-        block with its updates in another order. Returns the hash of the block that stays."""
+        block with its updates in another order, followed by the transactions `behind` (hex),
+        which no mempool has. Returns the hash of the block that stays."""
         node0 = self.nodes[0]
         self.isolate_node(0)
         # A miner takes a transaction that is not InstantSend-locked once it is ten minutes old
@@ -93,7 +111,7 @@ class PQCLMempoolTest(PQCLTestFramework):
         reordered = updates[:]
         while len(reordered) > 1 and reordered == updates:
             random.shuffle(reordered)
-        block.vtx = [block.vtx[0]] + head + reordered
+        block.vtx = [block.vtx[0]] + head + reordered + [tx_from_hex(tx_hex) for tx_hex in behind]
         block.hashMerkleRoot = block.calc_merkle_root()
         block.nTime += 1
         block.solve()
@@ -185,6 +203,26 @@ class PQCLMempoolTest(PQCLTestFramework):
             applied += self.round(mn, frozen=True)
         self.log.info("%d updates mined, each in two orders, each applied", applied)
         assert_greater_than(applied, 2 * ROUNDS)
+
+        self.log.info("A block built by hand: behind a replacement, the exit of the key it replaced")
+        mn = next(mn for mn in self.mninfo if self.slots(mn))
+        scheme, (old_key, _) = sorted(self.slots(mn).items())[0]
+        new_key = node0.pqcl("keygen", scheme, 10)
+        registration = node0.pqcl("registration", mn.proTxHash, new_key["keyId"])["registration"]
+        replacement = node0.protx("pqcl_register", mn.proTxHash, registration, node0.pqcl("authorize", registration), self.fee_addr)
+        leaving = node0.pqcl("exit", mn.proTxHash, old_key)
+        exit_hex = node0.protx("pqcl_register", mn.proTxHash, leaving["registration"], leaving["authorization"], self.fee_addr, False)
+        # The mempool has no place for it; a miner that takes it from elsewhere can mine it
+        assert_equal(node0.testmempoolaccept([exit_hex])[0]["reject-reason"], "protx-dup")
+        exit_hex = self.without_fee(exit_hex)
+        exit_tx = tx_from_hex(exit_hex).rehash()
+        self.sync_mempools()
+        block_hash = self.mine_in_two_orders([replacement], behind=[exit_hex])
+        assert exit_tx in node0.getblock(block_hash)["tx"]
+        for node in (node0, self.nodes[1]):
+            assert_equal(self.slots(mn, node)[scheme], (new_key["keyId"], node0.getblockcount()))
+            assert_equal(node.pqcl("txstatus", replacement, block_hash)["status"], "applied")
+            assert_equal(node.pqcl("txstatus", exit_tx, block_hash)["status"], "ignored")
 
 
 if __name__ == '__main__':

@@ -293,6 +293,8 @@ class PQCLSignerTest(PQCLTestFramework):
         self.sync_blocks([node, node0])
         self.bump_mocktime(SPACING, nodes=[n for n in self.nodes if n.index != feeder.index])
         self.generate(node0, 1, sync_fun=lambda: self.sync_blocks([node, node0]))
+        # What the signer says of this tip, not of an earlier one
+        self.wait_until(lambda: node.pqcl("status")["signerHeight"] == node.getblockcount(), timeout=30)
         assert "waiting for 2 outbound peers" in node.pqcl("status")["signer"]
         assert "floor" not in self.key_info(restored, node=node)
         # A third makes two that say where the network is

@@ -43,6 +43,7 @@ from test_framework.messages import (
     ser_uint256,
     tx_from_hex,
 )
+from test_framework.key import ORDER as SECP256K1_ORDER
 from test_framework.p2p import P2PInterface
 from test_framework.pqcl import PQCLTestFramework, ZERO_SIG
 from test_framework.util import (
@@ -184,6 +185,37 @@ class PQCLNetworkTest(PQCLTestFramework):
                 sender.wait_for_disconnect()
         assert relayer.is_connected
         node.disconnect_p2ps()
+
+    def with_broken_signatures(self, node, tx_hex, registration, authorization):
+        tx = tx_from_hex(tx_hex)
+        payload = bytearray(tx.vExtraPayload)
+        for signed in (registration, authorization):
+            sig = bytes.fromhex(signed)[-self.management_sig_size:]
+            payload[payload.index(sig) + self.management_sig_size // 2] ^= 1
+        tx.vExtraPayload = bytes(payload)
+        for vin in tx.vin:
+            vin.scriptSig = b""
+        signed = node.signrawtransactionwithwallet(tx.serialize().hex())
+        assert signed["complete"]
+        return signed["hex"]
+
+    def with_high_s(self, tx_hex):
+        """The same transaction with the other of the two ECDSA signatures (r, s) and (r, n - s) on
+        its first input: valid in a block, not relayed."""
+        tx = tx_from_hex(tx_hex)
+        script_sig = bytes(tx.vin[0].scriptSig)
+        sig, rest = script_sig[1:1 + script_sig[0]], script_sig[1 + script_sig[0]:]
+        # DER: 0x30 length 0x02 length r 0x02 length s, then the hash type
+        s_at = 4 + sig[3] + 2
+        s = int.from_bytes(sig[s_at:s_at + sig[s_at - 1]], "big")
+        assert s <= SECP256K1_ORDER // 2
+        high = (SECP256K1_ORDER - s).to_bytes(32, "big")
+        if high[0] & 0x80:
+            high = b"\x00" + high
+        body = sig[2:4 + sig[3]] + bytes([2, len(high)]) + high
+        der = bytes([0x30, len(body)]) + body + sig[-1:]
+        tx.vin[0].scriptSig = bytes([len(der)]) + der + rest
+        return tx.serialize().hex()
 
     def run_test(self):
         self.management_sig_size = 16224 if self.options.scheme == "xmss" else 3309
@@ -656,7 +688,36 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert node0.testmempoolaccept([rotation_hex])[0]["allowed"]
         self.check_scores(node0, rotation_hex, frozen_registration, authorization)
 
+        # The signatures of an update are the last thing a node verifies. A transaction that is
+        # not relayed for its input script is refused for that, whatever its other signatures
+        # are, and without their having been looked at: its sender is not scored for them.
+        not_relayed = self.with_high_s(rotation_hex)
+        broken_not_relayed = self.with_high_s(self.with_broken_signatures(node0, rotation_hex, frozen_registration, authorization))
+        for tx_hex in (not_relayed, broken_not_relayed):
+            assert node0.testmempoolaccept([tx_hex])[0]["reject-reason"].startswith("non-mandatory-script-verify-flag")
+        sender = node0.add_p2p_connection(P2PInterface())
+        with node0.assert_debug_log(["non-mandatory-script-verify-flag"], unexpected_msgs=["Misbehaving", "bad-proupatt"]):
+            sender.send_message(msg_tx(tx_from_hex(broken_not_relayed)))
+            sender.sync_with_ping()
+        assert sender.is_connected
+        node0.disconnect_p2ps()
+
         rotation = node0.sendrawtransaction(rotation_hex)
+        # An authorisation and a proof of possession do not name the inputs that pay for them:
+        # anybody can send the pending update again on other inputs, under another id. Its
+        # slot's place in the mempool is taken, and that is found before a signature is looked
+        # at: with both signatures broken the answer is the same, and it costs the sender nothing.
+        copy_hex = node0.protx("pqcl_register", second.proTxHash, frozen_registration, authorization, self.fee_addr, False)
+        assert tx_from_hex(copy_hex).vin[0].prevout.hash != tx_from_hex(rotation_hex).vin[0].prevout.hash
+        broken_copy = self.with_broken_signatures(node0, copy_hex, frozen_registration, authorization)
+        for tx_hex in (copy_hex, broken_copy):
+            assert_equal(node0.testmempoolaccept([tx_hex])[0]["reject-reason"], "protx-dup")
+        sender = node0.add_p2p_connection(P2PInterface())
+        with node0.assert_debug_log(["protx-dup"], unexpected_msgs=["Misbehaving", "bad-proupatt"]):
+            sender.send_message(msg_tx(tx_from_hex(broken_copy)))
+            sender.sync_with_ping()
+        assert sender.is_connected
+        node0.disconnect_p2ps()
         rotation_block = self.mine_transactions()
         assert_equal(self.registered_key(second)["keyId"], frozen_key["keyId"])
         keys[second.proTxHash] = frozen_key
