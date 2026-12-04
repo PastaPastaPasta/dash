@@ -328,10 +328,27 @@ class PQCLFreezeTest(PQCLTestFramework):
         for holder, height in zip([kept] + voided, (FREEZE_HEIGHT - CONTEST_WINDOW - 1, FREEZE_HEIGHT - CONTEST_WINDOW,
                                                     FREEZE_HEIGHT - 1)):
             self.mine_to(height - 1)
+            waiting = None
+            if height == FREEZE_HEIGHT - 1:
+                # The exit of a key that entered in the window is good for this block, which
+                # empties the slot ahead of the freeze. A miner that leaves it out leaves it
+                # for the freeze block, where it would be mined for nothing.
+                in_window = voided[0]
+                leaving = node0.pqcl("exit", in_window.proTxHash, new_keys[in_window.proTxHash])
+                waiting = node0.protx("pqcl_register", in_window.proTxHash, leaving["registration"], leaving["authorization"],
+                                      self.fee_addr)
+                node0.prioritisetransaction(waiting, -COIN)
+                self.sync_mempools()
             new_keys[holder.proTxHash], registration = self.new_key(holder)
             node0.protx("pqcl_register", holder.proTxHash, registration, holder.operator["secret"], self.fee_addr)
             self.mine_transactions()
             assert_equal(node0.getblockcount(), height)
+            if waiting is not None:
+                # No mempool keeps it for the freeze block, and none takes it again
+                for node in self.nodes:
+                    assert waiting not in node.getrawmempool()
+                assert_raises_rpc_error(-26, "proupatt-slot-voided-at-freeze", node0.protx, "pqcl_register", in_window.proTxHash,
+                                        leaving["registration"], leaving["authorization"], self.fee_addr)
             state = node0.protx("info", holder.proTxHash)["state"]
             assert_equal([(key["keyId"], key["registeredHeight"]) for key in state["attestationKeys"]],
                          [(new_keys[holder.proTxHash], height)])

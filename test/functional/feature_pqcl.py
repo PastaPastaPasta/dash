@@ -35,6 +35,7 @@ from test_framework.messages import (
     msg_pqclatt,
     msg_pqclcert,
 )
+from test_framework.authproxy import JSONRPCException
 from test_framework.p2p import P2PInterface
 from test_framework.pqcl import PQCLTestFramework, ZERO_SIG
 from test_framework.util import (
@@ -69,6 +70,20 @@ class CollectingPeer(P2PInterface):
 class PQCLTest(PQCLTestFramework):
     CYCLE = CYCLE
 
+    def cut_off(self, nodes):
+        """setnetworkactive(False) returns before the connections are closed, and a block mined
+        in between still goes out over them."""
+        for node in nodes:
+            node.setnetworkactive(False)
+        for node in nodes:
+            self.wait_until(lambda: node.getconnectioncount() == 0)
+
+    def has_cert(self, node, height):
+        try:
+            return node.pqcl("getcert")["height"] >= height
+        except JSONRPCException:
+            return False
+
     def certificate_from_signers(self, block_hash, signers):
         """What any node can do with a threshold of attestations: ask each signer for its
         attestation of the block and put them together. The signers are cut off from the network
@@ -88,7 +103,7 @@ class PQCLTest(PQCLTestFramework):
             peer.wait_until(lambda: any(att.inv_id() == wanted.inv_id() for att in peer.attestations))
             sigs[order.index(mn.proTxHash)] = next(att.sig for att in peer.attestations if att.inv_id() == wanted.inv_id())
             node.disconnect_p2ps()
-            node.setnetworkactive(False)
+            self.cut_off([node])
         for index in sorted(sigs):
             cert.signers[index] = True
             cert.sigs.append(sigs[index])
@@ -312,8 +327,7 @@ class PQCLTest(PQCLTestFramework):
         # from seeing each other's attestations and are shown the other branch in time.
         plain = self.plain_node()
         signers = self.mninfo[:THRESHOLD]
-        for node in self.nodes:
-            node.setnetworkactive(False)
+        self.cut_off(self.nodes)
         for mn in signers:
             force_finish_mnsync(mn.get_node(self))
         self.bump_mocktime(1)
@@ -347,7 +361,7 @@ class PQCLTest(PQCLTestFramework):
         self.stop_node(late_mn.nodeIdx)
         self.start_masternode(late_mn)
         late = late_mn.get_node(self)
-        late.setnetworkactive(False)
+        self.cut_off([late])
         force_finish_mnsync(late)
         assert_equal(late.pqcl("getcert")["blockHash"], branch[1])
         assert_equal(late.getbestchainlock()["blockhash"], branch[1])
@@ -530,6 +544,24 @@ class PQCLTest(PQCLTestFramework):
         else:
             assert_raises_rpc_error(-5, "no stateless attestation key", signer.get_node(self).pqcl, "sign",
                                     "platform/vote", request_id, msg_hash)
+
+        self.log.info("A stored certificate is the lock under the parameters it was verified under, and under no others")
+        plain = self.plain_node()
+        stored = plain.pqcl("getcert")
+        assert_equal(stored["blockHash"], node0.pqcl("getcert")["blockHash"])
+        args = self.extra_args[plain.index]
+        other_threshold = [arg.replace(f":{QUORUM_SIZE}:{THRESHOLD}:", f":{QUORUM_SIZE}:{THRESHOLD - 1}:") for arg in args]
+        assert other_threshold != args
+        self.stop_node(plain.index)
+        with plain.assert_debug_log(["the stored certificates were verified under other parameters"]):
+            self.start_node(plain.index, extra_args=other_threshold)
+            assert_raises_rpc_error(-1, "No certificate found", plain.pqcl, "getcert")
+        # Back under the chain's parameters it has none to load, and takes the network's
+        self.restart_node(plain.index, extra_args=args)
+        assert_raises_rpc_error(-1, "No certificate found", plain.pqcl, "getcert")
+        force_finish_mnsync(plain)
+        self.connect_running(plain.index, 0)
+        self.wait_until(lambda: self.has_cert(plain, stored["height"]), timeout=30)
 
 
 if __name__ == '__main__':

@@ -13,6 +13,11 @@ One run per signature scheme (--scheme=mldsa65 or --scheme=xmss):
 - a member started from a copy of its whole data directory does not take the
   tip of that copy for the network's: it sets its floor once it has caught up,
   above everything it attested since the copy was made;
+- nor does it take one peer's word for where the network is: a single peer
+  that feeds it a recent-looking chain of its own gets no floor out of it;
+- a member whose clock jumps by more than a cycle of blocks was not running in
+  between (a machine put back to a snapshot): it forgets its floor and waits
+  for a new one, as after a restart;
 - a second node that runs with a copy of a member's key is found out when what
   it attested arrives, and the key stops attesting there.
 """
@@ -89,11 +94,11 @@ class PQCLSignerTest(PQCLTestFramework):
         key_id = key_id or self.registered_key(mn)["keyId"]
         return next(key for key in (node or mn.get_node(self)).pqcl("listkeys") if key["keyId"] == key_id)
 
-    def restart_member(self, mn, before_start=None, connect=True):
+    def restart_member(self, mn, before_start=None, connect=True, extra_args=None):
         self.stop_node(mn.nodeIdx)
         if before_start:
             before_start()
-        self.start_masternode(mn)
+        self.start_masternode(mn, extra_args=extra_args)
         node = mn.get_node(self)
         force_finish_mnsync(node)
         if connect:
@@ -241,6 +246,104 @@ class PQCLSignerTest(PQCLTestFramework):
         assert_greater_than(copy_height + 1, info["highestAttestedHeight"])
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
 
+        self.log.info("Put back on the copy again, it is fed a chain by the one peer it has")
+        # The peer builds on the copy's tip, with block times that reach the present: to the
+        # member that chain is recent, and it is all the member is told. Two peers of its own
+        # choosing have to say where the network is before the member believes it.
+        for _ in range(3 * CYCLE):
+            if self.key_info(restored)["highestAttestedHeight"] > info["floor"]:
+                break
+            self.mine(1)
+        attested_since_copy = max(attested_since_copy, self.key_info(restored)["highestAttestedHeight"])
+        network_tip = node0.getblockcount()
+        # The peer is a node on the same copy, without the key: it knows of no later certificate
+        # that would keep it from building there
+        feeder_mn = next(mn for mn in self.mninfo if mn not in seated)
+        feeder = feeder_mn.get_node(self)
+        feeder_datadir = feeder.datadir_path / self.chain
+        feeder_own = feeder.datadir_path / "own"
+        self.stop_node(feeder.index)
+        self.stop_node(restored.nodeIdx)
+        feeder_datadir.rename(feeder_own)
+        shutil.copytree(backup, feeder_datadir)
+        shutil.rmtree(feeder_datadir / "pqcl" / "keys")
+        shutil.rmtree(datadir)
+        shutil.copytree(backup, datadir)
+        self.start_node(feeder.index)
+        assert_equal(feeder.getblockcount(), copy_height)
+        fed = 2 * CYCLE
+        self.generate(feeder, fed, sync_fun=self.no_op)
+        node = self.restart_member(restored, connect=False, extra_args=["-pqclfloorpeers=2"])
+        self.connect_running(restored.nodeIdx, feeder.index)
+        self.sync_blocks([node, feeder])
+        assert_equal(node.getblockcount(), copy_height + fed)
+        assert_greater_than(network_tip, copy_height + fed + CYCLE)
+        # More blocks from the peer: the member has a recent tip and one peer that vouches for it
+        for _ in range(CYCLE + 2):
+            self.bump_mocktime(1, nodes=[node, feeder])
+            self.generate(feeder, 1, sync_fun=lambda: self.sync_blocks([node, feeder]))
+        self.wait_until(lambda: "waiting for 2 outbound peers" in node.pqcl("status").get("signer", ""), timeout=30)
+        assert "(1 have" in node.pqcl("status")["signer"]
+        fed_info = self.key_info(restored, node=node)
+        assert "floor" not in fed_info, fed_info
+        assert_greater_than(copy_height + 1, fed_info["highestAttestedHeight"])
+        # A second peer, which has the network's chain: the member follows it. The first peer has
+        # announced nothing of that chain, so it is one peer again, and still no floor.
+        self.connect_running(restored.nodeIdx, 0)
+        self.sync_blocks([node, node0])
+        self.bump_mocktime(SPACING, nodes=[n for n in self.nodes if n.index != feeder.index])
+        self.generate(node0, 1, sync_fun=lambda: self.sync_blocks([node, node0]))
+        assert "waiting for 2 outbound peers" in node.pqcl("status")["signer"]
+        assert "floor" not in self.key_info(restored, node=node)
+        # A third makes two that say where the network is
+        self.stop_node(feeder.index)
+        shutil.rmtree(feeder_datadir)
+        feeder_own.rename(feeder_datadir)
+        self.start_masternode(feeder_mn)
+        for other in (0, self.plain.index):
+            self.connect_running(feeder.index, other)
+        self.connect_running(restored.nodeIdx, self.plain.index)
+        self.sync_blocks()
+        self.bump_mocktime(SPACING)
+        self.generate(node0, 1, sync_fun=self.sync_blocks)
+        info = self.wait_for_floor(restored)
+        assert_greater_than(info["floor"], attested_since_copy)
+        assert_greater_than(copy_height + 1, info["highestAttestedHeight"])
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
+        self.log.info("A member's clock jumps by more than a cycle of blocks: it was not running in between")
+        # A machine put back to a snapshot, memory and disk: the process goes on where the
+        # snapshot was taken, with the journal and the floor of that moment, and nothing in it
+        # says so until its clock is put right. Here the member's clock stands still and its
+        # network is off while the others go on; then the clock is set and the network returns.
+        suspended = seated[2]
+        node = suspended.get_node(self)
+        self.wait_until(lambda: "floor" in self.key_info(suspended), timeout=30)
+        before = self.key_info(suspended)
+        self.isolate_node(node.index)
+        others = [n for n in self.nodes if n.index != node.index]
+        missed = 2 * CYCLE
+        for _ in range(missed):
+            self.bump_mocktime(SPACING, nodes=others)
+            self.generate(node0, 1, sync_fun=lambda: self.sync_blocks(others))
+        assert_equal(self.key_info(suspended)["floor"], before["floor"])
+        with node.assert_debug_log(["this node was not running, or its clock was set"], timeout=30):
+            self.bump_mocktime(1)
+        assert "floor" not in self.key_info(suspended)
+        node.setnetworkactive(True)
+        for other in (0, self.plain.index):
+            self.connect_running(node.index, other)
+        self.sync_blocks()
+        # What its earlier self attested in the meantime is not in its journal: it attests none
+        # of the blocks it catches up with, and nothing below a floor a cycle above the tip
+        self.bump_mocktime(SPACING)
+        self.generate(node0, 1, sync_fun=self.sync_blocks)
+        info = self.wait_for_floor(suspended)
+        assert_greater_than(info["floor"], node0.getblockcount() - 2 + CYCLE)
+        assert_greater_than(info["floor"], before["highestAttestedHeight"] + missed)
+        assert_equal(info["highestAttestedHeight"], before["highestAttestedHeight"])
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
         self.log.info("A second node gets a copy of a member's key directory and attests with it")
         victim, host = seated[0], seated[1]
         key_id = self.registered_key(victim)["keyId"]
@@ -250,9 +353,16 @@ class PQCLSignerTest(PQCLTestFramework):
             shutil.copytree(self.key_dir(victim_node, key_id), self.key_dir(host.get_node(self), key_id))
         host_node = self.restart_member(host, copy_key)
         assert_equal(len(host_node.pqcl("listkeys")), 2)
+        # Both keys get their floor while the node has peers to ask where the network is
+        self.mine(1)
+        for _ in range(4):
+            if all("floor" in key for key in host_node.pqcl("listkeys")):
+                break
+            self.mine(1)
+        assert all("floor" in key for key in host_node.pqcl("listkeys"))
         # While the copy waits out its floor, neither hears what the other attests: the second
         # node is off the network and is handed the blocks
-        host_node.setnetworkactive(False)
+        self.isolate_node(host.nodeIdx)
         others = [n for n in self.nodes if n.index != host.nodeIdx]
         for _ in range(2 * CYCLE + 4):
             block_hash = self.mine(1, others)[0]
@@ -294,7 +404,7 @@ class PQCLSignerTest(PQCLTestFramework):
         own_key = self.key_info(host, node=host_node)
         assert not own_key["twinDetected"]
         host_node.disconnect_p2ps()
-        host_node.setnetworkactive(False)
+        self.isolate_node(host.nodeIdx)
         stopped_at = self.key_info(victim, key_id, host_node)["attestedHeights"]
         self.generate(host_node, 2, sync_fun=self.no_op)
         self.wait_until(lambda: self.key_info(host, node=host_node)["attestedHeights"] > own_key["attestedHeights"], timeout=30)

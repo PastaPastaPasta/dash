@@ -1401,7 +1401,7 @@ class CSimplifiedMNListEntry:
         self.type = 0
         self.platformHTTPPort = 0
         self.platformNodeID = b'\x00' * 20
-        # (scheme, start height, key id) of each attestation key
+        # (scheme, start height, key id, height since which the key holds its slot) of each attestation key
         self.attKeys = []
 
     def deserialize(self, f):
@@ -1423,7 +1423,8 @@ class CSimplifiedMNListEntry:
             for _ in range(deser_compact_size(f)):
                 scheme = int.from_bytes(f.read(1), "little")
                 start_height = int.from_bytes(f.read(4), "little", signed=True)
-                self.attKeys.append((scheme, start_height, deser_uint256(f)))
+                key_id = deser_uint256(f)
+                self.attKeys.append((scheme, start_height, key_id, int.from_bytes(f.read(4), "little", signed=True)))
 
     def serialize(self, with_version = True):
         r = b""
@@ -1443,8 +1444,9 @@ class CSimplifiedMNListEntry:
         # Without keys the entry is what it was before there were any, also in its hash
         if self.attKeys:
             r += ser_compact_size(len(self.attKeys))
-            for scheme, start_height, key_id in self.attKeys:
+            for scheme, start_height, key_id, since_height in self.attKeys:
                 r += scheme.to_bytes(1, "little") + start_height.to_bytes(4, "little", signed=True) + ser_uint256(key_id)
+                r += since_height.to_bytes(4, "little", signed=True)
         return r
 
 

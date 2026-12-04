@@ -122,6 +122,9 @@ BASE_SCRIPTS = [
     'feature_pqcl_signer.py --scheme=xmss', # NOTE: needs dash_hash to pass
     'feature_pqcl_freeze.py --scheme=mldsa65',
     'feature_pqcl_freeze.py --scheme=xmss',
+    'feature_pqcl_mempool.py --scheme=mldsa65',
+    'feature_pqcl_mempool.py --scheme=xmss',
+    'feature_pqcl_dormancy.py',
     'feature_llmq_chainlocks_automatic.py', # NOTE: needs dash_hash to pass
     'feature_quorum_proof_chain.py',
     'feature_masternode_payout_shares.py',
