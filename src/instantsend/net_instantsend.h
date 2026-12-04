@@ -92,6 +92,18 @@ protected:
 
 private:
     struct BatchVerificationData;
+    //! What a transaction in the queue is, in the order in which the kinds are signed for
+    enum class RelockGroup : uint8_t {
+        //! Its BLS lock was taken with the tip at the last block before the exclusive stage or
+        //! above: the only transactions about which honest nodes can disagree
+        LATE,
+        //! It held a BLS lock at the block that names the switch
+        BEFORE_NAMING,
+        //! Its BLS lock was taken during the handover
+        ARRIVED,
+        //! It was without a lock at this member's cut: sent while nothing new was locked
+        UNLOCKED_AT_CUT,
+    };
 
     bool ValidateIncomingISLock(const instantsend::InstantSendLock& islock, NodeId node_id);
     std::optional<int> ResolveCycleHeight(const uint256& cycle_hash);
@@ -136,14 +148,19 @@ private:
     void HandleFullyConfirmedBlock(const CBlockIndex* pindex);
     //! Whether this node takes a lock of this scheme at its tip
     bool TakesLock(const instantsend::InstantSendLock& islock) const;
-    //! Whether this node still takes the locks of BLS quorums (llmq::BLSLocks), from the tip
-    //! and the ChainLocks it holds now
+    //! Whether this node still takes the locks of BLS quorums (llmq::BLSLocks), from the tip,
+    //! the ChainLocks it knows of and what it knows of its own cut. Where it finds the node
+    //! past its cut for the first time, that is recorded.
     llmq::BLSLocks UpdateBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! The greatest height of a ChainLock that the coinbase of the tip proves: a block is
+    //! valid only if what its coinbase says of the best ChainLocks is. -1 if none.
+    int ChainLockHeightProvenByTip(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! (one read of the tip's block per tip)
+    std::pair<uint256, int> m_proven_by_tip GUARDED_BY(::cs_main){uint256{}, -1};
     //! Looks whether that has changed, and does what follows a change: see the definition
     void BLSLocksChanged() EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
-    //! A transaction that holds a BLS lock is to get the lock of the P-384 quorum. Only a masternode signs.
-    //! `arrived`: its BLS lock was taken after the block that names the switch, and it waits behind the ones before
-    void QueueRelock(const CTransaction& tx, bool arrived) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    //! A transaction is to get the lock of the P-384 quorum. Only a masternode signs.
+    void QueueRelock(const CTransaction& tx, RelockGroup group) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     /**
      * Sign for queued transactions, a bounded number of signing sessions at a time: every
      * member starts the same sessions with every other, and a peer drops what goes beyond its
@@ -162,13 +179,15 @@ private:
     const CMasternodeSync& m_mn_sync;
 
     /**
-     * The place of a transaction in the queue. Every member computes it alike and nobody can
-     * choose it: the transactions that were locked before the block that names the switch come
-     * first, in the order of the hash of that block's hash and their id; the ones locked since
-     * follow in the order in which their locks arrived. A transaction beyond the first few that
-     * spend the outputs of one transaction waits behind everything else of its kind.
+     * The place of a transaction in the queue. The ones whose BLS lock was taken late come
+     * before everything else. Then, every member computing it alike and nobody choosing it: the
+     * transactions that were locked before the block that names the switch, in the order of the
+     * hash of that block's hash and their id; the ones locked since, in the order in which
+     * their locks arrived; and the ones that were without a lock at the cut, by that hash
+     * again. A transaction beyond the first few that spend the outputs of one transaction
+     * waits behind everything else that is not late.
      */
-    using RelockKey = std::tuple</*tier=*/size_t, /*arrived=*/bool, /*sequence=*/uint64_t, /*rank=*/uint256>;
+    using RelockKey = std::tuple</*behind=*/bool, /*tier=*/size_t, /*group=*/RelockGroup, /*sequence=*/uint64_t, /*rank=*/uint256>;
     struct Relock {
         SteadyClock::time_point started;
         size_t sessions{0};

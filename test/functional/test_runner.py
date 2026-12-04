@@ -117,6 +117,8 @@ BASE_SCRIPTS = [
     'feature_llmq_p384_handover.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_handover_cl.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_handover_cycle.py', # NOTE: needs dash_hash to pass
+    'feature_llmq_p384_handover_race.py', # NOTE: needs dash_hash to pass
+    'feature_llmq_p384_handover_members.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_lock_delivery.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_reorg_below.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_asset_unlock.py', # NOTE: needs dash_hash to pass

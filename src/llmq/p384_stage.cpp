@@ -69,16 +69,24 @@ bool IsP384DeploymentActive(const CBlockIndex* pindexPrev, const ChainstateManag
     return DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_P384TVRF);
 }
 
-BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, const int highest_chainlock_height)
+const CBlockIndex* GetLastBLSBlock(const CBlockIndex* tip, const ChainstateManager& chainman)
+{
+    if (tip == nullptr || !IsP384DeploymentActive(tip, chainman)) return nullptr;
+    const auto exclusive_height{GetP384ExclusiveHeight(tip, chainman)};
+    // (the height is final with block E - 1: a named height can be withdrawn until then)
+    if (!exclusive_height || tip->nHeight < *exclusive_height - 1) return nullptr;
+    return tip->GetAncestor(*exclusive_height - 1);
+}
+
+BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, const BLSLocksView& view)
 {
     if (tip == nullptr || !IsP384DeploymentActive(tip, chainman)) return BLSLocks::BINDING;
     const auto exclusive_height{GetP384ExclusiveHeight(tip, chainman)};
     if (!exclusive_height) return BLSLocks::BINDING;
-    // (the height is final with block E - 1: a named height can be withdrawn until then, and
-    // blocks at that height and their ChainLocks come either way)
     const int last_bls_height{*exclusive_height - 1};
     if (tip->nHeight < last_bls_height) return BLSLocks::HANDOVER;
-    return highest_chainlock_height >= last_bls_height || tip->nHeight >= last_bls_height + BLS_LOCKS_CUT_DEPTH
+    if (view.cut_before || tip->nHeight >= last_bls_height + BLS_LOCKS_CUT_DEPTH) return BLSLocks::RETIRED;
+    return view.waited && tip->nHeight >= *exclusive_height && view.highest_chainlock_height >= *exclusive_height
                ? BLSLocks::RETIRED
                : BLSLocks::HANDOVER;
 }

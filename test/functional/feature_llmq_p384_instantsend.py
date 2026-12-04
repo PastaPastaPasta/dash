@@ -12,6 +12,7 @@ locked by the P-384 quorums, with a version 2 lock that carries a certificate.
 import os
 import random
 import re
+import time
 
 from test_framework.messages import hash256, msg_generic, ser_compact_size, ser_string, ser_uint256, tx_from_hex
 from test_framework.p2p import P2PInterface
@@ -26,6 +27,8 @@ EXCLUSIVE_DELAY = 180
 EXCLUSIVE_HEIGHT = ACTIVATION_HEIGHT + EXCLUSIVE_DELAY
 LLMQ_TEST_DIP0024 = 103
 LLMQ_P384_INSTANTSEND = 121
+# llmq::BLS_LOCKS_CUT_DELAY, in seconds
+BLS_LOCKS_CUT_DELAY = 60
 
 
 class LLMQP384InstantSendTest(DashTestFramework):
@@ -95,8 +98,8 @@ class LLMQP384InstantSendTest(DashTestFramework):
         self.generateblock(node, node.getnewaddress(), [])
         self.test_locks_across_the_switch()
 
-        self.log.info("From the exclusive stage a transaction gets a P-384 lock")
-        assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 1)
+        self.log.info("From the cut a transaction gets a P-384 lock")
+        assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT)
         txid = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_instantlock(txid)
         for other in self.nodes:
@@ -176,8 +179,18 @@ class LLMQP384InstantSendTest(DashTestFramework):
 
         last = empty_block()
         assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 1)
-        # the cut: the ChainLock of the last block before the exclusive stage
+        # The BLS quorums stop signing here. The ChainLock of this block is not the cut, and
+        # nothing new is locked until the cut
         self.wait_for_chainlocked_block_all_nodes(last)
+        gap = node.sendtoaddress(node.getnewaddress(), 1)
+        self.bump_mocktime(BLS_LOCKS_CUT_DELAY + 1)
+        time.sleep(2)
+        assert_equal([stages(n)['bls_instantsend_locks'] for n in self.nodes], ["handover"] * len(self.nodes))
+        assert_equal([scheme(n, gap) for n in self.nodes], [None] * len(self.nodes))
+        # the cut: the ChainLock of the first block of the exclusive stage, a minute or more after the last one before it
+        first = empty_block()
+        assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT)
+        self.wait_for_chainlocked_block_all_nodes(first)
         for n in self.nodes:
             self.wait_until(lambda: stages(n)['bls_instantsend_locks'] == "retired", timeout=20)
             assert_equal(stages(n)['exclusive_height_final'], True)
@@ -185,6 +198,9 @@ class LLMQP384InstantSendTest(DashTestFramework):
                 assert_equal(scheme(n, locked), 'p384tvrf')
                 assert n.getrawtransaction(locked, True)['instantlock']
                 assert_equal(n.testmempoolaccept([conflicting(locked)])[0]['allowed'], False)
+        # what was sent in between is locked by the P-384 quorum alone
+        self.wait_until(lambda: self.bump_mocktime(1) or all(scheme(n, gap) == 'p384tvrf' for n in self.nodes), timeout=60)
+        assert_equal(bytes.fromhex(node.getislocks([gap])[0]['hex'])[0], 2)
 
     def test_locks_from_a_peer(self):
         node = self.nodes[0]

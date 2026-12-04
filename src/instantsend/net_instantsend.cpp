@@ -9,7 +9,9 @@
 #include <chainparams.h>
 #include <consensus/params.h>
 #include <cxxtimer.hpp>
+#include <evo/cbtx.h>
 #include <evo/snapshot_types.h>
+#include <evo/specialtx.h>
 #include <instantsend/instantsend.h>
 #include <instantsend/lock.h>
 #include <instantsend/signing.h>
@@ -20,7 +22,9 @@
 #include <llmq/signing.h>
 #include <llmq/signing_shares.h>
 #include <masternode/sync.h>
+#include <node/blockstorage.h>
 #include <node/interface_ui.h>
+#include <primitives/block.h>
 #include <util/thread.h>
 #include <validation.h>
 
@@ -459,6 +463,8 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
     if (!TakesLock(*islock)) {
         // Not scored: peers that predate this check accept and relay such locks, and a lock made
         // just before the switch of the P-384 deployment can arrive just after it.
+        LogPrint(BCLog::INSTANTSEND, "NetInstantSend -- ISDLOCK txid=%s, islock=%s: a lock of this scheme is not taken at this node's tip, peer=%d\n",
+                 islock->txid.ToString(), hash.ToString(), from);
         return;
     }
     if (islock->IsP384() && (m_is_manager.HasP384Lock(islock->txid) || m_is_manager.HasWaitingP384Lock(islock->txid) ||
@@ -726,8 +732,9 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
                      hash.ToString(), tx->GetHash().ToString());
             GetMainSignals().NotifyTransactionLock(tx, islock);
         }
-        // From the block that names the switch, the P-384 quorum signs what the BLS quorum locked
-        if (!islock->IsP384() && mode != llmq::BLSLocks::BINDING) QueueRelock(*tx, /*arrived=*/true);
+        // From the block that names the switch, the P-384 quorum signs what the BLS quorum
+        // locked, and a lock that was taken late before everything else
+        if (!islock->IsP384() && mode != llmq::BLSLocks::BINDING) QueueRelock(*tx, late ? RelockGroup::LATE : RelockGroup::ARRIVED);
         // bump m_mempool counter to make sure newly locked txes are picked up by getblocktemplate
         m_mempool.AddTransactionsUpdated(1);
     }
@@ -871,10 +878,49 @@ bool NetInstantSend::TakesLock(const instantsend::InstantSendLock& islock) const
     return islock.nVersion == instantsend::InstantSendLock::CURRENT_VERSION && m_is_manager.GetBLSLocks() != llmq::BLSLocks::RETIRED;
 }
 
+int NetInstantSend::ChainLockHeightProvenByTip(const CBlockIndex& tip)
+{
+    AssertLockHeld(::cs_main);
+    if (m_proven_by_tip.first == tip.GetBlockHash()) return m_proven_by_tip.second;
+    int height{-1};
+    if (CBlock block; m_chainman.m_blockman.ReadBlockFromDisk(block, tip) && !block.vtx.empty()) {
+        if (const auto cbtx{GetTxPayload<CCbTx>(*block.vtx.front(), /*assert_type=*/false)}; cbtx && tip.nHeight > 0) {
+            // (an offset is relative to the parent of the block that carries it)
+            const auto proven = [&](const uint32_t height_diff) {
+                return height_diff < static_cast<uint32_t>(tip.nHeight) ? tip.nHeight - static_cast<int>(height_diff) - 1 : -1;
+            };
+            if (cbtx->nVersion >= CCbTx::Version::CLSIG_AND_BALANCE && cbtx->bestCLSignature.Get().IsValid()) {
+                height = std::max(height, proven(cbtx->bestCLHeightDiff));
+            }
+            if (cbtx->HasP384ChainLock()) height = std::max(height, proven(cbtx->p384BestCLHeightDiff));
+        }
+    }
+    m_proven_by_tip = {tip.GetBlockHash(), height};
+    return height;
+}
+
 llmq::BLSLocks NetInstantSend::UpdateBLSLocks()
 {
     AssertLockHeld(::cs_main);
-    const llmq::BLSLocks mode{llmq::GetBLSLocks(m_chainman.ActiveTip(), m_chainman, m_chainlocks.GetHighestChainLockHeight())};
+    const CBlockIndex* const tip{m_chainman.ActiveTip()};
+    const CBlockIndex* const last_bls_block{llmq::GetLastBLSBlock(tip, m_chainman)};
+    llmq::BLSLocksView view;
+    if (last_bls_block != nullptr) {
+        view.cut_before = m_is_manager.HasCutAt(last_bls_block->GetBlockHash());
+        if (!view.cut_before) {
+            view.waited = m_is_manager.WaitedSince(last_bls_block->GetBlockHash());
+            view.highest_chainlock_height = m_chainlocks.GetHighestChainLockHeight();
+            // A node that was not there for the ChainLock, or has restarted since, reads it
+            // from its tip (only where that decides)
+            if (view.waited && tip->nHeight > last_bls_block->nHeight && view.highest_chainlock_height <= last_bls_block->nHeight) {
+                view.highest_chainlock_height = std::max(view.highest_chainlock_height, ChainLockHeightProvenByTip(*tip));
+            }
+        }
+    }
+    const llmq::BLSLocks mode{llmq::GetBLSLocks(tip, m_chainman, view)};
+    if (mode == llmq::BLSLocks::RETIRED && !view.cut_before && last_bls_block != nullptr) {
+        m_is_manager.RecordCut(last_bls_block->GetBlockHash());
+    }
     m_is_manager.SetBLSLocks(mode);
     return mode;
 }
@@ -887,8 +933,9 @@ llmq::BLSLocks NetInstantSend::UpdateBLSLocks()
 //   to sign what holds a BLS lock, and goes on doing so for every BLS lock it takes. The lock
 //   that results carries both signatures and takes the place of the BLS lock.
 // - To RETIRED (the cut): BLS locks are not taken any more. The locks of a P-384 quorum alone
-//   that arrived early are processed, a transaction without a lock is asked about again (the
-//   P-384 quorum locks alone from here), and what still holds a BLS lock only is signed for.
+//   that arrived early are processed. The P-384 quorum locks alone from here: what still holds
+//   a BLS lock only is signed for, and then what was sent while nothing new was locked, a
+//   limited number of sessions at a time like the rest of the queue.
 // - Back to BINDING (the named height was withdrawn, or a reorganisation went below the naming
 //   block): nothing is signed for any more.
 void NetInstantSend::BLSLocksChanged()
@@ -926,7 +973,6 @@ void NetInstantSend::BLSLocksChanged()
     if (now == llmq::BLSLocks::RETIRED) {
         const size_t released{m_is_manager.ReleaseHeldForCut()};
         const size_t dropped{m_is_manager.DropUnverifiedBLSLocks()};
-        m_is_manager.RetryAllNonLocked();
         LogPrintf("NetInstantSend::%s -- the cut: %d early P-384 locks are processed, %d unverified BLS locks dropped\n", __func__, released, dropped);
     }
     if (m_signer == nullptr) return;
@@ -938,10 +984,18 @@ void NetInstantSend::BLSLocksChanged()
         if (tx == nullptr) continue;
         ++count;
         // (what this node held when it got here was locked before the naming block, or before
-        // this node went down: either way it is ordered as every member orders it)
-        QueueRelock(*tx, /*arrived=*/false);
+        // this node went down: either way it is ordered as every member orders it. A late one
+        // keeps its place in front.)
+        QueueRelock(*tx, m_is_manager.IsLateBLSLock(txid) ? RelockGroup::LATE : RelockGroup::BEFORE_NAMING);
     }
-    LogPrintf("NetInstantSend::%s -- %d transactions hold a BLS lock and no P-384 one\n", __func__, count);
+    size_t unlocked{0};
+    if (now == llmq::BLSLocks::RETIRED) {
+        for (const auto& tx : m_is_manager.GetNonLockedTxs()) {
+            ++unlocked;
+            QueueRelock(*tx, RelockGroup::UNLOCKED_AT_CUT);
+        }
+    }
+    LogPrintf("NetInstantSend::%s -- %d transactions hold a BLS lock and no P-384 one, %d are without a lock\n", __func__, count, unlocked);
 }
 
 void NetInstantSend::ClearRelocks()
@@ -973,7 +1027,7 @@ void NetInstantSend::DequeueRelock(const uint256& txid)
     m_relock_queued.erase(it);
 }
 
-void NetInstantSend::QueueRelock(const CTransaction& tx, const bool arrived)
+void NetInstantSend::QueueRelock(const CTransaction& tx, const RelockGroup group)
 {
     if (m_signer == nullptr) return;
     const auto inputs{instantsend::GetLockInputs(tx)};
@@ -981,13 +1035,19 @@ void NetInstantSend::QueueRelock(const CTransaction& tx, const bool arrived)
     const uint256 txid{tx.GetHash()};
     LOCK(m_relock_mutex);
     if (m_relocking.count(txid) != 0 || m_relock_queued.count(txid) != 0) return;
-    // One sender's transactions that spend the outputs of one transaction: the first few keep
-    // their place, the others wait behind everybody else's
     const uint256& parent{inputs.front().hash};
-    const auto waiting{m_relock_parents.find(parent)};
-    const size_t tier{(waiting == m_relock_parents.end() ? 0 : waiting->second) / RELOCK_PER_PARENT};
-    const RelockKey key{arrived ? RelockKey{tier, true, m_relock_sequence++, txid}
-                                : RelockKey{tier, false, 0, (HashWriter{} << m_relock_salt << txid).GetHash()}};
+    RelockKey key;
+    if (group == RelockGroup::LATE) {
+        // In front of everything, whatever it spends: a BLS quorum signed it, so nobody floods this place
+        key = RelockKey{false, 0, group, m_relock_sequence++, txid};
+    } else {
+        // One sender's transactions that spend the outputs of one transaction: the first few keep
+        // their place, the others wait behind everybody else's
+        const auto waiting{m_relock_parents.find(parent)};
+        const size_t tier{(waiting == m_relock_parents.end() ? 0 : waiting->second) / RELOCK_PER_PARENT};
+        key = group == RelockGroup::ARRIVED ? RelockKey{true, tier, group, m_relock_sequence++, txid}
+                                            : RelockKey{true, tier, group, 0, (HashWriter{} << m_relock_salt << txid).GetHash()};
+    }
     EnqueueRelock(txid, QueuedRelock{.key = key, .parent = parent, .attempts = 0});
 }
 
@@ -1030,7 +1090,8 @@ void NetInstantSend::AdvanceRelocks()
         // the P-384 InstantSend quorums sign nothing else, and most of that limit is used; after
         // the cut they sign for new transactions as well.
         const bool retired{mode == llmq::BLSLocks::RETIRED};
-        const size_t budget{std::max<size_t>(llmq::CSigSharesManager::MaxSessionsPerPeer(*llmq_params) * (retired ? 2 : 4) / 5, 8)};
+        const size_t most{llmq::CSigSharesManager::MaxSessionsPerPeer(*llmq_params)};
+        const size_t budget{std::max<size_t>(most * (retired ? 2 : 4) / 5, 8)};
         while (!m_relock_queue.empty()) {
             const uint256 txid{m_relock_queue.begin()->second};
             const QueuedRelock queued{m_relock_queued.at(txid)};
@@ -1044,8 +1105,11 @@ void NetInstantSend::AdvanceRelocks()
                 continue;
             }
             const size_t needs{instantsend::GetLockInputs(*tx).size() + 1};
-            // (nothing overtakes the transaction whose turn it is)
-            if (sessions != 0 && sessions + needs > budget) break;
+            // (nothing overtakes the transaction whose turn it is. One whose BLS lock was taken
+            // late does not wait for the others' sessions to end: it may use what the budget
+            // leaves of a peer's limit.)
+            const bool late{std::get<RelockGroup>(queued.key) == RelockGroup::LATE};
+            if (sessions != 0 && sessions + needs > (late ? std::max(most, budget) : budget)) break;
             DequeueRelock(txid);
             const int attempts{queued.attempts + 1};
             m_relocking[txid] = Relock{.started = now, .sessions = needs, .attempts = attempts, .locked = std::nullopt,

@@ -56,6 +56,8 @@ NAMING = E - PERIOD - 1
 LLMQ_TEST_DIP0024 = 103
 LLMQ_P384_INSTANTSEND = 121
 SPORK_OFF = 4070908800
+# llmq::BLS_LOCKS_CUT_DELAY, in seconds
+BLS_LOCKS_CUT_DELAY = 60
 
 
 class LLMQP384HandoverTest(DashTestFramework):
@@ -419,6 +421,14 @@ class LLMQP384HandoverTest(DashTestFramework):
         self.wait_for_p384_locks([after], connected, timeout=60)
         assert self.reported_locked(node, after)
 
+        self.log.info("  a node one block short of that has not cut: it keeps a lock of the P-384 quorum alone until it has")
+        assert_equal((miner.getblockcount(), self.bls_locks(miner)), (E + 6, "handover"))
+        one_short = spend(coins[3])
+        self.wait_for_p384_locks([one_short], connected, timeout=60)
+        with miner.assert_debug_log(["the lock of a P-384 quorum alone, before the cut: kept until then"]):
+            self.offer(miner, one_short, self.lock_bytes(node, one_short)).peer_disconnect()
+        assert_equal(self.scheme(miner, one_short), None)
+
         self.log.info("A BLS lock that a node first sees after its cut is not taken; the lock of the P-384 quorum is, and what is kept of it is the certificate")
         for height in range(E + 1, node.getblockcount() + 1):
             blocks[height] = node.getblock(node.getblockhash(height), 0)
@@ -440,6 +450,26 @@ class LLMQP384HandoverTest(DashTestFramework):
         self.offer(miner, unseen, unseen_both)
         self.wait_until(lambda: self.scheme(miner, unseen) == 'p384tvrf', timeout=30)
         assert_equal(self.lock_bytes(miner, unseen), bytes([2]) + unseen_both[1:-128])
+        # (and it has the lock it kept for its cut)
+        self.wait_until(lambda: self.scheme(miner, one_short) == 'p384tvrf', timeout=30)
+
+        self.log.info("A node that has cut stays past its cut when its tip goes back below where it cut, while block E - 1 is in its chain")
+        cut_at = raced.getbestblockhash()
+        assert_equal(raced.getblockcount(), E + 7)
+        raced.invalidateblock(cut_at)
+        assert_equal(raced.getblockcount(), E + 6)
+        time.sleep(2)
+        assert_equal(self.bls_locks(raced), "retired")
+        self.offer(raced, one_short, self.lock_bytes(node, one_short)).peer_disconnect()
+        self.wait_until(lambda: self.scheme(raced, one_short) == 'p384tvrf', timeout=30)
+        self.log.info("  with another block E - 1 it has not cut")
+        last_bls = raced.getblockhash(E - 1)
+        raced.invalidateblock(last_bls)
+        assert_equal(raced.getblockcount(), E - 2)
+        self.wait_until(lambda: self.bls_locks(raced) == "handover", timeout=20)
+        raced.reconsiderblock(last_bls)
+        self.wait_until(lambda: raced.getbestblockhash() == node.getbestblockhash(), timeout=30)
+        self.wait_until(lambda: self.bls_locks(raced) == "retired", timeout=20)
 
         self.log.info("Every node is on one chain; ChainLocks come back, and the first one of the exclusive stage is the P-384 quorum's")
         self.rejoin(1, 2, 3)

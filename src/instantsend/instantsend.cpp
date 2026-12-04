@@ -9,6 +9,7 @@
 #include <node/blockstorage.h>
 #include <spork.h>
 #include <stats/client.h>
+#include <util/time.h>
 
 using node::fImporting;
 using node::fReindex;
@@ -18,6 +19,36 @@ CInstantSendManager::CInstantSendManager(CSporkManager& sporkman, const util::Db
     db{db_params},
     spork_manager{sporkman}
 {
+    for (const uint256& txid : db.GetLateBLSLocks()) {
+        WITH_LOCK(cs_late, m_late_bls_locks.insert(txid));
+    }
+    WITH_LOCK(cs_cut, m_cut_block = db.GetBLSLocksCut());
+}
+
+bool CInstantSendManager::HasCutAt(const uint256& last_bls_block) const
+{
+    return WITH_LOCK(cs_cut, return m_cut_block == last_bls_block);
+}
+
+void CInstantSendManager::RecordCut(const uint256& last_bls_block)
+{
+    {
+        LOCK(cs_cut);
+        if (m_cut_block == last_bls_block) return;
+        m_cut_block = last_bls_block;
+    }
+    db.WriteBLSLocksCut(last_bls_block);
+}
+
+bool CInstantSendManager::WaitedSince(const uint256& last_bls_block)
+{
+    const auto now{GetTime<std::chrono::seconds>()};
+    LOCK(cs_cut);
+    if (m_last_bls_block != last_bls_block) {
+        m_last_bls_block = last_bls_block;
+        m_last_bls_block_seen = now;
+    }
+    return now - m_last_bls_block_seen >= llmq::BLS_LOCKS_CUT_DELAY;
 }
 
 CInstantSendManager::~CInstantSendManager() = default;
@@ -127,6 +158,11 @@ void CInstantSendManager::WriteNewISLock(const uint256& hash, const instantsend:
     if (minedHeight.has_value()) {
         db.WriteInstantSendLockMined(hash, *minedHeight);
     }
+    if (islock->IsP384()) {
+        // (the lock that a late BLS lock waited for)
+        LOCK(cs_late);
+        if (m_late_bls_locks.erase(islock->txid) != 0) db.EraseLateBLSLocks({islock->txid});
+    }
 }
 
 void CInstantSendManager::AddPendingISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
@@ -193,12 +229,15 @@ size_t CInstantSendManager::DropUnverifiedBLSLocks()
     return std::erase_if(pendingInstantSendLocks, [](const auto& entry) { return !entry.second.verified && !entry.second.islock->IsP384(); });
 }
 
-void CInstantSendManager::RetryAllNonLocked()
+std::vector<CTransactionRef> CInstantSendManager::GetNonLockedTxs() const
 {
-    LOCK2(cs_nonLocked, cs_pendingRetry);
+    LOCK(cs_nonLocked);
+    std::vector<CTransactionRef> txs;
+    txs.reserve(nonLockedTxs.size());
     for (const auto& [txid, info] : nonLockedTxs) {
-        if (info.tx) pendingRetryTxs.emplace(txid);
+        if (info.tx) txs.push_back(info.tx);
     }
+    return txs;
 }
 
 void CInstantSendManager::TransactionIsRemoved(const CTransactionRef& tx)
@@ -487,11 +526,14 @@ bool CInstantSendManager::IsLocked(const uint256& txHash) const
     }
 
     if (!db.KnownInstantSendLock(db.GetInstantSendLockHashByTxid(txHash))) return false;
-    LOCK(cs_late);
-    if (m_late_bls_locks.empty() || m_late_bls_locks.count(txHash) == 0) return true;
-    if (!HasP384Lock(txHash)) return false;
-    m_late_bls_locks.erase(txHash);
-    return true;
+    return !IsLateBLSLock(txHash);
+}
+
+bool CInstantSendManager::IsLateBLSLock(const uint256& txid) const
+{
+    if (LOCK(cs_late); m_late_bls_locks.empty() || m_late_bls_locks.count(txid) == 0) return false;
+    // (the mark goes when the lock of the P-384 quorum is written)
+    return !HasP384Lock(txid);
 }
 
 bool CInstantSendManager::MarkLateBLSLock(const uint256& txid)
@@ -499,10 +541,16 @@ bool CInstantSendManager::MarkLateBLSLock(const uint256& txid)
     LOCK(cs_late);
     if (m_late_bls_locks.size() >= MAX_LATE_BLS_LOCKS) {
         // (the marks of locks that are gone)
-        std::erase_if(m_late_bls_locks, [&](const uint256& marked) { return !db.KnownInstantSendLock(db.GetInstantSendLockHashByTxid(marked)); });
+        std::vector<uint256> gone;
+        std::erase_if(m_late_bls_locks, [&](const uint256& marked) {
+            if (db.KnownInstantSendLock(db.GetInstantSendLockHashByTxid(marked))) return false;
+            gone.push_back(marked);
+            return true;
+        });
+        db.EraseLateBLSLocks(gone);
     }
     if (m_late_bls_locks.size() >= MAX_LATE_BLS_LOCKS) return false;
-    m_late_bls_locks.insert(txid);
+    if (m_late_bls_locks.insert(txid).second) db.WriteLateBLSLock(txid);
     return true;
 }
 
@@ -515,6 +563,7 @@ void CInstantSendManager::ForgetHeldForCut()
 void CInstantSendManager::ForgetLateBLSLocks()
 {
     LOCK(cs_late);
+    db.EraseLateBLSLocks({m_late_bls_locks.begin(), m_late_bls_locks.end()});
     m_late_bls_locks.clear();
 }
 
@@ -690,7 +739,6 @@ Uint256HashMap<instantsend::InstantSendLockPtr> CInstantSendManager::RemoveConfi
         // This will also add children to pendingRetryTxs
         RemoveNonLockedTx(txid, true);
     }
-
     return removeISLocks;
 }
 } // namespace llmq

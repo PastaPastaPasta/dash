@@ -101,10 +101,16 @@ private:
 
     //! Whether this node still takes the locks of BLS quorums, see llmq::BLSLocks. Written under cs_main.
     std::atomic<llmq::BLSLocks> m_bls_locks{llmq::BLSLocks::BINDING};
-    //! Transactions whose BLS lock was taken late, see MarkLateBLSLock
+    //! Transactions whose BLS lock was taken late, see MarkLateBLSLock. Stored with the locks.
     mutable Mutex cs_late;
     mutable Uint256HashSet m_late_bls_locks GUARDED_BY(cs_late);
     static constexpr size_t MAX_LATE_BLS_LOCKS{10000};
+    //! The cut (llmq::BLSLocks): the block E - 1 with which this node passed it (stored with
+    //! the locks), and the block E - 1 this node last saw connected, with the time it saw it
+    mutable Mutex cs_cut;
+    uint256 m_cut_block GUARDED_BY(cs_cut);
+    uint256 m_last_bls_block GUARDED_BY(cs_cut);
+    std::chrono::seconds m_last_bls_block_seen GUARDED_BY(cs_cut){0};
 
     mutable Mutex cs_height_cache;
     static constexpr size_t MAX_BLOCK_HEIGHT_CACHE{16384};
@@ -137,6 +143,13 @@ public:
 
     void SetBLSLocks(llmq::BLSLocks mode) { m_bls_locks = mode; }
     [[nodiscard]] llmq::BLSLocks GetBLSLocks() const { return m_bls_locks; }
+    //! Whether this node passed its cut with this block E - 1 in its chain (llmq::BLSLocksView)
+    [[nodiscard]] bool HasCutAt(const uint256& last_bls_block) const EXCLUSIVE_LOCKS_REQUIRED(!cs_cut);
+    //! The node passes its cut. It stays past it, also across a restart, while this block is in its chain.
+    void RecordCut(const uint256& last_bls_block) EXCLUSIVE_LOCKS_REQUIRED(!cs_cut);
+    //! Whether llmq::BLS_LOCKS_CUT_DELAY has passed since this node first saw this block E - 1
+    //! in its chain. The first call for a block is where it is seen.
+    [[nodiscard]] bool WaitedSince(const uint256& last_bls_block) EXCLUSIVE_LOCKS_REQUIRED(!cs_cut);
 
     //! Whether the transaction holds a lock that is shown to whoever asks. (A lock binds from
     //! when it is taken until its transaction is under a ChainLock, whichever quorum made it,
@@ -145,13 +158,14 @@ public:
     /**
      * The BLS lock of this transaction was taken with the tip at the last block before the
      * exclusive stage or above. The BLS quorums start no signing by then (a session that was
-     * open can still end), so a lock that arrives now was finished late or held back, and the
-     * nodes that have passed the cut do not take it. It binds like any lock, and the
+     * open can still end), so a lock that arrives now was finished late or held back, and a
+     * node that has passed its cut does not take it. It binds like any lock, and the
      * transaction is shown as locked only once it holds the lock of the P-384 quorum: nobody
-     * acts on a lock that part of the network refuses. Kept in memory: a node that restarts
-     * shows such a lock. Returns false if no more can be marked.
+     * acts on a lock that part of the network may refuse. The mark is stored with the lock and
+     * goes when the lock of the P-384 quorum is written. Returns false if no more can be marked.
      */
     [[nodiscard]] bool MarkLateBLSLock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
+    [[nodiscard]] bool IsLateBLSLock(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
     void ForgetLateBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
     //! No height is named any more: what was kept for a cut is dropped
     void ForgetHeldForCut() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
@@ -182,7 +196,8 @@ public:
 
     void RemoveBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
     void WriteBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
-    void WriteNewISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, std::optional<int> minedHeight);
+    void WriteNewISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, std::optional<int> minedHeight)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
     void AddPendingISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! Whether a verified P-384 lock of this transaction is waiting for the transaction to arrive
@@ -201,8 +216,8 @@ public:
     size_t ReleaseHeldForCut() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! The cut has come: a lock of a BLS quorum that was not verified by now is not taken
     size_t DropUnverifiedBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
-    //! Every transaction that is tracked without a lock is asked about again
-    void RetryAllNonLocked() EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingRetry);
+    //! The transactions that are tracked without a lock
+    [[nodiscard]] std::vector<CTransactionRef> GetNonLockedTxs() const EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked);
 
     bool PreVerifyIsLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from) const;
 

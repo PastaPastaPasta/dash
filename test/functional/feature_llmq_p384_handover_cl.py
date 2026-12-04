@@ -9,16 +9,20 @@
 - A node that rebuilds its chain state inside the handover (-reindex-chainstate) has no locks:
   it takes the locks made from then on like a node that stayed up, and the lock of an older
   transaction when it is offered it, since such a lock carries the BLS quorum's signature.
-- The last BLS ChainLock, on block E - 1, is the cut: a competing block E - 1 that spends what
-  is locked is refused before it and after it, the P-384 quorums lock alone within seconds, and
-  the first ChainLock of the exclusive stage is theirs.
+- The last BLS ChainLock, on block E - 1, is not the cut: the BLS quorums have stopped, nothing
+  new is locked, and a competing block E - 1 that spends what is locked is refused.
+- The cut is the first ChainLock of the exclusive stage, which is the P-384 quorums', and not
+  before a minute has passed since block E - 1. From it the P-384 quorums lock alone, what was
+  sent in between first.
+- A node that restarts after its cut is past it at once, before it has heard of a block or a
+  ChainLock again.
 - A node that rebuilds its chain state after the cut is offered a BLS lock and does not take
   it; it takes the lock of the P-384 quorum.
 """
 
 import time
 
-from feature_llmq_p384_handover import ACTIVATION_HEIGHT, E, NAMING, SPORK_OFF, LLMQP384HandoverTest
+from feature_llmq_p384_handover import ACTIVATION_HEIGHT, BLS_LOCKS_CUT_DELAY, E, NAMING, SPORK_OFF, LLMQP384HandoverTest
 from test_framework.util import assert_equal, assert_raises_rpc_error, force_finish_mnsync, softfork_active
 
 
@@ -122,21 +126,41 @@ class LLMQP384HandoverChainLocksTest(LLMQP384HandoverTest):
             assert n.submitblock(competing_hex) in ('conflict-tx-lock', 'duplicate-invalid')
             assert_equal(n.getblockcount(), E - 2)
 
-        self.log.info("Block E - 1 and its ChainLock, the last of the BLS quorums: the cut")
+        self.log.info("Block E - 1 and its ChainLock, the last of the BLS quorums: they have stopped signing, and no node has cut")
         self.isolate(1)
         connected = [n for n in connected if n is not late]
         last = chainlocked_block(connected, empty=True)
         assert_equal(node.getblockcount(), E - 1)
         assert_equal(node.getbestchainlock()['deciding'], 'bls')
-        self.wait_until(lambda: [self.bls_locks(n) for n in connected] == ["retired"] * len(connected), timeout=20)
-        # a node that has the block and not its ChainLock is before its cut
         assert_equal(late.submitblock(node.getblock(last, 0)), None)
-        assert_equal(self.bls_locks(late), "handover")
         for n in connected + [late]:
             assert n.submitblock(competing_hex) is not None
             assert_equal(n.getbestblockhash(), last)
+        gap = node.sendtoaddress(node.getnewaddress(), 1)
+        # (neither the ChainLock of this block nor the time alone is the cut)
+        self.bump_mocktime(BLS_LOCKS_CUT_DELAY + 1)
+        time.sleep(2)
+        assert_equal([self.bls_locks(n) for n in connected + [late]], ["handover"] * (len(connected) + 1))
+        assert_equal({self.scheme(n, gap) for n in connected}, {None})
+        for mn in self.mninfo:
+            with open(mn.get_node(self).debug_log_path, encoding='utf8') as log:
+                assert not any(gap in line and "voted on input" in line for line in log)
 
-        self.log.info("The P-384 quorums lock alone from the cut; a node before its cut keeps such a lock for it")
+        self.log.info("The first ChainLock of the exclusive stage is the P-384 quorums', and it is the cut")
+        first = chainlocked_block(connected, empty=True)
+        assert_equal((node.getblockcount(), node.getbestchainlock()['deciding']), (E, 'p384tvrf'))
+        self.wait_until(lambda: [self.bls_locks(n) for n in connected] == ["retired"] * len(connected), timeout=20)
+        # a node that has the block and not its ChainLock is before its cut
+        assert_equal(late.submitblock(node.getblock(first, 0)), None)
+        time.sleep(2)
+        assert_equal(self.bls_locks(late), "handover")
+        for n in connected + [late]:
+            assert n.submitblock(competing_hex) is not None
+            assert_equal(n.getbestblockhash(), first)
+
+        self.log.info("The P-384 quorums lock alone from the cut, first what was sent since block E - 1; a node before its cut keeps such a lock for it")
+        self.wait_for_p384_locks([gap], connected, timeout=60)
+        assert_equal(self.lock_bytes(node, gap)[0], 2)
         after = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_p384_locks([after], connected, timeout=60)
         alone = self.lock_bytes(node, after)
@@ -146,17 +170,22 @@ class LLMQP384HandoverChainLocksTest(LLMQP384HandoverTest):
         assert_equal(self.scheme(late, after), None)
         self.rejoin(1)
         connected = [n for n in self.nodes if n is not miner]
-
-        self.log.info("The first ChainLock of the exclusive stage is the P-384 quorums'")
-        first = chainlocked_block(connected, empty=True)
-        assert_equal((node.getblockcount(), node.getbestchainlock()['deciding']), (E, 'p384tvrf'))
+        chainlocked_block(connected, empty=True)
         self.wait_until(lambda: self.bls_locks(late) == "retired", timeout=30)
         self.wait_until(lambda: self.bump_mocktime(1) or self.scheme(late, after) == 'p384tvrf', timeout=30)
+
+        self.log.info("A node that restarts after its cut is past it at once")
+        self.restart_node(1)
+        assert_equal(late.getblockcount(), E + 1)
+        assert_equal(self.bls_locks(late), "retired")
+        self.connect_nodes(1, 0)
+        force_finish_mnsync(late)
 
         self.log.info("A node rebuilds its chain state after the cut: a BLS lock it is offered is not taken, the P-384 quorum's is")
         self.rebuild(2)
         self.rejoin(2)
         chainlocked_block(connected, empty=True)
+        self.bump_mocktime(BLS_LOCKS_CUT_DELAY + 1)
         self.wait_until(lambda: self.bls_locks(rebuilt) == "retired", timeout=30)
         self.offer(rebuilt, paid, self.bls_lock_of(paid_both)).peer_disconnect()
         for _ in range(4):
@@ -172,7 +201,7 @@ class LLMQP384HandoverChainLocksTest(LLMQP384HandoverTest):
         tip = chainlocked_block(self.nodes)
         assert_equal({n.getbestblockhash() for n in self.nodes}, {tip})
         assert_equal(node.getblockhash(E), first)
-        for txid in (around, inside, paid, after):
+        for txid in (around, inside, paid, gap, after):
             assert_equal(node.getrawtransaction(txid, True)['chainlock'], True)
 
 

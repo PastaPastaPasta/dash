@@ -9,6 +9,7 @@
 #include <llmq/params.h>
 #include <uint256.h>
 
+#include <chrono>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -215,27 +216,54 @@ Consensus::LLMQType GetInstantSendLLMQType(const CBlockIndex* pindexPrev, const 
 enum class BLSLocks : uint8_t {
     //! As ever: no height E is named at the tip.
     BINDING,
-    //! E is named, and the node has not both connected block E - 1 (with which E is final) and
-    //! seen a ChainLock for that block or a later one. BLS locks are taken as ever. The P-384
+    //! E is named, and the node has not passed its cut. BLS locks are taken as ever. The P-384
     //! quorums lock every transaction that holds one, and such a lock carries the BLS quorum's
     //! signature: a lock of the P-384 quorums alone is not taken.
     HANDOVER,
-    //! The node has connected block E - 1 and holds a ChainLock for it or for a later block (or,
-    //! where no ChainLock comes, its tip is BLS_LOCKS_CUT_DEPTH blocks past E - 1). No BLS lock
-    //! is taken any more; the ones held go on binding. The P-384 quorums lock alone.
+    //! The node has passed its cut (see GetBLSLocks). No BLS lock is taken any more; the ones
+    //! held go on binding. The P-384 quorums lock alone.
     RETIRED,
 };
 
-//! How far past block E - 1 the tip of a node that has seen no ChainLock for it must be before
-//! the node stops taking BLS locks. The BLS quorums stop signing at block E - 1, so by then the
-//! locks they made have long been relayed.
+//! How far past block E - 1 the tip of a node must be for the node to stop taking BLS locks
+//! whatever else it knows: the cut of a network without ChainLocks, and of a node that connects
+//! these blocks long after they were made.
 static constexpr int BLS_LOCKS_CUT_DEPTH{8};
 
+//! The least time between a node's seeing block E - 1 connected and its cut by a ChainLock. A
+//! signing session that was open when its members reached block E - 1 can still end, and a
+//! member drops a session that long after its last new share (CSigSharesManager): by then no
+//! lock that honest members were making is still on its way. The block after E - 1 can follow
+//! it at once, so the number of blocks says nothing about that.
+static constexpr std::chrono::seconds BLS_LOCKS_CUT_DELAY{60};
+
+//! What a node knows, beyond its tip, that decides whether it has passed its cut
+struct BLSLocksView {
+    //! The greatest height that a ChainLock names which this node verified (of either scheme,
+    //! its block known or not) or which the coinbase of its tip proves. -1 if none.
+    int highest_chainlock_height{-1};
+    //! BLS_LOCKS_CUT_DELAY has passed since this node saw the block E - 1 of its chain connected
+    bool waited{false};
+    //! The node passed its cut before, with the same block E - 1 in its chain
+    bool cut_before{false};
+};
+
 /**
- * What a node with this tip, whose highest verified ChainLock (of either scheme, its block
- * known or not) is for `highest_chainlock_height`, does with BLS InstantSend locks.
+ * What a node with this tip does with BLS InstantSend locks.
+ *
+ * The BLS InstantSend quorums stop signing when a member's tip is block E - 1 (IsBLSSigningOver).
+ * The cut is where a node stops taking their locks, and it is put well after that, so that no
+ * lock the quorums were still making falls on both sides of different nodes' cuts:
+ * - the node holds a ChainLock for a block at height E or above with its tip at E or above (a
+ *   whole block after the quorums stopped), and BLS_LOCKS_CUT_DELAY has passed; or
+ * - its tip is BLS_LOCKS_CUT_DEPTH blocks past E - 1.
+ * A node that has passed its cut stays past it while that block E - 1 is in its chain.
  */
-BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, int highest_chainlock_height);
+BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, const BLSLocksView& view);
+
+//! The block E - 1 of the chain of `tip`: the last block before the exclusive stage, with which
+//! E is final. Null while the tip is below it or no height E is named.
+const CBlockIndex* GetLastBLSBlock(const CBlockIndex* tip, const ChainstateManager& chainman);
 
 /**
  * Whether the quorums of a BLS type have stopped signing at this tip: a member makes no share

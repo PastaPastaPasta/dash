@@ -110,6 +110,13 @@ public:
     Uint256HashMap<InstantSendLockPtr> RemoveConfirmedInstantSendLocks(int nUntilHeight) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /** The transactions that hold the lock of a BLS quorum and no lock of a P-384 quorum. */
     std::vector<uint256> GetBLSLockedTxids() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    /** The transactions whose BLS lock was taken late (CInstantSendManager::MarkLateBLSLock). */
+    void WriteLateBLSLock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    void EraseLateBLSLocks(const std::vector<uint256>& txids) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    std::vector<uint256> GetLateBLSLocks() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    /** The block E - 1 with which this node passed its cut (llmq::BLSLocks); null if it never did. */
+    void WriteBLSLocksCut(const uint256& last_bls_block) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    uint256 GetBLSLocksCut() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /**
      * Removes IS Locks from the archive if the tx was confirmed 100 blocks before nUntilHeight
      * @param nUntilHeight the height from which to base the remove of archive IS Locks

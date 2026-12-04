@@ -16,6 +16,8 @@ static constexpr std::string_view DB_HASH_BY_TXID{"is_tx"};
 static constexpr std::string_view DB_ISLOCK_BY_HASH{"is_i"};
 static constexpr std::string_view DB_MINED_BY_HEIGHT_AND_HASH{"is_m"};
 static constexpr std::string_view DB_VERSION{"is_v"};
+static constexpr std::string_view DB_LATE_BLS_LOCK{"is_late"};
+static constexpr std::string_view DB_BLS_LOCKS_CUT{"is_cut"};
 
 namespace instantsend {
 namespace {
@@ -223,6 +225,56 @@ std::vector<uint256> CInstantSendDb::GetBLSLockedTxids() const
         it->Next();
     }
     return txids;
+}
+
+void CInstantSendDb::WriteLateBLSLock(const uint256& txid)
+{
+    LOCK(cs_db);
+    db->Write(std::make_tuple(std::string{DB_LATE_BLS_LOCK}, txid), true);
+}
+
+void CInstantSendDb::EraseLateBLSLocks(const std::vector<uint256>& txids)
+{
+    if (txids.empty()) return;
+    LOCK(cs_db);
+    CDBBatch batch(*db);
+    for (const uint256& txid : txids) {
+        batch.Erase(std::make_tuple(std::string{DB_LATE_BLS_LOCK}, txid));
+    }
+    db->WriteBatch(batch);
+}
+
+std::vector<uint256> CInstantSendDb::GetLateBLSLocks() const
+{
+    LOCK(cs_db);
+    auto it = std::unique_ptr<CDBIterator>(db->NewIterator());
+    auto firstKey = std::make_tuple(std::string{DB_LATE_BLS_LOCK}, uint256());
+    it->Seek(firstKey);
+
+    std::vector<uint256> txids;
+    while (it->Valid()) {
+        decltype(firstKey) curKey;
+        if (!it->GetKey(curKey) || std::get<0>(curKey) != DB_LATE_BLS_LOCK) {
+            break;
+        }
+        txids.push_back(std::get<1>(curKey));
+        it->Next();
+    }
+    return txids;
+}
+
+void CInstantSendDb::WriteBLSLocksCut(const uint256& last_bls_block)
+{
+    LOCK(cs_db);
+    db->Write(DB_BLS_LOCKS_CUT, last_bls_block);
+}
+
+uint256 CInstantSendDb::GetBLSLocksCut() const
+{
+    LOCK(cs_db);
+    uint256 last_bls_block;
+    db->Read(DB_BLS_LOCKS_CUT, last_bls_block);
+    return last_bls_block;
 }
 
 void CInstantSendDb::RemoveArchivedInstantSendLocks(int nUntilHeight)
