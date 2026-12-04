@@ -35,8 +35,11 @@ struct PQCLParams {
     static constexpr int NEVER{-1};
 
     //! Scheme byte of ChainLock certificates. Masternodes need a key of this scheme to be eligible.
+    //! Must be one of registrationSchemes (SchemesConsistent).
     uint8_t scheme{2};
-    //! Schemes a ProUpAttTx may register, as a bitmask with bit (scheme - 1)
+    //! Schemes a ProUpAttTx may register, as a bitmask with bit (scheme - 1). Consensus, and
+    //! fixed for the life of a chain: a block that registered a key of a scheme is valid only
+    //! while the scheme is in the set.
     uint8_t registrationSchemes{0x03};
     //! Smallest XMSS tree height a ProUpAttTx may register
     int minXmssHeight{16};
@@ -75,6 +78,14 @@ struct PQCLParams {
     {
         return value >= 1 && value <= 8 && ((registrationSchemes >> (value - 1)) & 1) != 0;
     }
+    //! Whether a key of this scheme and, for XMSS, this tree height can be registered
+    [[nodiscard]] bool IsRegistrationKey(uint8_t key_scheme, int xmss_height) const
+    {
+        return IsRegistrationScheme(key_scheme) && (key_scheme != 2 || xmss_height >= minXmssHeight);
+    }
+    //! Certificates are signed with keys that can be registered. Otherwise no quorum ever has
+    //! a member, and from the enforcement height there is no ChainLock.
+    [[nodiscard]] bool SchemesConsistent() const { return IsRegistrationScheme(scheme); }
     [[nodiscard]] const PQQuorumParams* GetQuorum(LLMQType type) const
     {
         if (type == LLMQType::LLMQ_NONE) return nullptr;

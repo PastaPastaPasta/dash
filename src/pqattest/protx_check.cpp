@@ -80,7 +80,9 @@ bool CheckPayload(const CTransaction& tx, const std::optional<CProUpAttTx>& opt_
     const CAttestationKey& key{opt_ptx->key};
     const bool is_exit{opt_ptx->authType == CProUpAttTx::AUTH_EXIT};
     const bool by_operator{opt_ptx->authType == CProUpAttTx::AUTH_OPERATOR};
-    if (!consensus_params.pqcl.IsRegistrationScheme(key.SchemeByte())) {
+    // What a chain registers, it registers for good (PQCLParams::registrationSchemes). A key
+    // may leave its slot whatever its scheme: an exit puts no key anywhere.
+    if (!is_exit && !consensus_params.pqcl.IsRegistrationScheme(key.SchemeByte())) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-scheme");
     }
     // The key says which chain it is for and, XMSS, which block height each of its leaves stands

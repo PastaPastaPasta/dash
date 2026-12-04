@@ -202,6 +202,13 @@ static void ApplyPQCLOptions(Consensus::PQCLParams& pqcl, const CChainParams::PQ
         quorum.cycleLength = shape.cycle_length;
     };
     if (opts.scheme) pqcl.scheme = *opts.scheme;
+    if (opts.registration_schemes) pqcl.registrationSchemes = *opts.registration_schemes;
+    if (!pqcl.SchemesConsistent()) {
+        throw std::runtime_error(strprintf(
+            "pqcl: certificates of scheme %d on a chain that registers no key of that scheme (registration schemes "
+            "0x%02x): no quorum would ever have a member",
+            pqcl.scheme, pqcl.registrationSchemes));
+    }
     if (opts.chainlocks) apply_quorum(pqcl.chainlocks, *opts.chainlocks);
     if (opts.platform) apply_quorum(pqcl.platform, *opts.platform);
     if (opts.activation_height) pqcl.activationHeight = *opts.activation_height;
@@ -300,6 +307,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.scheme = 2;              // XMSS
+        consensus.pqcl.registrationSchemes = 0x03; // ML-DSA-65 and XMSS
         consensus.pqcl.chainlocks = Consensus::PQ_100_75;
         consensus.pqcl.platform = Consensus::PQ_100_67_EVO;
 
@@ -517,6 +526,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.scheme = 2;              // XMSS
+        consensus.pqcl.registrationSchemes = 0x03; // ML-DSA-65 and XMSS
         consensus.pqcl.chainlocks = Consensus::PQ_50_38;
         consensus.pqcl.platform = Consensus::PQ_25_17_EVO;
 
@@ -707,6 +718,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.scheme = 2;              // XMSS; -pqclparams
+        consensus.pqcl.registrationSchemes = 0x03; // ML-DSA-65 and XMSS; -pqclregschemes
         consensus.pqcl.chainlocks = Consensus::PQ_DEVNET;
         consensus.pqcl.platform = Consensus::PQ_DEVNET_EVO;
         consensus.pqcl.minXmssHeight = 10; // keys that take a second to generate
@@ -1013,6 +1026,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
+        consensus.pqcl.scheme = 2;              // XMSS; -pqclparams
+        consensus.pqcl.registrationSchemes = 0x03; // ML-DSA-65 and XMSS; -pqclregschemes
         consensus.pqcl.chainlocks = Consensus::PQ_TEST;
         consensus.pqcl.platform = Consensus::PQ_TEST_EVO;
         consensus.pqcl.minXmssHeight = 10; // keys that take a second to generate

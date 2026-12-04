@@ -79,6 +79,21 @@ static void ReadPQCLArgs(const ArgsManager& args, CChainParams::PQCLOptions& opt
         }
         LogPrintf("Setting pqcl parameters to %s\n", args.GetArg("-pqclparams", ""));
     }
+    if (args.IsArgSet("-pqclregschemes")) {
+        uint8_t schemes{0};
+        for (const std::string& name : SplitString(args.GetArg("-pqclregschemes", ""), ',')) {
+            if (name == "mldsa65") {
+                schemes |= 0x01;
+            } else if (name == "xmss") {
+                schemes |= 0x02;
+            } else {
+                throw std::runtime_error(
+                    strprintf("Invalid -pqclregschemes scheme (%s), expecting mldsa65, xmss or both with a comma", name));
+            }
+        }
+        options.registration_schemes = schemes;
+        LogPrintf("Setting pqcl registration schemes to %s\n", args.GetArg("-pqclregschemes", ""));
+    }
     if (args.IsArgSet("-pqclactivationheight")) {
         options.activation_height = ParsePQCLInt(args.GetArg("-pqclactivationheight", ""), "-pqclactivationheight");
         if (*options.activation_height < 1) {
@@ -435,6 +450,7 @@ void SetupChainParamsOptions(ArgsManager& argsman)
     argsman.AddArg("-llmqtestplatformparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_TEST_PLATFORM quorum (default: 3:2, regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-minimumdifficultyblocks=<n>", "The number of blocks that can be mined with the minimum difficulty at the start of a chain (default: 0, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-pqclparams=<scheme>:<size>:<threshold>:<cycle>(:<enforce_height>(:<freeze_height>(:<contest_window>(:<registration_lead>))))", "Set the signature scheme (mldsa65 or xmss) and the quorum of ChainLock certificates, the block height from which certificates are enforced and the block height at which attestation key registration is frozen (-1: never, the default; enforcement is reached only if the pqcl deployment is active by then), how many blocks before the freeze a key change voids its slot (default: 0), and how many blocks the activation must lie before the freeze and its contest window for the freeze to be reached (default: 24 on a devnet, 8 on regtest). (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-pqclregschemes=<scheme>(,<scheme>)", "The signature schemes of which a masternode may register an attestation key: mldsa65, xmss or both (default: both). The scheme of -pqclparams must be among them. Consensus, and not to be changed on a chain that has keys. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-pqclactivationheight=<n>", "Activate the pqcl deployment at this block height instead of by its version bit. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-pqclplatformparams=<size>:<threshold>:<cycle>", "Set the attestation quorum of the Platform type. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-powtargetspacing=<n>", "Override the default PowTargetSpacing value in seconds (default: 2.5 minutes, devnet-only)", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::CHAINPARAMS);

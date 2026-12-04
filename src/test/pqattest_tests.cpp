@@ -1822,6 +1822,10 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK_EQUAL(consensus.pqcl.freezeHeight, Consensus::PQCLParams::NEVER);
         BOOST_CHECK_EQUAL(consensus.pqcl.freezeContestWindow, 0);
         BOOST_CHECK_GE(consensus.pqcl.minXmssHeight, 16);
+        // Certificates of a scheme of which no key can be registered would never have a quorum
+        BOOST_CHECK(consensus.pqcl.SchemesConsistent());
+        BOOST_CHECK_EQUAL(consensus.pqcl.scheme, 2);
+        BOOST_CHECK_EQUAL(consensus.pqcl.registrationSchemes, 0x03);
         for (const auto* quorum : {&consensus.pqcl.chainlocks, &consensus.pqcl.platform}) {
             BOOST_CHECK_GE(static_cast<int>(quorum->type), 130);
             BOOST_CHECK_LE(static_cast<int>(quorum->type), 139);
@@ -1890,8 +1894,36 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
                                   "-pqclplatformparams=4:3",
                                   "-pqclactivationheight=0",
                                   "-pqclactivationheight=-1",
-                                  "-pqclactivationheight=x"}) {
+                                  "-pqclactivationheight=x",
+                                  "-pqclregschemes=ecdsa",
+                                  "-pqclregschemes=",
+                                  "-pqclregschemes=mldsa65,",
+                                  // Certificates are XMSS unless -pqclparams says otherwise
+                                  "-pqclregschemes=mldsa65"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);
+    }
+    // The schemes of which a chain registers keys. The certificate scheme has to be one of
+    // them: a chain on which no key of that scheme can be registered never has a quorum.
+    for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::DEVNET, ChainType::REGTEST}) {
+        ArgsManager args;
+        if (chain == ChainType::DEVNET) args.ForceSetArg("-devnet", "pqcl-unit");
+        BOOST_CHECK(CreateChainParams(args, chain)->GetConsensus().pqcl.SchemesConsistent());
+    }
+    BOOST_CHECK_EQUAL(regtest_with({})->GetConsensus().pqcl.registrationSchemes, 0x03);
+    BOOST_CHECK_EQUAL(regtest_with({"-pqclregschemes=xmss,mldsa65"})->GetConsensus().pqcl.registrationSchemes, 0x03);
+    BOOST_CHECK_EQUAL(regtest_with({"-pqclregschemes=xmss"})->GetConsensus().pqcl.registrationSchemes, 0x02);
+    {
+        const auto& pqcl{regtest_with({"-pqclparams=mldsa65:4:3:8", "-pqclregschemes=mldsa65"})->GetConsensus().pqcl};
+        BOOST_CHECK_EQUAL(pqcl.registrationSchemes, 0x01);
+        BOOST_CHECK(pqcl.IsRegistrationKey(1, 0));
+        BOOST_CHECK(!pqcl.IsRegistrationKey(2, 20));
+    }
+    BOOST_CHECK_THROW(regtest_with({"-pqclparams=xmss:4:3:8", "-pqclregschemes=mldsa65"}), std::runtime_error);
+    BOOST_CHECK_THROW(regtest_with({"-pqclparams=mldsa65:4:3:8", "-pqclregschemes=xmss"}), std::runtime_error);
+    {
+        const auto& pqcl{CreateChainParams(ArgsManager{}, ChainType::MAIN)->GetConsensus().pqcl};
+        BOOST_CHECK(pqcl.IsRegistrationKey(2, 16) && pqcl.IsRegistrationKey(2, 20));
+        BOOST_CHECK(!pqcl.IsRegistrationKey(2, 10));
     }
 
     // On a devnet -vbparams was never read. It is read for pqcl now, and for nothing else: what a

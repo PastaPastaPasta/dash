@@ -742,6 +742,73 @@ BOOST_AUTO_TEST_CASE(a_tree_that_cannot_be_computed_fails_its_caller_and_nothing
     }
 }
 
+BOOST_AUTO_TEST_CASE(a_store_keeps_to_the_keys_its_chain_registers)
+{
+    // A chain says which schemes it registers and how small an XMSS tree may be
+    // (PQCLParams::registrationSchemes, minXmssHeight). A store makes no other key: the operator
+    // hears it before a tree is computed, not when the registration is refused.
+    const fs::path dir{m_args.GetDataDirBase() / "pqcl" / "policy"};
+    const KeyPolicy mldsa_only{.schemes = 0x01, .min_xmss_height = 16};
+    const KeyPolicy both{.schemes = 0x03, .min_xmss_height = HEIGHT};
+    const KeyPolicy tall_trees{.schemes = 0x03, .min_xmss_height = 16};
+    BOOST_CHECK(mldsa_only.Takes(Scheme::MLDSA65, 0) && !mldsa_only.Takes(Scheme::XMSS, 20));
+    BOOST_CHECK(tall_trees.Takes(Scheme::XMSS, 16) && !tall_trees.Takes(Scheme::XMSS, HEIGHT));
+    uint256 xmss_id, mldsa_id;
+    CAttestationKey xmss_registered;
+    {
+        KeyStore store{dir, CHAIN_ID, both};
+        std::string error;
+        const auto xmss_key{store.Generate(Scheme::XMSS, HEIGHT, START, 2, error)};
+        BOOST_REQUIRE_MESSAGE(xmss_key, error);
+        xmss_id = xmss_key->GetId();
+        xmss_registered = xmss_key->Registered();
+        const auto mldsa{store.Generate(Scheme::MLDSA65, 0, 0, 2, error)};
+        BOOST_REQUIRE_MESSAGE(mldsa, error);
+        mldsa_id = mldsa->GetId();
+        BOOST_CHECK(xmss_key->GetInfo().registrable && mldsa->GetInfo().registrable);
+    }
+    for (const KeyPolicy& policy : {mldsa_only, tall_trees}) {
+        KeyStore store{dir, CHAIN_ID, policy};
+        std::string error;
+        BOOST_CHECK(store.Generate(Scheme::XMSS, HEIGHT, START, 2, error) == nullptr);
+        BOOST_CHECK_MESSAGE(error.find("this chain registers no") != std::string::npos, error);
+        BOOST_CHECK(!fs::exists(dir / "tmp-leftover") && fs::is_directory(dir));
+        // A key that is in the directory already is loaded without its tree: with the tree
+        // file gone it would otherwise be computed again at every start
+        fs::remove(dir / fs::u8path(xmss_id.ToString()) / "tree.dat");
+        std::vector<std::string> environment, not_registrable;
+        BOOST_CHECK(store.LoadAll(2, &environment, &not_registrable).empty());
+        BOOST_CHECK(environment.empty());
+        BOOST_REQUIRE_EQUAL(not_registrable.size(), 1U);
+        BOOST_CHECK_EQUAL(not_registrable.front(), xmss_id.ToString());
+        BOOST_CHECK(!fs::exists(dir / fs::u8path(xmss_id.ToString()) / "tree.dat"));
+        const auto xmss_key{store.Get(xmss_id)};
+        BOOST_REQUIRE(xmss_key);
+        BOOST_CHECK(!xmss_key->GetInfo().registrable);
+        BOOST_CHECK_EQUAL(xmss_key->GetInfo().tree, "none");
+        // It attests nothing, with a floor or without
+        xmss_key->SetFloor(0);
+        std::vector<uint8_t> sig;
+        BOOST_CHECK(store.SignAttestation(*xmss_key, xmss_registered, START, BlockHash(1), sig) ==
+                    SignError::NOT_REGISTRABLE);
+        BOOST_CHECK(sig.empty());
+        BOOST_CHECK(!xmss_key->AttestedMessage(START));
+        // What it can still sign is what takes it out of a slot: its management key has no state
+        BOOST_CHECK(xmss_key->SignManagement(BlockHash(2), sig) == SignError::OK);
+        BOOST_CHECK(VerifyManagement(xmss_registered, BlockHash(2), sig));
+        // The key the chain does register is as it was
+        const auto mldsa{store.Get(mldsa_id)};
+        BOOST_REQUIRE(mldsa);
+        BOOST_CHECK(mldsa->GetInfo().registrable);
+    }
+    // Under a chain that takes it the same directory gives the key back, tree and all
+    KeyStore store{dir, CHAIN_ID, both};
+    BOOST_CHECK(store.LoadAll(2).empty());
+    BOOST_REQUIRE(store.Get(xmss_id));
+    BOOST_CHECK_EQUAL(store.Get(xmss_id)->GetInfo().tree, "ok");
+    BOOST_CHECK(fs::exists(dir / fs::u8path(xmss_id.ToString()) / "tree.dat"));
+}
+
 BOOST_AUTO_TEST_CASE(an_attestation_verifies_only_under_a_bound_key)
 {
     // Consensus hands VerifyAttestation keys that were checked when they were registered.

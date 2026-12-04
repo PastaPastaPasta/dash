@@ -187,6 +187,7 @@ public:
             int cycle_length;
         };
         std::optional<uint8_t> scheme{};
+        std::optional<uint8_t> registration_schemes{};
         std::optional<Quorum> chainlocks{};
         std::optional<int> activation_height{};
         std::optional<int> enforce_height{};

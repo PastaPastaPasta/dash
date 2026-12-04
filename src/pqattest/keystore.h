@@ -49,8 +49,26 @@ enum class SignError {
     JOURNAL_FAILED,
     //! Something else signs with this key: an attestation by it that this process did not make
     TWIN,
+    //! The chain registers no key of this scheme or XMSS height: the key attests nothing
+    NOT_REGISTRABLE,
 };
 [[nodiscard]] std::string SignErrorString(SignError error);
+
+/** Which keys a chain registers (Consensus::PQCLParams). A key store generates no other. One
+ *  that it finds in its directory is loaded without its tree and attests nothing: all it can
+ *  still do is sign for leaving a slot it may hold. */
+struct KeyPolicy {
+    //! Bit (scheme - 1) for every scheme that can be registered
+    uint8_t schemes{0xff};
+    //! Smallest XMSS tree height that can be registered
+    int min_xmss_height{0};
+    [[nodiscard]] bool Takes(Scheme scheme, int xmss_height) const
+    {
+        const uint8_t value{static_cast<uint8_t>(scheme)};
+        return value >= 1 && value <= 8 && ((schemes >> (value - 1)) & 1) != 0 &&
+               (scheme != Scheme::XMSS || xmss_height >= min_xmss_height);
+    }
+};
 
 /** A secret attestation key together with the durable record of the blocks it
  *  has attested. It lives in its own directory:
@@ -107,7 +125,8 @@ public:
      *  this process had to work with (no thread or no memory to compute the tree again, the
      *  tree not written): nothing is wrong with the key, and the same start may succeed later. */
     static std::unique_ptr<SigningKey> Load(const fs::path& dir, const uint256& chain_id, int threads,
-                                            std::string& error, bool* environment = nullptr) NO_THREAD_SAFETY_ANALYSIS;
+                                            std::string& error, bool* environment = nullptr,
+                                            const KeyPolicy& policy = {}) NO_THREAD_SAFETY_ANALYSIS;
 
     ~SigningKey();
     SigningKey(const SigningKey&) = delete;
@@ -167,8 +186,10 @@ public:
         bool twin_detected{false};
         //! A journal write failed beyond repair: it does not attest until restart
         bool journal_failed{false};
-        //! XMSS: "ok", "rebuilding" or "failed"
+        //! XMSS: "ok", "rebuilding", "failed", or "none" for a key the chain does not register
         std::string tree{"ok"};
+        //! Whether the chain registers keys of this scheme and height (KeyPolicy)
+        bool registrable{true};
     };
     [[nodiscard]] Info GetInfo() const EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
@@ -206,7 +227,9 @@ private:
     enum class TreeState {
         OK,
         REBUILDING,
-        FAILED
+        FAILED,
+        //! A key the chain does not register: never read, never computed
+        NONE
     };
 
     fs::path m_dir;
@@ -224,6 +247,8 @@ private:
     std::vector<uint8_t> m_pubkey;
     uint256 m_id;
     CAttestationKey m_registered;
+    //! KeyPolicy::Takes() when the key was loaded
+    bool m_registrable{true};
 
     mutable Mutex m_mutex;
     std::FILE* m_journal GUARDED_BY(m_mutex){nullptr};
@@ -297,23 +322,27 @@ class KeyStore
 {
     const fs::path m_dir;
     const uint256 m_chain_id;
+    const KeyPolicy m_policy;
     mutable Mutex m_mutex;
     std::map<uint256, std::shared_ptr<SigningKey>> m_keys GUARDED_BY(m_mutex);
 
 public:
-    KeyStore(fs::path dir, const uint256& chain_id) :
+    KeyStore(fs::path dir, const uint256& chain_id, const KeyPolicy& policy = {}) :
         m_dir{std::move(dir)},
-        m_chain_id{chain_id}
+        m_chain_id{chain_id},
+        m_policy{policy}
     {
     }
 
     /** Loads every key directory. Returns descriptions of the ones that failed because of
      *  what is in them; those that failed for want of a thread, memory or disk (see
-     *  SigningKey::Load) go to `environment_failures`. */
-    std::vector<std::string> LoadAll(int threads, std::vector<std::string>* environment_failures = nullptr)
+     *  SigningKey::Load) go to `environment_failures`. A key the chain does not register is
+     *  loaded without its tree and named in `not_registrable`. */
+    std::vector<std::string> LoadAll(int threads, std::vector<std::string>* environment_failures = nullptr,
+                                     std::vector<std::string>* not_registrable = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    /** Generates a key for this store's chain. `start_height` is the block height of an XMSS
-     *  key's first leaf and 0 for ML-DSA-65. */
+    /** Generates a key for this store's chain, if the chain registers such keys. `start_height`
+     *  is the block height of an XMSS key's first leaf and 0 for ML-DSA-65. */
     std::shared_ptr<SigningKey> Generate(Scheme scheme, int xmss_height, int32_t start_height, int threads,
                                          std::string& error, const std::function<bool()>& interrupt = {})
         EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);

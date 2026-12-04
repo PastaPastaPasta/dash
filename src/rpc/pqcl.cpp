@@ -238,6 +238,8 @@ RPCHelpMan pqcl_status()
                  "Masternodes only: outcome of the last attestation attempt"},
                 {RPCResult::Type::NUM, "signerHeight", /*optional=*/true,
                  "Masternodes only: height of the tip that attempt was about, -1 before the first"},
+                {RPCResult::Type::ARR, "registrationSchemes", "The schemes of which this chain registers keys",
+                 {{RPCResult::Type::STR, "", "Scheme"}}},
             }},
         RPCExamples{HelpExampleCli("pqcl", "status")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
@@ -292,6 +294,11 @@ RPCHelpMan pqcl_status()
                 ret.pushKV("signer", node.pqcl_signer->LastStatus());
                 ret.pushKV("signerHeight", node.pqcl_signer->StatusHeight());
             }
+            UniValue schemes{UniValue::VARR};
+            for (uint8_t scheme{1}; scheme <= 2; ++scheme) {
+                if (params.IsRegistrationScheme(scheme)) schemes.push_back(SchemeString(scheme));
+            }
+            ret.pushKV("registrationSchemes", schemes);
             return ret;
         },
     };
@@ -312,6 +319,7 @@ UniValue KeyToJson(const NodeContext& node, const pqattest::SigningKey& key)
     obj.pushKV("twinDetected", info.twin_detected);
     obj.pushKV("journalFailed", info.journal_failed);
     if (key.XmssHeight()) obj.pushKV("tree", info.tree);
+    obj.pushKV("registrable", info.registrable);
     obj.pushKV("startHeight", key.Registered().StartHeight());
     if (key.Registered().XmssHeight()) obj.pushKV("lastHeight", key.Registered().LastHeight());
     if (const auto holder{pqattest::FindAttestationKeyHolder(TipList(node), key.GetId())}) {
@@ -333,7 +341,10 @@ const std::vector<RPCResult> KEY_RESULT{
      "An attestation by this key that this node did not make was seen: another node signs with a copy of the "
      "key. This node does not attest with it until it is restarted"},
     {RPCResult::Type::BOOL, "journalFailed", "A journal write failed beyond repair: no attestation until restart"},
-    {RPCResult::Type::STR, "tree", /*optional=*/true, "XMSS: state of the tree cache: ok, rebuilding or failed"},
+    {RPCResult::Type::STR, "tree", /*optional=*/true,
+     "XMSS: state of the tree cache: ok, rebuilding or failed; none for a key that is not registrable"},
+    {RPCResult::Type::BOOL, "registrable",
+     "Whether this chain registers keys of this scheme and tree height. A key that is not attests nothing"},
     {RPCResult::Type::NUM, "startHeight", "First height the key attests: fixed when an XMSS key is generated, 0 for ML-DSA"},
     {RPCResult::Type::NUM, "lastHeight", /*optional=*/true, "Last height an XMSS key can attest"},
     {RPCResult::Type::STR_HEX, "proTxHash", /*optional=*/true, "The masternode the key is registered for at the tip"},
@@ -366,6 +377,17 @@ RPCHelpMan pqcl_keygen()
             const int xmss_height{request.params[1].isNull() ? 16 : request.params[1].getInt<int>()};
             if (*scheme == pqattest::Scheme::XMSS && !pqattest::xmss::IsSupportedHeight(xmss_height)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "xmss_height must be 10, 16 or 20");
+            }
+            // What the registration would be refused for, said before a tree is computed
+            const Consensus::PQCLParams& pqcl{EnsureChainman(node).GetConsensus().pqcl};
+            if (!pqcl.IsRegistrationScheme(static_cast<uint8_t>(*scheme))) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   strprintf("this chain registers no %s key", request.params[0].get_str()));
+            }
+            if (*scheme == pqattest::Scheme::XMSS && xmss_height < pqcl.minXmssHeight) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   strprintf("this chain registers no XMSS key of a tree height below %d",
+                                             pqcl.minXmssHeight));
             }
             const int threads{request.params[2].isNull() ? pqattest::DefaultKeyThreads() : request.params[2].getInt<int>()};
             if (threads < 1 || threads > 64)
@@ -448,6 +470,10 @@ RPCHelpMan pqcl_registration()
                 throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("This key is registered for masternode %s. A key "
                                                                     "sits in one slot at a time.",
                                                                     holder->proTxHash.ToString()));
+            }
+            if (!key->GetInfo().registrable) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "this chain registers no key of this scheme or XMSS tree height");
             }
             registration.key = key->Registered();
             const uint256 pop_hash{pqattest::PopHash(pqattest::ChainId(chainman.GetConsensus()), registration.proTxHash,

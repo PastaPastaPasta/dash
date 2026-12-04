@@ -2213,15 +2213,24 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                                    .wipe = fReindex || fReindexChainState,
                                    .keep_certificates = static_cast<int>(args.GetIntArg("-pqclkeepcerts", pqattest::DEFAULT_KEEP_CERTIFICATES))});
     node.pqcl_manager->SetChainlockHandler(node.clhandler.get());
-    node.pqcl_keystore = std::make_unique<pqattest::KeyStore>(args.GetDataDirNet() / "pqcl" / "keys",
-                                                              pqattest::ChainId(chainman.GetConsensus()));
+    node.pqcl_keystore = std::make_unique<pqattest::KeyStore>(
+        args.GetDataDirNet() / "pqcl" / "keys", pqattest::ChainId(chainman.GetConsensus()),
+        pqattest::KeyPolicy{.schemes = chainman.GetConsensus().pqcl.registrationSchemes,
+                            .min_xmss_height = chainman.GetConsensus().pqcl.minXmssHeight});
     node.pqcl_manager->SetKeyStore(node.pqcl_keystore.get());
     {
         // A key whose files are not fit to be loaded is left out and the operator told. A key
         // that could not be loaded for want of a thread, memory or disk is a failed start.
         std::vector<std::string> environment_failures;
-        for (const std::string& key_error : node.pqcl_keystore->LoadAll(pqattest::DefaultKeyThreads(), &environment_failures)) {
+        std::vector<std::string> not_registrable;
+        for (const std::string& key_error :
+             node.pqcl_keystore->LoadAll(pqattest::DefaultKeyThreads(), &environment_failures, &not_registrable)) {
             InitWarning(strprintf(_("Attestation key not loaded: %s"), key_error));
+        }
+        for (const std::string& key_id : not_registrable) {
+            InitWarning(strprintf(_("Attestation key %s is of a scheme or tree height that this chain does not "
+                                    "register. It attests nothing; its tree is not computed."),
+                                  key_id));
         }
         if (!environment_failures.empty()) {
             return InitError(strprintf(_("Attestation key not loaded: %s"), environment_failures.front()));

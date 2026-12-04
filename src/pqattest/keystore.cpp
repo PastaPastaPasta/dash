@@ -207,6 +207,8 @@ std::string SignErrorString(SignError error)
         return "the XMSS tree cache is being computed again";
     case SignError::TREE_FAILED:
         return "the XMSS tree cache could not be computed again; restart the node";
+    case SignError::NOT_REGISTRABLE:
+        return "this chain registers no key of this scheme or tree height";
     case SignError::JOURNAL_FAILED:
         return "a journal write failed and could not be undone; restart the node";
     case SignError::TWIN:
@@ -549,7 +551,7 @@ bool SigningKey::ReplayJournal(bool& usable, std::string& error)
 }
 
 std::unique_ptr<SigningKey> SigningKey::Load(const fs::path& dir, const uint256& chain_id, int threads,
-                                             std::string& error, bool* environment)
+                                             std::string& error, bool* environment, const KeyPolicy& policy)
 {
     std::vector<uint8_t> raw;
     if (!ReadWholeFile(dir / KEY_FILE, 4096, raw)) {
@@ -583,7 +585,10 @@ std::unique_ptr<SigningKey> SigningKey::Load(const fs::path& dir, const uint256&
         return nullptr;
     }
 
-    if (key->m_scheme == Scheme::XMSS && !key->OpenTreeFile(error)) {
+    // A key that can hold no seat needs no tree: minutes of work at every start otherwise
+    key->m_registrable = policy.Takes(key->m_scheme, key->m_xmss_height);
+    if (!key->m_registrable) key->m_tree_state = TreeState::NONE;
+    if (key->m_scheme == Scheme::XMSS && key->m_registrable && !key->OpenTreeFile(error)) {
         LogPrintf("pqattest: %s for key %s, recomputing it\n", error, key->m_id.ToString());
         error.clear();
         // That the tree could not be computed or written is the machine's doing. A tree that
@@ -738,6 +743,7 @@ SignError SigningKey::SignAttestation(const CAttestationKey& registered, int32_t
                                       std::vector<uint8_t>& sig)
 {
     sig.clear();
+    if (!m_registrable) return SignError::NOT_REGISTRABLE;
     // The whole key, with its start height: the leaf of a height follows from it.
     if (registered != m_registered || !registered.CoversHeights(height, height)) return SignError::NOT_COVERED;
     const uint256 msg{AttestationHash(m_binding.chain_id, height, block_hash)};
@@ -801,13 +807,18 @@ SigningKey::Info SigningKey::GetInfo() const
     info.floor = m_floor;
     info.twin_detected = m_twin_detected;
     info.journal_failed = m_journal_failed;
-    info.tree = m_tree_state == TreeState::OK ? "ok" : m_tree_state == TreeState::REBUILDING ? "rebuilding" : "failed";
+    info.tree = m_tree_state == TreeState::OK           ? "ok"
+                : m_tree_state == TreeState::REBUILDING ? "rebuilding"
+                : m_tree_state == TreeState::NONE       ? "none"
+                                                        : "failed";
+    info.registrable = m_registrable;
     return info;
 }
 
 int DefaultKeyThreads() { return std::clamp<int>(static_cast<int>(std::thread::hardware_concurrency()), 1, 4); }
 
-std::vector<std::string> KeyStore::LoadAll(int threads, std::vector<std::string>* environment_failures)
+std::vector<std::string> KeyStore::LoadAll(int threads, std::vector<std::string>* environment_failures,
+                                           std::vector<std::string>* not_registrable)
 {
     std::vector<std::string> errors;
     std::error_code ec;
@@ -817,7 +828,8 @@ std::vector<std::string> KeyStore::LoadAll(int threads, std::vector<std::string>
         if (!entry.is_directory(ec) || fs::PathToString(entry.path().filename()).starts_with("tmp-")) continue;
         std::string error;
         bool environment{false};
-        std::shared_ptr<SigningKey> key{SigningKey::Load(entry.path(), m_chain_id, threads, error, &environment)};
+        std::shared_ptr<SigningKey> key{
+            SigningKey::Load(entry.path(), m_chain_id, threads, error, &environment, m_policy)};
         if (!key) {
             (environment && environment_failures != nullptr ? *environment_failures : errors).push_back(error);
             continue;
@@ -828,6 +840,9 @@ std::vector<std::string> KeyStore::LoadAll(int threads, std::vector<std::string>
                 strprintf("%s: not the directory of key %s", fs::PathToString(entry.path()), key->GetId().ToString()));
             continue;
         }
+        if (!key->GetInfo().registrable && not_registrable != nullptr) {
+            not_registrable->push_back(key->GetId().ToString());
+        }
         m_keys.emplace(key->GetId(), std::move(key));
     }
     return errors;
@@ -836,6 +851,14 @@ std::vector<std::string> KeyStore::LoadAll(int threads, std::vector<std::string>
 std::shared_ptr<SigningKey> KeyStore::Generate(Scheme scheme, int xmss_height, int32_t start_height, int threads,
                                                std::string& error, const std::function<bool()>& interrupt)
 {
+    // Before anything is computed: an XMSS tree takes minutes, and a key the chain does not
+    // register would be found out only when its registration is refused
+    if (!m_policy.Takes(scheme, xmss_height)) {
+        error = ((m_policy.schemes >> (static_cast<uint8_t>(scheme) - 1)) & 1) == 0
+                    ? strprintf("this chain registers no %s key", std::string{SchemeName(scheme)})
+                    : strprintf("this chain registers no XMSS key of a tree height below %d", m_policy.min_xmss_height);
+        return nullptr;
+    }
     std::error_code ec;
     try {
         TryCreateDirectories(m_dir);
@@ -861,7 +884,7 @@ std::shared_ptr<SigningKey> KeyStore::Generate(Scheme scheme, int xmss_height, i
         return nullptr;
     }
     DirectoryCommit(m_dir);
-    std::shared_ptr<SigningKey> key{SigningKey::Load(final_dir, m_chain_id, threads, error)};
+    std::shared_ptr<SigningKey> key{SigningKey::Load(final_dir, m_chain_id, threads, error, nullptr, m_policy)};
     if (!key) return nullptr;
     // Made in this process: there is no earlier life in which it could have signed anything.
     key->SetFloor(0);
