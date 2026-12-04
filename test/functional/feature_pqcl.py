@@ -577,8 +577,8 @@ class PQCLTest(PQCLTestFramework):
         assert_equal(plain.submitblock(node0.getblock(block, 0)), "inconclusive")
         assert_equal(plain.getbestblockhash(), own)
         plain.pqcl("submitcert", cert["hex"])
+        self.wait_until(lambda: plain.getbestblockhash() == block)
         plain.syncwithvalidationinterfacequeue()
-        assert_equal(plain.getbestblockhash(), block)
         assert_equal(plain.getrawmempool(), [exit_txid])
         plain.setnetworkactive(True)
         for node in network:

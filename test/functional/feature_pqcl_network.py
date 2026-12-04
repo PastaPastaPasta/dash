@@ -809,14 +809,18 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(inputs(prepared) & inputs(other_prepared), set())
         # And it signs them for the transaction it prepared and no other. The outputs are not
         # what the key signs for, and the key signs for whatever inputs it is shown.
-        for change in ("pays somebody else", "pays less", "pays nobody"):
+        for change in ("pays somebody else", "pays less", "pays nobody", "spends more", "has another lock time"):
             changed = tx_from_hex(prepared)
             if change == "pays somebody else":
                 changed.vout[0].scriptPubKey = bytes.fromhex("51")
             elif change == "pays less":
                 changed.vout[0].nValue -= 1000
-            else:
+            elif change == "pays nobody":
                 changed.vout = []
+            elif change == "spends more":
+                changed.vin.append(tx_from_hex(other_prepared).vin[0])
+            else:
+                changed.nLockTime += 1
             assert_raises_rpc_error(-8, "or not as it was prepared", node0.protx, "pqcl_submit", changed.serialize().hex(),
                                     authorization)
         assert inputs(prepared) <= kept()

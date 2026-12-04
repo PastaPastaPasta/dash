@@ -1395,7 +1395,9 @@ static RPCHelpMan protx_pqcl_submit()
     return RPCHelpMan{
         "protx pqcl_submit",
         "\nCompletes a transaction of \"protx pqcl_prepare_rotate\" or \"protx pqcl_prepare_exit\" with the\n"
-        "authorisation that \"pqcl authorize\" made for it, signs its inputs and sends it to the network.\n" +
+        "authorisation that \"pqcl authorize\" made for it, signs its inputs and sends it to the network.\n"
+        "The transaction is taken once: with \"submit\" false, send what is returned with\n"
+        "\"sendrawtransaction\".\n" +
             HELP_REQUIRING_PASSPHRASE,
         {
             {"tx", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The prepared transaction."},
