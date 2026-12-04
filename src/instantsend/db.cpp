@@ -88,7 +88,10 @@ void CInstantSendDb::WriteNewInstantSendLock(const uint256& hash, const InstantS
             RemoveInstantSendLock(batch, replaced_hash, *replaced, /*keep_cache=*/false);
         }
     }
-    batch.Write(std::make_tuple(DB_ISLOCK_BY_HASH, hash), *islock);
+    {
+        const Consensus::P384FormsScope stored_forms{true};
+        batch.Write(std::make_tuple(DB_ISLOCK_BY_HASH, hash), *islock);
+    }
     batch.Write(std::make_tuple(DB_HASH_BY_TXID, islock->txid), hash);
     for (const auto& in : islock->inputs) {
         batch.Write(std::make_tuple(DB_HASH_BY_OUTPOINT, in), hash);
@@ -231,6 +234,7 @@ std::vector<uint256> CInstantSendDb::RemoveBLSInstantSendLocks()
         if (!it->GetKey(curKey) || std::get<0>(curKey) != DB_ISLOCK_BY_HASH) {
             break;
         }
+        const Consensus::P384FormsScope stored_forms{true};
         if (InstantSendLock islock; it->GetValue(islock) && !islock.IsP384()) {
             RemoveInstantSendLock(batch, std::get<1>(curKey), islock, /*keep_cache=*/false);
             txids.push_back(islock.txid);
@@ -314,6 +318,7 @@ std::vector<uint256> CInstantSendDb::GetBLSLockedTxids() const
         if (!it->GetKey(curKey) || std::get<0>(curKey) != DB_ISLOCK_BY_HASH) {
             break;
         }
+        const Consensus::P384FormsScope stored_forms{true};
         if (InstantSendLock islock; it->GetValue(islock) && !islock.IsP384()) {
             txids.push_back(islock.txid);
         }
@@ -440,6 +445,9 @@ InstantSendLockPtr CInstantSendDb::GetInstantSendLockByHashInternal(const uint25
     }
 
     ret = std::make_shared<InstantSendLock>();
+    // What this node stored has the form it was stored in, whatever the forms are for the block
+    // or the message that the thread is deciding about
+    const Consensus::P384FormsScope stored_forms{true};
     bool exists = db->Read(std::make_tuple(DB_ISLOCK_BY_HASH, hash), *ret);
     if (!exists || (::SerializeHash(*ret) != hash)) {
         ret = nullptr;

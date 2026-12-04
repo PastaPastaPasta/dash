@@ -104,6 +104,9 @@ bool CRecoveredSigsDb::ReadRecoveredSig(Consensus::LLMQType llmqType, const uint
         return false;
     }
 
+    // What this node stored has the form it was stored in, whatever the forms are for the block
+    // or the message that the thread is deciding about
+    const Consensus::P384FormsScope stored_forms{true};
     try {
         ret.Unserialize(ds);
         return true;
@@ -114,6 +117,7 @@ bool CRecoveredSigsDb::ReadRecoveredSig(Consensus::LLMQType llmqType, const uint
 
 bool CRecoveredSigsDb::GetRecoveredSigByHash(const uint256& hash, CRecoveredSig& ret) const
 {
+    const Consensus::P384FormsScope stored_forms{true};
     if (db->Read(std::make_pair(std::string("rs_p"), hash), ret)) {
         return true;
     }
