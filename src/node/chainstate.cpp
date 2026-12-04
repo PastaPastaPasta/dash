@@ -254,7 +254,16 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
         }
 
         if (const CBlockIndex* const tip{chainstate->m_chain.Tip()}; tip != nullptr) {
-            // What matters is whether attestation data is in the database, not whether the
+            // A chain with attestation data is the chain of a node that has the deployment.
+            // Without it this node would follow that chain as far as the next key update and
+            // stop there, with nothing that says why.
+            if (evo.dmnman->AttestationFormatMark() && !pqattest::CanActivate(chainman.GetConsensus())) {
+                return {ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB,
+                        _("The masternode database is of a chain with attestation keys of the pqcl deployment, and "
+                          "this node is started without the deployment (no -pqclparams or -pqclactivationheight, "
+                          "or a build for a network that does not have it)")};
+            }
+            // What matters is whether the chain has attestation data, not whether the
             // deployment is active at the tip: a node that upgrades after the activation holds
             // none. A list that does not even parse is not this build's either, on a chain
             // where it can hold such data; where it cannot, that is damage like any other and
@@ -267,9 +276,9 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
             if (!evo.dmnman->CanReadAttestationData(holds_attestation_data)) {
                 // Rebuilding the chain state from the same blocks does not help
                 return {ChainstateLoadStatus::FAILURE_INCOMPATIBLE_DB,
-                        _("The masternode database holds attestation keys that another build of the pqcl deployment "
-                          "wrote, in a format and under rules this build does not share. The chain of that build "
-                          "cannot be continued by this one")};
+                        _("The masternode database is of a chain with attestation keys that another build of the "
+                          "pqcl deployment wrote, in a format and under rules this build does not share. The chain "
+                          "of that build cannot be continued by this one")};
             }
         }
     }

@@ -894,12 +894,17 @@ void CDeterministicMNManager::MarkAttestationFormat()
     }
 }
 
-bool CDeterministicMNManager::CanReadAttestationData(bool tip_holds_attestation_data)
+std::optional<uint32_t> CDeterministicMNManager::AttestationFormatMark()
 {
-    if (!tip_holds_attestation_data) return true;
     LOCK(cs);
     uint32_t format{0};
-    return m_evoDb.Read(DB_ATTESTATION_FORMAT, format) && format == ATTESTATION_FORMAT;
+    return m_evoDb.Read(DB_ATTESTATION_FORMAT, format) ? std::make_optional(format) : std::nullopt;
+}
+
+bool CDeterministicMNManager::CanReadAttestationData(bool tip_holds_attestation_data)
+{
+    const std::optional<uint32_t> mark{AttestationFormatMark()};
+    return mark ? *mark == ATTESTATION_FORMAT : !tip_holds_attestation_data;
 }
 
 bool CDeterministicMNManager::ProcessBlock(gsl::not_null<const CBlockIndex*> pindex, BlockValidationState& state,

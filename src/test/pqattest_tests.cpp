@@ -1772,11 +1772,13 @@ BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
 
 BOOST_FIXTURE_TEST_CASE(attestation_data_format_is_marked, TestChainV19Setup)
 {
-    // The mark answers one question: is the attestation data in this database this build's.
-    // A database without attestation data is not asked, wherever its tip lies: one written by a
-    // release that does not know the deployment, or by this build with the deployment not
-    // configured, has a tip past the activation and nothing to be misread.
+    // The mark answers one question: did this database's chain ever have attestation data, and
+    // was it this build's. A database without a mark and without such data is not asked,
+    // wherever its tip lies: one written by a release that does not know the deployment, or by
+    // this build with the deployment not configured, has a tip past the activation and nothing
+    // to be misread.
     auto& dmnman{*Assert(m_node.chainman)->ActiveEvo().dmnman};
+    BOOST_CHECK(!dmnman.AttestationFormatMark());
     BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/false));
     // Data without a mark is the first builds': refused
     BOOST_CHECK(!dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
@@ -1791,6 +1793,7 @@ BOOST_FIXTURE_TEST_CASE(attestation_data_format_is_marked, TestChainV19Setup)
         BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
         failed_block->Rollback();
     }
+    BOOST_CHECK(!dmnman.AttestationFormatMark());
     BOOST_CHECK(!dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
     {
         LOCK(::cs_main);
@@ -1798,21 +1801,27 @@ BOOST_FIXTURE_TEST_CASE(attestation_data_format_is_marked, TestChainV19Setup)
         dmnman.MarkAttestationFormat();
         next_block->Commit();
     }
+    BOOST_CHECK(dmnman.AttestationFormatMark() == CDeterministicMNManager::ATTESTATION_FORMAT);
+    // Once written the mark stays, and with this build's mark the database opens whatever its
+    // tip list holds: the last key may have left its slot since
     BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
     BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/false));
     dmnman.MarkAttestationFormat();
     BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
-    // The mark of another build, with data: refused. Without data there is nothing of that
-    // build's to read, and this build's mark replaces it with the first datum.
-    for (const uint32_t other : {3U, 5U}) {
+    // The mark of another build: refused, with data at the tip and without. The blocks that
+    // brought the data are in the chain, and this build does not validate them again. (The
+    // round before this one asked the tip list first, and opened such a database once its
+    // keys had all left.)
+    for (const uint32_t other : {3U, 4U, 6U}) {
         {
             LOCK(::cs_main);
             auto block{evodb.BeginTransaction()};
             evodb.Write(std::string{"dmn_pqcl"}, other);
             block->Commit();
         }
+        BOOST_CHECK(dmnman.AttestationFormatMark() == other);
         BOOST_CHECK(!dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
-        BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/false));
+        BOOST_CHECK(!dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/false));
         {
             LOCK(::cs_main);
             auto block{evodb.BeginTransaction()};

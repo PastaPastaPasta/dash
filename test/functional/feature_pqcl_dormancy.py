@@ -24,9 +24,14 @@ neither stores it. The 33,000-byte limit is node 2's alone.
 Then node 0's data directory, written without any parameters, is opened with
 the deployment active below its tip: it holds no attestation data, and opens.
 
+Once that chain has had an attestation key, its data directory opens with the
+deployment and with nothing else, also after the key has left its slot: what
+is in the blocks stays there.
+
 With --develop=<dashd> a node of that binary joins, the answers of nodes 0 and
-1 are compared with its own instead of with the constants here, and the last
-step is also made with the data directory that binary wrote.
+1 are compared with its own instead of with the constants here, and the step
+before the last is also made with the data directory that binary wrote (the
+last is then left out: no block with a key is for that node).
 """
 
 import shutil
@@ -34,6 +39,7 @@ import shutil
 from test_framework.messages import CBlock, COutPoint, CTransaction, CTxIn, CTxOut, from_hex, msg_tx, tx_from_hex
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
+from test_framework.test_node import ErrorMatch
 from test_framework.util import assert_equal, assert_raises_rpc_error, force_finish_mnsync, initialize_datadir
 
 TYPE_UNKNOWN = "bad-txns-type"
@@ -205,6 +211,45 @@ class PQCLDormancyTest(DashTestFramework):
                 self.connect_nodes(index, 2)
             self.generate(active, 1)
             self.log.info("  also with the data directory of the other build, and the other way round")
+            return
+
+        self.log.info("A database that has held an attestation key opens with the deployment, and not without")
+        for index in (1, 2):
+            self.connect_nodes(0, index)
+        mn = self.dynamically_prepare_masternode(len(self.nodes))
+        fee_addr = node0.getnewaddress()
+        for _ in range(3):
+            node0.sendtoaddress(fee_addr, 1)
+        self.bury_tx(node0, node0.sendtoaddress(fee_addr, 1))
+        with_key = [node0, active]
+
+        def mine_update(txid):
+            self.sync_mempools(with_key)
+            self.bump_mocktime(10 * 60 + 1)
+            block_hash = self.generate(node0, 1, sync_fun=lambda: self.sync_blocks(with_key))[0]
+            assert txid in node0.getblock(block_hash)["tx"]
+
+        def refused_without_the_deployment():
+            self.stop_node(0)
+            for args in ([], ["-pqclparams=xmss:4:3:8"]):
+                node0.assert_start_raises_init_error(args, "this node is started without the deployment",
+                                                     match=ErrorMatch.PARTIAL_REGEX)
+            self.start_node(0, extra_args=late_activation)
+            self.connect_nodes(0, 2)
+
+        key_id = node0.pqcl("keygen", "xmss", 10)["keyId"]
+        registration = node0.pqcl("registration", mn.proTxHash, key_id)["registration"]
+        mine_update(node0.protx("pqcl_register", mn.proTxHash, registration, mn.keyOperator, fee_addr))
+        # Node 1 has the deployment far ahead and does not take the block
+        assert_equal(scheduled.getblockcount(), node0.getblockcount() - 1)
+        refused_without_the_deployment()
+        assert_equal(node0.protx("info", mn.proTxHash)["state"]["attestationKeys"][0]["keyId"], key_id)
+        prepared = node0.protx("pqcl_prepare_exit", mn.proTxHash, "xmss", fee_addr)
+        mine_update(node0.protx("pqcl_submit", prepared, node0.pqcl("authorize", prepared)["authorization"]))
+        assert "attestationKeys" not in node0.protx("info", mn.proTxHash)["state"]
+        self.log.info("Nor after the key has left: the blocks that had it are what they were")
+        refused_without_the_deployment()
+        assert_equal(node0.getbestblockhash(), active.getbestblockhash())
 
 
 if __name__ == '__main__':

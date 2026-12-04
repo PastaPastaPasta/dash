@@ -1055,21 +1055,27 @@ public:
 
     //! The format of the attestation data (DEPLOYMENT_PQCL) that this build stores and reads,
     //! and of the rules its chain was built under
-    static constexpr uint32_t ATTESTATION_FORMAT{4};
-    /** Puts on record that this database holds attestation data in this build's format.
+    static constexpr uint32_t ATTESTATION_FORMAT{5};
+    /** Puts on record that this database's chain has attestation data, in this build's format
+     *  and under this build's rules.
      *
-     *  The invariant: a database whose tip list holds attestation data carries this build's
-     *  mark. It is kept by the one writer of lists: a block whose list, or whose predecessor's,
-     *  holds attestation data calls this inside its database transaction, so the mark is
-     *  committed with the first datum and rolled back with it. A database without attestation
-     *  data needs no mark and gets none: one written by a release that does not know the
-     *  deployment, or with the deployment not configured, is such a database however far its
-     *  tip lies past the activation. */
+     *  The invariant: a database whose chain ever connected a block with attestation data
+     *  carries the mark of the build that connected it. It is kept by the one writer of lists:
+     *  a block whose list, or whose predecessor's, holds attestation data calls this inside
+     *  its database transaction, so the mark is committed with the first datum. Nothing takes
+     *  it out again: not the last key leaving its slot, not the block being disconnected. What
+     *  the mark says is about the chain's blocks, which stay. A database without the mark is
+     *  one whose chain never had such data: written by a release that does not know the
+     *  deployment, or with the deployment not configured, however far its tip lies past the
+     *  activation. */
     void MarkAttestationFormat() EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    /** The mark, if the database has one. */
+    [[nodiscard]] std::optional<uint32_t> AttestationFormatMark() EXCLUSIVE_LOCKS_REQUIRED(!cs);
     /** The one reader of the mark, asked when the database is opened: whether this build may
-     *  go on with it. `tip_holds_attestation_data` is what the tip list says; it is refused
-     *  only if it holds such data and the mark is not this build's (another build's, or none:
-     *  the first builds of the deployment wrote none). */
+     *  go on with it. With a mark, only if it is this build's, whatever the tip list holds
+     *  today: the blocks that brought the data are in the chain, and this build cannot
+     *  validate another build's again. Without a mark, only if the tip list holds no
+     *  attestation data either (the first builds of the deployment wrote none). */
     [[nodiscard]] bool CanReadAttestationData(bool tip_holds_attestation_data) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     [[nodiscard]] bool MigrateLegacyDiffs(const CBlockIndex* const tip_index) EXCLUSIVE_LOCKS_REQUIRED(!cs, ::cs_main);
 
