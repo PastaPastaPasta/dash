@@ -20,6 +20,8 @@ ChainLocks go on deciding there. A node on the first history takes the BLS Chain
 second one's tip, verified with the quorums of that block's own chain, and follows it.
 """
 
+import time
+
 from test_framework.messages import CInv, hash256, msg_clsig, msg_inv
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
@@ -59,6 +61,53 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
 
     def stages(self):
         return self.nodes[0].getdeploymentinfo()['deployments']['p384tvrf']['stages']
+
+    def lock_scheme(self, node, txid):
+        [lock] = node.getislocks([txid])
+        return None if lock == "None" else lock.get('scheme', 'bls')
+
+    def test_locks_of_a_handover_that_is_withdrawn(self):
+        """A height is named, so the P-384 quorums lock what the BLS quorums lock. Returns a
+        transaction that holds both locks and is not mined."""
+        node = self.nodes[0]
+        self.log.info("  while the height is named a transaction is locked by both quorums")
+        assert_equal(self.stages()['bls_instantsend_locks'], 'handover')
+        held = node.sendtoaddress(node.getnewaddress(), 1)
+        self.wait_for_instantlock(held)
+
+        def p384_locked_everywhere():
+            self.bump_mocktime(1)
+            return all(self.lock_scheme(n, held) == 'p384tvrf' for n in self.nodes)
+        self.wait_until(p384_locked_everywhere, timeout=60)
+        # the block of the check that fails does not mine it
+        self.bump_mocktime(1)
+        self.generateblock(node, node.getnewaddress(), [])
+        return held
+
+    def test_locks_after_a_withdrawn_handover(self, held):
+        """The handover ended without a switch: the P-384 locks that were made stay and bind, and
+        the BLS quorums lock alone again, with locks that are reported as before."""
+        node = self.nodes[0]
+        self.log.info("  after the withdrawal the P-384 lock of that transaction stays, and new transactions get the BLS lock alone")
+        assert_equal(self.stages()['bls_instantsend_locks'], 'binding')
+        spent = node.getrawtransaction(held, True)['vin'][0]
+        double_spend = node.signrawtransactionwithwallet(node.createrawtransaction(
+            [{'txid': spent['txid'], 'vout': spent['vout']}], {node.getnewaddress(): 0.5}))['hex']
+        for n in self.nodes:
+            assert_equal(self.lock_scheme(n, held), 'p384tvrf')
+            assert n.getrawtransaction(held, True)['instantlock']
+            assert_equal(n.testmempoolaccept([double_spend])[0]['allowed'], False)
+        after = node.sendtoaddress(node.getnewaddress(), 1)
+        self.wait_for_instantlock(after)
+        for _ in range(5):
+            self.bump_mocktime(1)
+            time.sleep(0.5)
+        for n in self.nodes:
+            assert_equal(self.lock_scheme(n, after), 'bls')
+            assert n.getrawtransaction(after, True)['instantlock']
+        self.bump_mocktime(1)
+        self.generate(node, 1)
+        assert_equal(node.getrawtransaction(held, True)['confirmations'], 1)
 
     def dkgs(self, enabled):
         self.nodes[0].sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0 if enabled else 4070908800)
@@ -144,8 +193,10 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
 
         self.log.info("The next cycle has no DKG: the confirming check fails and the height is withdrawn")
         self.dkgs(False)
-        self.mine_to(second + PERIOD)
+        self.mine_to(second + PERIOD - 1)
+        held = self.test_locks_of_a_handover_that_is_withdrawn()
         self.check(second + PERIOD, ("2/2" + STALE, "0/2" + STALE, "2/2" + STALE), None)
+        self.test_locks_after_a_withdrawn_handover(held)
         self.mine_to(named + 1)
         assert_equal(self.stages()['stage'], 'shadow')
 

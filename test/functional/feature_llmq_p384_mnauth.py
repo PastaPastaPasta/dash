@@ -99,15 +99,51 @@ class LLMQP384MNAuthTest(DashTestFramework):
         self.activate_by_name('p384tvrf', ACTIVATION_HEIGHT)
         self.register_p384_keys()
 
-        self.mine(SHADOW_HEIGHT + 2 - node.getblockcount())
-        for mn in mns:
-            self.wait_until(lambda: all(self.has_proof(mn, of) for of in mns if of is not mn))
+        self.log.info("A masternode is cut off before the shadow stage and comes back behind: it misses both proofs of its peer")
+        late, peer = mns[-1], mns[1]
+        late_node = late.get_node(self)
+        others = [n for n in self.nodes if n is not late_node]
+        self.mine(SHADOW_HEIGHT - 3 - node.getblockcount())
+        late_node.setnetworkactive(False)
+        self.wait_until(lambda: late_node.getconnectioncount() == 0)
+        self.wait_until(lambda: all(late.proTxHash not in self.masternode_peers(mn) for mn in mns if mn is not late))
+        # The others go on under a clock that the node does not share yet: their blocks are too
+        # far in its future, so it stays where it is while it is connected again
+        for _ in range(3):
+            self.bump_mocktime(60 * 60, nodes=others)
+        self.mine(5, nodes=others)
+        assert_equal(node.getblockcount(), SHADOW_HEIGHT + 2)
+        for mn in mns[:-1]:
+            self.wait_until(lambda: all(self.has_proof(mn, of) for of in mns[:-1] if of is not mn))
+        late_node.setnetworkactive(True)
+        self.connect_nodes(late.nodeIdx, peer.nodeIdx)
+        self.wait_until(lambda: peer.proTxHash in self.masternode_peers(late))
+
+        def proofs_received():
+            return sum(p['bytesrecv_per_msg'].get('mnauthp384', 0) for p in late_node.getpeerinfo()
+                       if p.get('verified_proregtx_hash') == peer.proTxHash)
+        # the proof that comes with the connection, and the one at the peer's next tip
+        self.wait_until(lambda: proofs_received() == MNAUTHP384_SIZE)
+        self.mine(1, nodes=others)
+        self.wait_until(lambda: proofs_received() == 2 * MNAUTHP384_SIZE)
+        assert_equal(late_node.getblockcount(), SHADOW_HEIGHT - 3)
+        assert not self.has_proof(late, peer)
+        # its clock catches up, and it follows the chain: the two proofs are spent, and it has neither
+        late_node.setmocktime(self.mocktime)
+        self.mine(2)
+        assert_equal(late_node.getblockcount(), node.getblockcount())
+        assert_equal(proofs_received(), 2 * MNAUTHP384_SIZE)
+        assert not self.has_proof(late, peer)
+        self.wait_until(lambda: self.has_proof(peer, late))
+        # (it sends its own two proofs at its first two tips of the stage)
+        while sum(self.proofs_sent(late).values()) < 2 * MNAUTHP384_SIZE:
+            self.mine(1)
 
         self.log.info("The key of one masternode is replaced and registered again: it proves itself anew")
         other_key = node.p384('generate')
         node.protx('update_p384_key', rotated.proTxHash, other_key['secret'], rotated.keyOperatorP384, fee_addresses.pop())
         self.mine_unlocked()
-        for mn in mns[1:]:
+        for mn in mns[1:-1]:
             # the proof by the key that is no longer registered is dropped
             self.wait_until(lambda: not self.has_proof(mn, rotated))
         node.protx('update_p384_key', rotated.proTxHash, rotated.keyOperatorP384, other_key['secret'], fee_addresses.pop())
@@ -115,7 +151,7 @@ class LLMQP384MNAuthTest(DashTestFramework):
         assert_equal(node.protx('info', rotated.proTxHash)['state']['pubKeyOperatorP384'],
                      node.p384('fromsecret', rotated.keyOperatorP384)['public'])
         self.mine(1)
-        for mn in mns[1:]:
+        for mn in mns[1:-1]:
             self.wait_until(lambda: self.has_proof(mn, rotated))
 
         self.log.info("A DKG runs across the first block of the exclusive stage: no connection is closed and every member is valid")
@@ -126,6 +162,9 @@ class LLMQP384MNAuthTest(DashTestFramework):
             for mn in mns:
                 logs.enter_context(mn.get_node(self).assert_debug_log([], unexpected_msgs=[DROPPED]))
             quorum_hash = self.mine_quorum(llmq_type_name=P384_NAME, llmq_type=LLMQ_P384_CHAINLOCKS)
+        # the masternode that had missed both proofs of its peer got the one that is sent when the
+        # height is named, on the connection it had
+        assert_equal(proofs_received(), 3 * MNAUTHP384_SIZE)
         assert_equal(node.getblockheader(quorum_hash)['height'], EXCLUSIVE_HEIGHT - 6)
         assert node.getblockcount() > EXCLUSIVE_HEIGHT
         assert_equal(node.getdeploymentinfo()['deployments']['p384tvrf']['stages']['stage'], 'exclusive')
