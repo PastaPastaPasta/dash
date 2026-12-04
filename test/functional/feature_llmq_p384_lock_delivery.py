@@ -85,6 +85,7 @@ class LLMQP384LockDeliveryTest(DashTestFramework):
             self.generate(node, 1)
 
         def bls_locks(n):
+            n.syncwithvalidationinterfacequeue()
             return n.getdeploymentinfo()['deployments']['p384tvrf']['stages']['bls_instantsend_locks']
         # A node that restarts inside the minute goes on with it: it saw the last block before
         # the stage arrive, so that its chain is eight blocks past it when it starts spares it nothing.

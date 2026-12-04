@@ -83,6 +83,9 @@ class LLMQP384HandoverTest(DashTestFramework):
     # ---- helpers ----
 
     def bls_locks(self, node):
+        # (for its tip the node reports where it is, and it gets there when it has been told of
+        # the block, which is after the block is connected)
+        node.syncwithvalidationinterfacequeue()
         return node.getdeploymentinfo()['deployments']['p384tvrf']['stages']['bls_instantsend_locks']
 
     def scheme(self, node, txid):

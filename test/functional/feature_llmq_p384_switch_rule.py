@@ -60,6 +60,8 @@ class LLMQP384SwitchRuleTest(DashTestFramework):
         self.add_wallet_options(parser)
 
     def stages(self):
+        # (bls_instantsend_locks is where the node is, once it has been told of its tip)
+        self.nodes[0].syncwithvalidationinterfacequeue()
         return self.nodes[0].getdeploymentinfo()['deployments']['p384tvrf']['stages']
 
     def lock_scheme(self, node, txid):

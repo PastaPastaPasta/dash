@@ -152,6 +152,8 @@ class LLMQP384InstantSendTest(DashTestFramework):
         assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 2)
 
         def stages(n):
+            # (bls_instantsend_locks is where the node is, once it has been told of its tip)
+            n.syncwithvalidationinterfacequeue()
             return n.getdeploymentinfo()['deployments']['p384tvrf']['stages']
 
         def scheme(n, txid):
