@@ -411,7 +411,7 @@ void ChainlockHandler::TransactionAddedToMempool(const CTransactionRef& tx, int6
 void ChainlockHandler::AcceptedBlockHeader(const CBlockIndex* pindexNew)
 {
     m_chainlocks.AcceptedBlockHeader(pindexNew);
-    if (llmq::IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+    if (m_chainlocks.HoldsChainlockOf(pindexNew->GetBlockHash())) {
         // A ChainLock that came before its block was held without a role. Now its chain is known.
         scheduler->scheduleFromNow([&, block_hash = pindexNew->GetBlockHash()]() { ReprocessHeldChainLocks(&block_hash); },
                                    std::chrono::seconds{0});

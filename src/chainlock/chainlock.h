@@ -164,6 +164,7 @@ public:
 
     //! Keeps a verified ChainLock whose role is not known yet. The lowest is dropped when there are too many.
     void HoldChainlock(const uint256& hash, const chainlock::ChainLockSig& clsig) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    bool HoldsChainlockOf(const uint256& block_hash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
     //! Hands out the held ChainLocks of `block_hash`, or all of them, to be looked at again.
     std::vector<std::pair<uint256, chainlock::ChainLockSig>> TakeHeldChainlocks(const uint256* block_hash = nullptr)
         EXCLUSIVE_LOCKS_REQUIRED(!cs);

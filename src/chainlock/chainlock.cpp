@@ -151,6 +151,12 @@ void Chainlocks::HoldChainlock(const uint256& hash, const chainlock::ChainLockSi
     }
 }
 
+bool Chainlocks::HoldsChainlockOf(const uint256& block_hash) const
+{
+    LOCK(cs);
+    return std::ranges::any_of(m_held, [&](const auto& held) { return held.second.getBlockHash() == block_hash; });
+}
+
 std::vector<std::pair<uint256, chainlock::ChainLockSig>> Chainlocks::TakeHeldChainlocks(const uint256* block_hash)
 {
     LOCK(cs);
