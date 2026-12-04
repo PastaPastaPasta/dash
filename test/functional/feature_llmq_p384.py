@@ -633,7 +633,9 @@ class LLMQP384Test(DashTestFramework):
 
         def signal_in_block():
             self.bump_mocktime(1)
-            block = node.getblock(self.generate(node, 1)[0], 2)
+            # (every member makes the signal with the evaluations it has, and a node holds the
+            # first form it sees: the mempools differ until one is mined)
+            block = node.getblock(self.generate(node, 1, sync_fun=self.sync_blocks)[0], 2)
             return [tx['mnhfTx'] for tx in block['tx'] if tx['type'] == 7]
         signals = []
         for _ in range(30):

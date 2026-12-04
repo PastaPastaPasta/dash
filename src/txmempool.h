@@ -404,6 +404,7 @@ private:
     std::map<CKeyID, uint256> mapProTxPubKeyIDs;
     std::map<uint256, uint256> mapProTxBlsPubKeyHashes;
     std::map<uint256, uint256> mapProTxP384Keys; // hash of a P-384 operator key -> the ProUpP384Tx that registers it
+    std::map<uint8_t, uint256> mapP384MnhfSignals; // version bit -> the EHF signal of a P-384 quorum that is held for it
     std::map<uint160, uint256> mapProTxPlatformNodeIDs;
     std::map<COutPoint, uint256> mapProTxCollaterals;
     std::map<uint256, int /* expiry height */> mapAssetUnlockExpiry; // tx hash -> height (version 1 only)
@@ -743,6 +744,10 @@ public:
     CTransactionRef GetAssetUnlockByInstanceHash(const uint256& instance_hash) const;
     /** Txids of the asset unlocks in the pool claiming this withdrawal index. */
     std::vector<uint256> GetAssetUnlockTxidsByIndex(uint64_t index) const EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /** Whether an EHF signal of a P-384 quorum is held for this version bit. Such a signal is not
+     *  unique for its deployment (any t of the members' evaluations make another transaction with
+     *  another id), so one is held per bit. */
+    bool HasP384MnhfSignal(uint8_t bit) const EXCLUSIVE_LOCKS_REQUIRED(cs) { return mapP384MnhfSignals.count(bit) != 0; }
     /** Sum of the withdrawal amounts of every asset unlock in the pool. When it does not exceed
      *  the credit pool's current limit, every pending withdrawal can be mined in the next block.
      *  Totals beyond CAmount's range are capped, remaining above any valid credit-pool limit. */
@@ -757,6 +762,9 @@ public:
     /** Remove the asset unlocks whose withdrawal index another instance (of any version) in this
      *  block consumed; they can never be mined and version 2 instances are not expiry-evicted. */
     void removeAssetUnlockConflicts(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /** Remove the EHF signal of a P-384 quorum that is held for the version bit which this
+     *  transaction of a block signals: another form of the same signal, which can never be mined. */
+    void removeP384MnhfConflicts(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(cs);
     /** Replace the held instance of a pending withdrawal with a fresher re-signed instance
      *  sharing its txid. The caller has fully validated the new instance. */
     void ReplaceAssetUnlockInstance(const CTransactionRef& tx) EXCLUSIVE_LOCKS_REQUIRED(cs);

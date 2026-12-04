@@ -47,6 +47,7 @@ EXPECTED_DASH_CIRCULAR_DEPENDENCIES = (
     "evo/deterministicmns -> node/blockstorage -> validation -> txmempool -> evo/deterministicmns",
     "evo/evochainstate -> validation -> evo/evochainstate",
     "evo/mnhftx -> llmq/commitment -> validation -> evo/mnhftx",
+    "evo/mnhftx -> llmq/commitment -> validation -> txmempool -> evo/mnhftx",
     "evo/smldiff -> llmq/blockprocessor -> llmq/utils -> llmq/snapshot -> evo/smldiff",
     "evo/specialtxman -> llmq/blockprocessor -> validation -> evo/specialtxman",
     "instantsend/instantsend -> llmq/p384_stage -> validation -> instantsend/instantsend",

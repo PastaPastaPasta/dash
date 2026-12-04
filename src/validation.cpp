@@ -1085,6 +1085,17 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // mined
     // NOTE: we use UTXO here and do NOT allow mempool txes as masternode collaterals
     const CBlockIndex* tip{m_active_chainstate.m_chain.Tip()};
+    // An EHF signal of a P-384 quorum is not unique for its deployment: any t of the members'
+    // evaluations make another valid transaction with another id. One is held per version bit,
+    // and none for a bit whose signal is mined; that is asked before a certificate is verified.
+    if (tx.IsSpecialTxVersion() && tx.nType == TRANSACTION_MNHF_SIGNAL) {
+        if (const auto signal{GetTxPayload<MNHFTxPayload>(tx)}; signal && signal->IsP384()) {
+            const uint8_t bit{signal->signal.versionBit};
+            if (m_pool.HasP384MnhfSignal(bit) || m_special_tx.m_mnhfman->GetSignalsStage(tip).count(bit) != 0) {
+                return state.Invalid(TxValidationResult::TX_CONFLICT, "mnhf-signal-known");
+            }
+        }
+    }
     if (!CheckSpecialTxForMempool(tx, GetSpecialTxRules(tip, m_active_chainstate.m_chainman), state)) return false;
 
     if (m_pool.existsProviderTxConflict(tx) || m_pool.IsUnorderableServiceUpdate(tx, *ancestors)) {

@@ -28,6 +28,7 @@
 
 #include <evo/specialtx.h>
 #include <evo/assetlocktx.h>
+#include <evo/mnhftx.h>
 #include <evo/providertx.h>
 #include <evo/deterministicmns.h>
 #include <instantsend/instantsend.h>
@@ -703,6 +704,9 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
         }
     } else if (tx.nType == TRANSACTION_MNHF_SIGNAL) {
         PrioritiseTransaction(tx_hash, 0.1 * COIN);
+        if (const auto signal{GetTxPayload<MNHFTxPayload>(tx)}; signal && signal->IsP384()) {
+            mapP384MnhfSignals.emplace(signal->signal.versionBit, tx_hash);
+        }
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_P384_KEY) {
         auto proTx = *Assert(GetTxPayload<CProUpP384Tx>(tx));
         mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
@@ -838,6 +842,13 @@ void CTxMemPool::removeUncheckedProTx(const CTransaction& tx)
     } else if (tx.nType == TRANSACTION_PROVIDER_UPDATE_REVOKE) {
         auto proTx = *Assert(GetTxPayload<CProUpRevTx>(tx));
         eraseProTxRef(proTx.proTxHash, tx_hash);
+    } else if (tx.nType == TRANSACTION_MNHF_SIGNAL) {
+        if (const auto signal{GetTxPayload<MNHFTxPayload>(tx)}; signal && signal->IsP384()) {
+            if (const auto held{mapP384MnhfSignals.find(signal->signal.versionBit)};
+                held != mapP384MnhfSignals.end() && held->second == tx_hash) {
+                mapP384MnhfSignals.erase(held);
+            }
+        }
     } else if (tx.nType == TRANSACTION_ASSET_UNLOCK) {
         const auto assetUnlockTx = *Assert(GetTxPayload<CAssetUnlockPayload>(tx));
         auto [begin, end] = m_asset_unlock_indexes.equal_range(assetUnlockTx.getIndex());
@@ -1437,10 +1448,26 @@ void CTxMemPool::removeForBlock(const std::vector<CTransactionRef>& vtx, unsigne
         removeConflicts(*tx);
         removeProTxConflicts(*tx, prev_mn_list);
         removeAssetUnlockConflicts(*tx);
+        removeP384MnhfConflicts(*tx);
         ClearPrioritisation(tx->GetHash());
     }
     lastRollingFeeUpdate = GetTime();
     blockSinceLastRollingFeeBump = true;
+}
+
+void CTxMemPool::removeP384MnhfConflicts(const CTransaction& tx)
+{
+    AssertLockHeld(cs);
+    if (!tx.IsSpecialTxVersion() || tx.nType != TRANSACTION_MNHF_SIGNAL) return;
+    const auto signal{GetTxPayload<MNHFTxPayload>(tx)};
+    if (!signal) return;
+    // The signal of the deployment is mined: the one a P-384 quorum made for it that is held here,
+    // with another certificate, can never be
+    const auto held{mapP384MnhfSignals.find(signal->signal.versionBit)};
+    if (held == mapP384MnhfSignals.end() || held->second == tx.GetHash()) return;
+    if (const auto it{mapTx.find(held->second)}; it != mapTx.end()) {
+        removeRecursive(it->GetTx(), MemPoolRemovalReason::CONFLICT);
+    }
 }
 
 /**
