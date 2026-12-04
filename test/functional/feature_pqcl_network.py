@@ -503,23 +503,33 @@ class PQCLNetworkTest(PQCLTestFramework):
         passes(5)
         early.wait_until(lambda: wanted in early.requested)
 
-        self.log.info("A peer that lets its requests run out is no longer asked")
-        withheld = object_ids(8)
-        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, object_id) for object_id in withheld[:6]]))
+        self.log.info("A peer that lets its requests run out again and again is asked last")
+        # The attestations of a block are asked for together and run out together: once
+        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, object_id) for object_id in object_ids(12)]))
         passes(3)
-        early.wait_until(lambda: set(withheld[:6]) <= early.requested)
+        early.wait_until(lambda: len(early.requested) >= 13)
         passes(6)
         # What it sends when it is asked for something else does not make up for them: it
         # chooses what it announces, and so what it is asked for
         unknown_block = msg_pqclatt(unlocked_height + 2, 0xbeef00, member, scheme_id, b"\x05" * sig_size)
         self.announce(node0, early, MSG_PQCL_ATT, unknown_block.inv_id())
         early.send_and_ping(unknown_block)
-        self.announce(node0, early, MSG_PQCL_ATT, withheld[6])
-        passes(6)
-        # Eight with the one above, within an hour: what it announces from here on is dropped
-        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, withheld[7])]))
-        passes(3)
-        assert withheld[7] not in early.requested
+        # Once so far: the request that came to it late, above, ran out within the same five
+        # seconds. Seven times more:
+        for object_id in object_ids(7):
+            self.announce(node0, early, MSG_PQCL_ATT, object_id)
+            passes(6)
+        # Eight times within an hour. It is still asked, so that nothing is lost that it alone
+        # has, but ten seconds after it announces and after everybody else
+        last, lost = object_ids(2)
+        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, last), CInv(MSG_PQCL_ATT, lost)]))
+        passes(9)
+        assert last not in early.requested and lost not in early.requested
+        chosen.send_message(msg_inv([CInv(MSG_PQCL_ATT, last)]))
+        chosen.wait_until(lambda: last in chosen.requested)
+        passes(2)
+        early.wait_until(lambda: lost in early.requested)
+        assert last not in early.requested
         # A peer that answers stays a peer to ask, whatever it is that it sends
         answering = node0.add_p2p_connection(ObjectPeer())
         for _ in range(10):
@@ -527,9 +537,9 @@ class PQCLNetworkTest(PQCLTestFramework):
             self.announce(node0, answering, MSG_PQCL_ATT, unknown_block.inv_id())
             answering.send_and_ping(unknown_block)
         assert answering.is_connected and early.is_connected
-        # When the hour is over the peer is asked again
+        # When the hour is over the peer is asked as it was at first
         passes(60 * 60)
-        self.announce(node0, early, MSG_PQCL_ATT, withheld[7])
+        self.announce(node0, early, MSG_PQCL_ATT, object_ids(1)[0])
         node0.disconnect_p2ps()
         self.bump_mocktime(11 * 60, nodes=online)
         self.mine(1, online)
