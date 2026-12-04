@@ -1088,7 +1088,9 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // An EHF signal of a P-384 quorum is not unique for its deployment: any t of the members'
     // evaluations make another valid transaction with another id. One is held per version bit,
     // and none for a bit whose signal is mined; that is asked before a certificate is verified.
-    if (tx.IsSpecialTxVersion() && tx.nType == TRANSACTION_MNHF_SIGNAL) {
+    const SpecialTxRules special_tx_rules{GetSpecialTxRules(tip, m_active_chainstate.m_chainman)};
+    // (where such a signal is not valid yet, CheckMNHFTx refuses it as it always did)
+    if (special_tx_rules.p384_shadow && tx.IsSpecialTxVersion() && tx.nType == TRANSACTION_MNHF_SIGNAL) {
         if (const auto signal{GetTxPayload<MNHFTxPayload>(tx)}; signal && signal->IsP384()) {
             const uint8_t bit{signal->signal.versionBit};
             if (m_pool.HasP384MnhfSignal(bit) || m_special_tx.m_mnhfman->GetSignalsStage(tip).count(bit) != 0) {
@@ -1096,7 +1098,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
             }
         }
     }
-    if (!CheckSpecialTxForMempool(tx, GetSpecialTxRules(tip, m_active_chainstate.m_chainman), state)) return false;
+    if (!CheckSpecialTxForMempool(tx, special_tx_rules, state)) return false;
 
     if (m_pool.existsProviderTxConflict(tx) || m_pool.IsUnorderableServiceUpdate(tx, *ancestors)) {
         return state.Invalid(TxValidationResult::TX_CONFLICT, "protx-dup");
