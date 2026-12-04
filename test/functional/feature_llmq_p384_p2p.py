@@ -49,6 +49,10 @@ class LLMQP384P2PTest(DashTestFramework):
         for args in self.extra_args:
             args.append(f"-vbparams=p384tvrf:0:999999999999:{ACTIVATION_HEIGHT}:10:8:6:5:0")
             args.append(f"-p384tvrfdelays={DKG_DELAY}:{SIGNING_DELAY}:-1")
+            # The test's peers prove the key of a masternode that is running. A member that asks
+            # the others for its key share connects to them, and that connection takes the place
+            # of the one the test's peer has under the same key
+            args.append("-llmq-data-recovery=0")
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
