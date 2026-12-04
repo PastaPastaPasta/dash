@@ -446,7 +446,7 @@ void InstantSendSigner::RelockWithP384(const CTransaction& tx)
         LogPrintf("%s -- txid=%s: conflicts with the lock of %s\n", __func__, tx.GetHash().ToString(), conflicting->txid.ToString());
         return;
     }
-    if (!TrySignInputLocks(tx, /*fRetroactive=*/true, llmqType, params)) {
+    if (!TrySignInputLocks(tx, /*allowResigning=*/true, llmqType, params)) {
         return;
     }
     TrySignInstantSendLock(tx, llmqType, /*again=*/true);

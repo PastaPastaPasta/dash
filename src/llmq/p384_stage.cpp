@@ -353,7 +353,7 @@ std::optional<std::string> P384FixedHeightContradiction(const int fixed, const i
 std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& chainman, CEvoDB& evodb, const CBlockIndex* tip)
 {
     const auto advice{Untranslated(P384RebuildAdvice(chainman))};
-    const auto other_parameters{Untranslated("The chain state was built under other parameters of the p384tvrf switch rule than "
+    auto other_parameters{Untranslated("The chain state was built under other parameters of the p384tvrf switch rule than "
                                              "this node was started with. ") + advice};
     uint256 stored;
     const bool have_rule{evodb.Read(DB_P384_RULE, stored)};
