@@ -22,6 +22,7 @@
 #include <tuple>
 #include <vector>
 
+class CChain;
 class ChainstateManager;
 
 namespace Consensus {
@@ -113,6 +114,10 @@ private:
      */
     void ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock,
                                 bool bls_part_checked, bool taken_before) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    //! The block from which the quorum of a BLS lock is selected: SelectQuorumForSigningStartBlock,
+    //! and for a tip in the exclusive stage the last block before it
+    const CBlockIndex* BLSLockStartBlock(const CChain& active_chain, int sign_height, int sign_offset) const
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
     enum class BLSPart { GOOD, BAD, UNKNOWN };
     //! The signature of the BLS quorum in a lock that carries one next to the certificate
     BLSPart CheckBLSPart(const instantsend::InstantSendLock& islock);

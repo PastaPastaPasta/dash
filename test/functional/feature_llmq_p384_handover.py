@@ -392,6 +392,24 @@ class LLMQP384HandoverTest(DashTestFramework):
         assert_equal({self.scheme(n, between) for n in connected}, {None})
         assert not self.reported_locked(node, between)
 
+        self.log.info("  a node at a tip of the exclusive stage that is before its cut verifies the BLS quorum's signature from the last block that has BLS quorums")
+        for height in range(E + 1, node.getblockcount() + 1):
+            blocks[height] = node.getblock(node.getblockhash(height), 0)
+        for height in range(E, node.getblockcount() + 1):
+            assert_equal(miner.submitblock(blocks[height]), None)
+        assert_equal((miner.getblockcount(), self.bls_locks(miner)), (E + 6, "handover"))
+        # a lock with both signatures, and a BLS lock that comes late
+        peer = self.offer(miner, at_naming, both)
+        self.wait_until(lambda: self.scheme(miner, at_naming) == 'p384tvrf', timeout=30)
+        assert_equal(self.lock_bytes(miner, at_naming), both)
+        late_bls = self.bls_lock_of(self.lock_bytes(node, waiting[1]))
+        peer.send_message(msg_generic(b"isdlock", late_bls))
+        self.wait_until(lambda: self.scheme(miner, waiting[1]) == 'bls', timeout=30)
+        assert not self.reported_locked(miner, waiting[1])
+        peer.sync_with_ping()
+        assert peer.is_connected
+        peer.peer_disconnect()
+
         self.log.info("The cut: eight blocks on E - 1. The P-384 quorums lock alone from here")
         self.empty_block(connected)
         self.wait_until(lambda: [self.bls_locks(n) for n in connected] == ["retired"] * len(connected), timeout=20)
@@ -410,16 +428,18 @@ class LLMQP384HandoverTest(DashTestFramework):
                     n.submitblock(blocks[height])
             assert_equal(n.getbestblockhash(), node.getbestblockhash())
             self.wait_until(lambda: self.bls_locks(n) == "retired", timeout=20)
-        assert_equal(self.scheme(miner, at_naming), None)
-        self.offer(miner, at_naming, at_naming_bls)
+        unseen = waiting[2]
+        unseen_both = self.lock_bytes(node, unseen)
+        assert_equal(self.scheme(miner, unseen), None)
+        self.offer(miner, unseen, self.bls_lock_of(unseen_both))
         for _ in range(4):
             self.bump_mocktime(1)
             time.sleep(0.5)
-        assert_equal(self.scheme(miner, at_naming), None)
-        assert not self.reported_locked(miner, at_naming)
-        self.offer(miner, at_naming, both)
-        self.wait_until(lambda: self.scheme(miner, at_naming) == 'p384tvrf', timeout=30)
-        assert_equal(self.lock_bytes(miner, at_naming), bytes([2]) + both[1:-128])
+        assert_equal(self.scheme(miner, unseen), None)
+        assert not self.reported_locked(miner, unseen)
+        self.offer(miner, unseen, unseen_both)
+        self.wait_until(lambda: self.scheme(miner, unseen) == 'p384tvrf', timeout=30)
+        assert_equal(self.lock_bytes(miner, unseen), bytes([2]) + unseen_both[1:-128])
 
         self.log.info("Every node is on one chain; ChainLocks come back, and the first one of the exclusive stage is the P-384 quorum's")
         self.rejoin(1, 2, 3)

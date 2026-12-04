@@ -191,7 +191,8 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
             LOCK(::cs_main);
             const int next_cycle_height = *cycleHeightOpt + dkgInterval;
             const int sign_height = next_cycle_height < active_chain.Height() ? next_cycle_height - 1 : -1;
-            pindex_start = llmq::SelectQuorumForSigningStartBlock(active_chain, sign_height, signOffset);
+            pindex_start = is_p384 ? llmq::SelectQuorumForSigningStartBlock(active_chain, sign_height, signOffset)
+                                   : BLSLockStartBlock(active_chain, sign_height, signOffset);
         }
         // For RegTest non-rotating quorum cycleHash has directly quorum hash
         llmq::CQuorumCPtr quorum;
@@ -282,6 +283,21 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
     return data;
 }
 
+const CBlockIndex* NetInstantSend::BLSLockStartBlock(const CChain& active_chain, int sign_height, const int sign_offset) const
+{
+    AssertLockHeld(::cs_main);
+    if (Consensus::g_p384_active_at_tip) {
+        // The BLS quorum types have no quorums at a block of the exclusive stage. Until the cut
+        // a node with such a tip still takes the locks that those quorums made, and it verifies
+        // them from the last block that has them.
+        if (const auto exclusive_height{llmq::GetP384ExclusiveHeight(active_chain.Tip(), m_chainman)};
+            exclusive_height && (sign_height == -1 ? active_chain.Height() : sign_height) >= *exclusive_height) {
+            sign_height = *exclusive_height - 1;
+        }
+    }
+    return llmq::SelectQuorumForSigningStartBlock(active_chain, sign_height, sign_offset);
+}
+
 NetInstantSend::BLSPart NetInstantSend::CheckBLSPart(const instantsend::InstantSendLock& islock)
 {
     if (const auto held{m_is_manager.GetInstantSendLockByTxid(islock.txid)};
@@ -309,7 +325,7 @@ NetInstantSend::BLSPart NetInstantSend::CheckBLSPart(const instantsend::InstantS
                 const CChain& active_chain{m_chainman.ActiveChain()};
                 const int next_cycle_height{*cycle_height + llmq_params.dkgInterval};
                 const int sign_height{next_cycle_height < active_chain.Height() ? next_cycle_height - 1 : -1};
-                const CBlockIndex* const pindex_start{llmq::SelectQuorumForSigningStartBlock(active_chain, sign_height, sign_offset)};
+                const CBlockIndex* const pindex_start{BLSLockStartBlock(active_chain, sign_height, sign_offset)};
                 quorum = llmq::SelectQuorumForSigning(llmq_params, m_qman, id, pindex_start);
             } else {
                 quorum = m_qman.GetQuorum(llmq_params.type, islock.blsCycleHash);
@@ -317,15 +333,15 @@ NetInstantSend::BLSPart NetInstantSend::CheckBLSPart(const instantsend::InstantS
         } catch (const evo::LocalStateError&) {
             return BLSPart::UNKNOWN;
         }
-        if (quorum != nullptr) {
-            if (sign_offset == 0 && llmq_params.useRotation &&
-                instantsend::GetCycleHash(*quorum->m_quorum_base_block_index, llmq_params.dkgInterval) != islock.blsCycleHash) {
-                return BLSPart::UNKNOWN;
-            }
-            const uint256 sign_hash{llmq::SignHash{llmq_params.type, quorum->qc->quorumHash, id, islock.txid}.Get()};
-            if (sig.VerifyInsecure(quorum->qc->quorumPublicKey, sign_hash)) {
-                return sign_offset == 0 ? BLSPart::GOOD : BLSPart::UNKNOWN;
-            }
+        // (no quorum to verify against says nothing about the signature)
+        if (quorum == nullptr) return BLSPart::UNKNOWN;
+        if (sign_offset == 0 && llmq_params.useRotation &&
+            instantsend::GetCycleHash(*quorum->m_quorum_base_block_index, llmq_params.dkgInterval) != islock.blsCycleHash) {
+            return BLSPart::UNKNOWN;
+        }
+        const uint256 sign_hash{llmq::SignHash{llmq_params.type, quorum->qc->quorumHash, id, islock.txid}.Get()};
+        if (sig.VerifyInsecure(quorum->qc->quorumPublicKey, sign_hash)) {
+            return sign_offset == 0 ? BLSPart::GOOD : BLSPart::UNKNOWN;
         }
         if (!llmq_params.useRotation) break;
     }
