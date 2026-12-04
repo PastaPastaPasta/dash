@@ -1937,7 +1937,8 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
     BOOST_CHECK_EQUAL(regtest_with({"-pqclregschemes=xmss,mldsa65"})->GetConsensus().pqcl.registrationSchemes, 0x03);
     BOOST_CHECK_EQUAL(regtest_with({"-pqclregschemes=xmss"})->GetConsensus().pqcl.registrationSchemes, 0x02);
     {
-        const auto& pqcl{regtest_with({"-pqclparams=mldsa65:4:3:8", "-pqclregschemes=mldsa65"})->GetConsensus().pqcl};
+        const auto params{regtest_with({"-pqclparams=mldsa65:4:3:8", "-pqclregschemes=mldsa65"})};
+        const auto& pqcl{params->GetConsensus().pqcl};
         BOOST_CHECK_EQUAL(pqcl.registrationSchemes, 0x01);
         BOOST_CHECK(pqcl.IsRegistrationKey(1, 0));
         BOOST_CHECK(!pqcl.IsRegistrationKey(2, 20));
@@ -1945,7 +1946,8 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
     BOOST_CHECK_THROW(regtest_with({"-pqclparams=xmss:4:3:8", "-pqclregschemes=mldsa65"}), std::runtime_error);
     BOOST_CHECK_THROW(regtest_with({"-pqclparams=mldsa65:4:3:8", "-pqclregschemes=xmss"}), std::runtime_error);
     {
-        const auto& pqcl{CreateChainParams(ArgsManager{}, ChainType::MAIN)->GetConsensus().pqcl};
+        const auto params{CreateChainParams(ArgsManager{}, ChainType::MAIN)};
+        const auto& pqcl{params->GetConsensus().pqcl};
         BOOST_CHECK(pqcl.IsRegistrationKey(2, 16) && pqcl.IsRegistrationKey(2, 20));
         BOOST_CHECK(!pqcl.IsRegistrationKey(2, 10));
     }
