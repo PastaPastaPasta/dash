@@ -157,23 +157,26 @@ public:
     /**
      * A lock on another transaction that spends an input of `tx`. `bls_binds` says whether the
      * lock of a BLS quorum counts: by the tip if it is not given, and by the block's own place in
-     * its chain where a block is validated. (A BLS lock that was taken while the start of the
-     * exclusive stage was named counts by the tip in both cases: CInstantSendDb::IsHandoverLock.)
+     * its chain where a block is validated. (A block is connected on the tip, so the two agree
+     * there. The BLS locks that were taken while the start of the exclusive stage was named are
+     * gone from the database when a block of that stage is next: CInstantSendDb::IsHandoverLock.)
      */
     instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx, std::optional<bool> bls_binds = std::nullopt) const;
     struct Conflict {
         uint256 islock_hash;
         uint256 txid;
         bool p384;
+        //! the lock of a BLS quorum that goes with the last block before the exclusive stage
+        bool handover;
     };
     std::optional<Conflict> ConflictingISLockIfAny(const CTransaction& tx, std::optional<bool> bls_binds = std::nullopt) const;
-    //! A block was refused for a BLS lock only, which stops binding with the exclusive stage
+    //! A block was refused for a BLS lock only that goes with the last block before the
+    //! exclusive stage. Kept, also across a restart, until ForgetRefusedForBLSLock.
     void NoteRefusedForBLSLock(const uint256& block_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
-    [[nodiscard]] std::vector<uint256> TakeRefusedForBLSLock() EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
+    [[nodiscard]] std::vector<uint256> GetRefusedForBLSLock() EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
+    void ForgetRefusedForBLSLock(const std::vector<uint256>& block_hashes) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
     //! The transactions that hold the lock of a BLS quorum and none of a P-384 quorum
     [[nodiscard]] std::vector<uint256> GetBLSLockedTxids() const { return db.GetBLSLockedTxids(); }
-    //! The height that was named has been withdrawn: see CInstantSendDb::IsHandoverLock
-    void ClearHandoverLocks() { db.ClearHandoverLocks(); }
     void RemoveConflictingISLocksByTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
 
     /* Helpers for communications between CInstantSendManager & NetInstantSend */

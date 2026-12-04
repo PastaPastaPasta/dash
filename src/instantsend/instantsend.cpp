@@ -450,7 +450,25 @@ bool CInstantSendManager::IsLocked(const uint256& txHash) const
 
 void CInstantSendManager::SetBLSLocks(const llmq::BLSLocks mode)
 {
-    if (m_bls_locks.exchange(mode) != llmq::BLSLocks::RETIRED && mode == llmq::BLSLocks::RETIRED) {
+    const llmq::BLSLocks before{m_bls_locks.exchange(mode)};
+    if (mode == llmq::BLSLocks::BINDING) {
+        // No height is named at this tip: the BLS locks that were taken while one was are locks
+        // like the others again, and a block that was refused for one stays refused. Here and
+        // not when somebody gets to look at the tip: which locks a node holds as temporary must
+        // follow from the tips it had, not from what it saw of them.
+        db.ClearHandoverLocks();
+        LOCK(cs_refused);
+        if (!m_refused_loaded) {
+            m_refused_for_bls_lock = db.ReadRefusedBlocks();
+            m_refused_loaded = true;
+        }
+        if (!m_refused_for_bls_lock.empty()) {
+            m_refused_for_bls_lock.clear();
+            db.WriteRefusedBlocks({});
+        }
+        return;
+    }
+    if (before != llmq::BLSLocks::RETIRED && mode == llmq::BLSLocks::RETIRED) {
         if (const auto removed{db.RemoveHandoverLocks()}; !removed.empty()) {
             LogPrintf("CInstantSendManager::%s -- the next block is of the exclusive stage of p384tvrf: %d BLS locks of the time since that was named are removed\n", __func__, removed.size());
             LOCK(cs_refused);
@@ -500,15 +518,22 @@ void CInstantSendManager::NoteRefusedForBLSLock(const uint256& block_hash)
     }
 }
 
-std::vector<uint256> CInstantSendManager::TakeRefusedForBLSLock()
+std::vector<uint256> CInstantSendManager::GetRefusedForBLSLock()
 {
     LOCK(cs_refused);
     if (!m_refused_loaded) {
         m_refused_for_bls_lock = db.ReadRefusedBlocks();
         m_refused_loaded = true;
     }
-    if (!m_refused_for_bls_lock.empty()) db.WriteRefusedBlocks({});
-    return std::exchange(m_refused_for_bls_lock, {});
+    return m_refused_for_bls_lock;
+}
+
+void CInstantSendManager::ForgetRefusedForBLSLock(const std::vector<uint256>& block_hashes)
+{
+    LOCK(cs_refused);
+    if (std::erase_if(m_refused_for_bls_lock, [&](const uint256& hash) { return std::ranges::find(block_hashes, hash) != block_hashes.end(); }) > 0) {
+        db.WriteRefusedBlocks(m_refused_for_bls_lock);
+    }
 }
 
 bool CInstantSendManager::IsWaitingForTx(const uint256& txHash) const
@@ -536,11 +561,10 @@ instantsend::InstantSendLockPtr CInstantSendManager::GetConflictingLock(const CT
         return nullptr;
     }
 
-    const bool by_tip{m_bls_locks != llmq::BLSLocks::RETIRED};
-    const bool bls_counts{bls_binds.value_or(by_tip)};
+    const bool bls_counts{bls_binds.value_or(m_bls_locks != llmq::BLSLocks::RETIRED)};
     for (const auto& outpoint : instantsend::GetLockInputs(tx)) {
         auto otherIsLock = db.GetInstantSendLockByInput(outpoint);
-        if (!otherIsLock || (!otherIsLock->IsP384() && !(bls_counts && (by_tip || !db.IsHandoverLock(otherIsLock->txid))))) {
+        if (!otherIsLock || (!otherIsLock->IsP384() && !bls_counts)) {
             continue;
         }
 
@@ -556,7 +580,7 @@ std::optional<CInstantSendManager::Conflict> CInstantSendManager::ConflictingISL
 {
     const auto islock = GetConflictingLock(tx, bls_binds);
     if (!islock) return std::nullopt;
-    return Conflict{::SerializeHash(*islock), islock->txid, islock->IsP384()};
+    return Conflict{::SerializeHash(*islock), islock->txid, islock->IsP384(), !islock->IsP384() && db.IsHandoverLock(islock->txid)};
 }
 
 void CInstantSendManager::RemoveConflictingISLocksByTx(const CTransaction& tx)

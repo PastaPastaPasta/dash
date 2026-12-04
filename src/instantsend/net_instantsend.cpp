@@ -734,7 +734,6 @@ void NetInstantSend::BLSLocksChanged()
 
     if (now == llmq::BLSLocks::BINDING) {
         WITH_LOCK(m_relock_mutex, m_relock_queue.clear(); m_relock_attempts.clear(); m_relocking.clear());
-        m_is_manager.ClearHandoverLocks();
     }
     size_t count{0};
     for (const uint256& txid : m_is_manager.GetBLSLockedTxids()) {
@@ -764,21 +763,23 @@ void NetInstantSend::BLSLocksChanged()
 void NetInstantSend::ReconsiderRefusedBlocks()
 {
     if (!m_reconsider_refused.exchange(false)) return;
-    bool reset{false};
-    for (const uint256& block_hash : m_is_manager.TakeRefusedForBLSLock()) {
+    const std::vector<uint256> refused{m_is_manager.GetRefusedForBLSLock()};
+    if (refused.empty()) return;
+    for (const uint256& block_hash : refused) {
         LOCK(::cs_main);
         if (CBlockIndex* const pindex{m_chainman.ActiveChainstate().m_blockman.LookupBlockIndex(block_hash)}; pindex != nullptr) {
-            LogPrintf("NetInstantSend::%s -- block %s was refused for a BLS lock, which binds nothing any more\n", __func__, block_hash.ToString());
+            LogPrintf("NetInstantSend::%s -- block %s was refused for a BLS lock, which is gone\n", __func__, block_hash.ToString());
             m_chainman.ActiveChainstate().ReconsiderRefusedBlock(pindex);
-            reset = true;
         }
     }
-    if (reset) {
-        BlockValidationState state;
-        if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
-            LogPrintf("NetInstantSend::%s -- ActivateBestChain failed: %s\n", __func__, state.ToString());
-        }
+    BlockValidationState state;
+    if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
+        LogPrintf("NetInstantSend::%s -- ActivateBestChain failed: %s\n", __func__, state.ToString());
     }
+    // The note goes after the block index that it changed is on disk: a node that goes down in
+    // between finds the note and looks at the blocks again
+    m_chainman.ActiveChainstate().ForceFlushStateToDisk();
+    m_is_manager.ForgetRefusedForBLSLock(refused);
 }
 
 void NetInstantSend::QueueRelock(const uint256& txid)

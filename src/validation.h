@@ -739,8 +739,9 @@ public:
 
     /**
      * The same for a block that was refused for a reason that holds no more, as if the block
-     * had only just arrived: among chains of equal work, the one this node has built on since
-     * keeps its precedence over the block that was seen first and refused.
+     * and what was built on it had only just arrived: among chains of equal work, the one this
+     * node has built on since keeps its precedence over what was seen first and refused. Nothing
+     * is done for a block with an ancestor that has failed since.
      */
     void ReconsiderRefusedBlock(CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 

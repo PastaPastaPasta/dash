@@ -2985,9 +2985,9 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                     // The node which relayed this should switch to correct chain.
                     // TODO: relay instantsend data/proof.
                     LogPrintf("ERROR: ConnectBlock(DASH): transaction %s conflicts with transaction lock %s\n", tx->GetHash().ToString(), conflict_txid.ToString());
-                    if (!conflictLockOpt->p384 && !fJustCheck) {
-                        // Such a lock stops binding where the exclusive stage starts, and this
-                        // block is looked at again then (see NetInstantSend::BLSLocksChanged)
+                    if (conflictLockOpt->handover && !fJustCheck) {
+                        // Such a lock goes with the last block before the exclusive stage, and
+                        // this block is looked at again then (see NetInstantSend::BLSLocksChanged)
                         m_isman->NoteRefusedForBLSLock(pindex->GetBlockHash());
                     }
                     return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "conflict-tx-lock");
@@ -4353,8 +4353,17 @@ void Chainstate::ReconsiderRefusedBlock(CBlockIndex* pindex)
 {
     AssertLockHeld(cs_main);
     if (pindex == nullptr || pindex->IsValid() || m_chain.Contains(pindex)) return;
-    // (a block that is marked as failed is in no set of candidates, which are ordered by this)
-    pindex->nSequenceId = m_chainman.nBlockSequenceId++;
+    // It was refused on a valid parent. If an ancestor has failed since, somebody else made it
+    // fail (an operator, a ChainLock), and that is not undone here.
+    for (const CBlockIndex* ancestor{pindex->pprev}; ancestor != nullptr && !m_chain.Contains(ancestor); ancestor = ancestor->pprev) {
+        if (ancestor->nStatus & BLOCK_FAILED_MASK) return;
+    }
+    for (auto& [_, block_index] : m_blockman.m_block_index) {
+        if (block_index.IsValid() || block_index.GetAncestor(pindex->nHeight) != pindex) continue;
+        // (the sets of candidates are ordered by this)
+        for (Chainstate* chainstate : m_chainman.GetAll()) chainstate->setBlockIndexCandidates.erase(&block_index);
+        block_index.nSequenceId = m_chainman.nBlockSequenceId++;
+    }
     ResetBlockFailureFlags(pindex);
 }
 
