@@ -71,8 +71,8 @@ class PQCLTest(PQCLTestFramework):
 
     def certificate_from_signers(self, block_hash, signers):
         """What any node can do with a threshold of attestations: ask each signer for its
-        attestation of the block and put them together."""
-        node0 = self.nodes[0]
+        attestation of the block and put them together. The signers are cut off from the network
+        and are left so: one is reachable at a time, and no two of them meet."""
         height = signers[0].get_node(self).getblock(block_hash)["height"]
         quorum = signers[0].get_node(self).pqcl("quorum", height)
         order = [member["proTxHash"] for member in quorum["members"]]
@@ -84,13 +84,15 @@ class PQCLTest(PQCLTestFramework):
             peer = node.add_p2p_connection(CollectingPeer())
             wanted = msg_pqclatt(height, int(block_hash, 16), int(mn.proTxHash, 16))
             peer.send_message(msg_getdata([CInv(MSG_PQCL_ATT, wanted.inv_id())]))
-            peer.wait_until(lambda: len(peer.attestations) == 1)
-            sigs[order.index(mn.proTxHash)] = peer.attestations[0].sig
+            # The node also announces what other members attested, and the peer asks for all of it
+            peer.wait_until(lambda: any(att.inv_id() == wanted.inv_id() for att in peer.attestations))
+            sigs[order.index(mn.proTxHash)] = next(att.sig for att in peer.attestations if att.inv_id() == wanted.inv_id())
             node.disconnect_p2ps()
+            node.setnetworkactive(False)
         for index in sorted(sigs):
             cert.signers[index] = True
             cert.sigs.append(sigs[index])
-        assert node0.pqcl("verifycert", cert.serialize().hex()) is not None
+        assert_equal(signers[0].get_node(self).pqcl("verifycert", cert.serialize().hex()), {"valid": True})
         return cert.serialize().hex()
 
     def set_test_params(self):
