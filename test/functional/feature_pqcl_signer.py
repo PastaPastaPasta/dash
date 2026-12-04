@@ -94,6 +94,20 @@ class PQCLSignerTest(PQCLTestFramework):
         key_id = key_id or self.registered_key(mn)["keyId"]
         return next(key for key in (node or mn.get_node(self)).pqcl("listkeys") if key["keyId"] == key_id)
 
+    def set_aside(self, nodes):
+        """Masternodes open quorum connections to each other on their own. Where a member is to
+        have the peers the test gives it and no other, the rest of them are off the network."""
+        for node in nodes:
+            node.setnetworkactive(False)
+        for node in nodes:
+            self.wait_until(lambda: node.getconnectioncount() == 0)
+
+    def bring_back(self, nodes):
+        for node in nodes:
+            node.setnetworkactive(True)
+            for other in (0, self.plain.index):
+                self.connect_running(node.index, other)
+
     def restart_member(self, mn, before_start=None, connect=True, extra_args=None):
         self.stop_node(mn.nodeIdx)
         if before_start:
@@ -230,6 +244,8 @@ class PQCLSignerTest(PQCLTestFramework):
         shutil.copytree(backup, datadir)
 
         self.log.info("Started on it, alone, it does not take the copy's tip for the network's")
+        masternodes = [mn.get_node(self) for mn in self.mninfo if mn != restored]
+        self.set_aside(masternodes)
         node = self.restart_member(restored, connect=False)
         assert_equal(node.getblockcount(), copy_height)
         self.wait_until(lambda: "waiting for a recent block" in node.pqcl("status").get("signer", ""), timeout=30)
@@ -237,6 +253,7 @@ class PQCLSignerTest(PQCLTestFramework):
         assert "floor" not in info, info
         assert_greater_than(copy_height + 1, info["highestAttestedHeight"])
         self.log.info("Back on the network, its floor lies above everything it attested since the copy was made")
+        self.bring_back(masternodes)
         for other in (0, self.plain.index):
             self.connect_running(restored.nodeIdx, other)
         self.sync_blocks()
@@ -267,6 +284,8 @@ class PQCLSignerTest(PQCLTestFramework):
         feeder_own = feeder.datadir_path / "own"
         self.stop_node(feeder.index)
         self.stop_node(restored.nodeIdx)
+        bystanders = [mn.get_node(self) for mn in self.mninfo if mn not in (restored, feeder_mn)]
+        self.set_aside(bystanders)
         feeder_datadir.rename(feeder_own)
         shutil.copytree(backup, feeder_datadir)
         shutil.rmtree(feeder_datadir / "pqcl" / "keys")
@@ -300,13 +319,14 @@ class PQCLSignerTest(PQCLTestFramework):
         self.wait_until(lambda: node.pqcl("status")["signerHeight"] == node.getblockcount(), timeout=30)
         assert "waiting for 2 outbound peers" in node.pqcl("status")["signer"]
         assert "floor" not in self.key_info(restored, node=node)
-        # A third makes two that say where the network is
+        # With the network back there are two and more that say where it is
         self.stop_node(feeder.index)
         shutil.rmtree(feeder_datadir)
         feeder_own.rename(feeder_datadir)
         self.start_masternode(feeder_mn)
         for other in (0, self.plain.index):
             self.connect_running(feeder.index, other)
+        self.bring_back(bystanders)
         self.connect_running(restored.nodeIdx, self.plain.index)
         self.sync_blocks()
         self.bump_mocktime(SPACING)
