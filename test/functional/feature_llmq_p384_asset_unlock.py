@@ -187,14 +187,28 @@ class LLMQP384AssetUnlockTest(AssetLocksMixin, DashTestFramework):
         bls_v3, _ = self.create_unlock_v3(306, pubkey, SCHEME_BLS, LLMQ_TEST_PLATFORM)
         assert self.accept(bls_v2)['allowed'] and self.accept(bls_v3)['allowed']
         assert 'llmq_test_platform' in node.quorum('list')
+        # one more, which is in the mempool when the switch comes
+        pending, pending_txid = self.create_unlock_v3(390, pubkey, SCHEME_BLS, LLMQ_TEST_PLATFORM)
+        assert_equal(node.sendrawtransaction(hexstring=pending.serialize().hex(), maxfeerate=0), pending_txid)
+        self.sync_mempools()
         # ... and two Platform bans, of two evonodes: one is delivered now, one after the switch
         bans = [self.sign_platform_ban(mn) for mn in self.mninfo[:2]]
         peer = node.add_p2p_connection(P2PInterface())
         with node.assert_debug_log([f"PLATFORMBAN -- hash: {bans[0][1]} forward message to other nodes"]):
             peer.send_and_ping(bans[0][0])
-        self.generate(node, 1)
+        self.bump_mocktime(1)
+        self.generateblock(node, node.getnewaddress(), [])
         self.assert_rejected(bls_v2, 'bad-assetunlock-bls-exclusive')
         self.assert_rejected(bls_v3, 'bad-assetunlock-bls-exclusive')
+        # The withdrawal that waited is not valid in the next block, and is gone from every
+        # mempool, with any lock it had; the same withdrawal with the P-384 quorum's certificate
+        # (the same transaction id: the id does not cover the proof) is taken and mined
+        for n in self.nodes:
+            assert pending_txid not in n.getrawmempool()
+            assert_equal(n.getislocks([pending_txid]), ["None"])
+        again, again_txid = self.create_unlock_v3(390, pubkey, SCHEME_P384, LLMQ_P384_PLATFORM)
+        assert_equal(again_txid, pending_txid)
+        assert_equal(self.mine_unlock(again, again_txid)['scheme'], SCHEME_P384)
         self.log.info("A Platform ban, signed by a BLS quorum, is refused in the exclusive stage")
         with node.assert_debug_log([f"PLATFORMBAN -- hash: {bans[1][1]} protx_hash: {self.mninfo[1].proTxHash} refused: BLS quorums are retired"],
                                    unexpected_msgs=[f"PLATFORMBAN -- hash: {bans[1][1]} forward message to other nodes"]):

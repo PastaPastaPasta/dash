@@ -81,6 +81,7 @@ class LLMQP384P2PTest(DashTestFramework):
         self.test_recovered_sigs_from_a_peer()
         self.test_chainlocks_from_a_peer()
         self.test_what_a_stranger_can_make_a_node_spend()
+        self.test_what_a_member_can_make_a_node_spend()
         self.test_shares_across_a_replaced_commitment()
 
     # ---- helpers ----
@@ -573,7 +574,54 @@ class LLMQP384P2PTest(DashTestFramework):
             most = 3 * measured[bound] + 5e6 if isinstance(bound, str) else bound * 1e6
             assert measured[name] <= most, f"{name}: {measured[name] / 1e6:.1f} M instructions, more than {most / 1e6:.1f} M"
 
-    def build_commitment(self, version, quorum_hash, members, dealing=None, bad_certificate=False):
+    def test_what_a_member_can_make_a_node_spend(self):
+        """A peer that has proved the key of a member of the quorum is the only one whose shares
+        are read. What it can make the node spend, measured: shares that do not verify cost the
+        connection, and the same again on every connection it opens (the score is the
+        connection's: nothing follows the masternode); shares that verify cost one evaluation
+        each, for as many sessions as a peer may have open."""
+        if subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            self.log.warning("perf stat is not available: the costs of a member's messages are not measured")
+            return
+        self.log.info("What a peer with the key of a member can make a node spend on P-384 shares")
+        node = self.member_nodes[0]
+        others = [index for index in sorted(self.shares) if index != 0]
+
+        def failing_shares():
+            peer = self.member_peer(node)
+            request_id, msg_hash = self.new_request()
+            # valid proofs, of another message: every one of them fails
+            other_hash = self.sign_hash(request_id, random.randbytes(32))
+            shares = [(index, self.partial(index, other_hash)) for index in others]
+
+            def exchange():
+                peer.send_message(self.session(1, request_id, msg_hash))
+                peer.send_message(self.share_batch(1, shares))
+                peer.wait_for_disconnect(timeout=30)
+            return self.count_instructions(node, exchange)
+        failing = [failing_shares() for _ in range(3)]
+        self.log.info(f"  {len(others)} shares that do not verify, on three connections of the same masternode: "
+                      f"{', '.join(f'{cost / 1e6:.1f}' for cost in failing)} M instructions, disconnected each time")
+        assert max(failing) <= len(others) * 60e6, failing
+
+        peer = self.member_peer(node)
+        count = 20
+
+        def valid_shares():
+            for session_id in range(10, 10 + count):
+                request_id, msg_hash = self.new_request()
+                peer.send_message(self.session(session_id, request_id, msg_hash))
+                peer.send_message(self.share_batch(session_id, [(others[0], self.partial(others[0], self.sign_hash(request_id, msg_hash)))]))
+            peer.sync_with_ping(timeout=30)
+            # (verified on the share thread, after the message was read)
+            time.sleep(1)
+        valid = self.count_instructions(node, valid_shares)
+        self.log.info(f"  {count} valid shares of {count} requests: {valid / 1e6:.1f} M instructions, {valid / count / 1e6:.1f} M each, still connected")
+        assert peer.is_connected
+        assert valid <= count * 60e6, valid
+        node.disconnect_p2ps()
+
+    def build_commitment(self, version, quorum_hash, members, dealing=None, bad_certificate=False, bad_signature=False):
         """A final commitment that every member signed, for a quorum key that the test dealt."""
         vvec, shares = dealing or tvrf.deal([random.randrange(1, p384.N) for _ in range(self.llmq_threshold)], self.llmq_size)
         vvec_bytes = b''.join(p384.point_to_bytes(point) for point in vvec)
@@ -588,6 +636,9 @@ class LLMQP384P2PTest(DashTestFramework):
             evals[self.llmq_threshold - 1] = tvrf.evaluate(shares[self.llmq_threshold], commitment_hash, random.randrange(1, p384.N))
         cert = tvrf.ser_certificate(self.llmq_size, evals)
         sigs = b''.join(tvrf.ecdsa_sign(int(mn.keyOperatorP384, 16), commitment_hash, random.randrange(1, p384.N)) for mn in members)
+        if bad_signature:
+            # the first member's is of another hash: it fails before anything is counted for the quorum
+            sigs = tvrf.ecdsa_sign(int(members[0].keyOperatorP384, 16), hash256(commitment_hash), random.randrange(1, p384.N)) + sigs[len(sigs) // len(members):]
         data = struct.pack("<H", version) + bytes([LLMQ_P384_CHAINLOCKS]) + ser_uint256(int(quorum_hash, 16))
         data += all_members + all_members + ser_compact_size(self.llmq_threshold) + vvec_bytes + cert
         data += ser_compact_size(self.llmq_size) + sigs
@@ -701,11 +752,33 @@ class LLMQP384P2PTest(DashTestFramework):
         restarted.setnetworkactive(False)
         self.wait_until(lambda: restarted.getconnectioncount() == 0)
 
-        # The other member takes it, on a thread of its own, and mines it
+        # A commitment that fails takes what else waits from its peer with it. That decides what
+        # the peer gets verified, not whether this node gets a commitment that is valid: one
+        # that is dropped that way is one the node does not have, and it asks the next peer
+        # that announces it. Here a peer delivers the valid commitment right behind one that fails.
         self.drop_peer(receiver, peer)
+        failing = self.build_commitment(first_commitment['version'], quorum_hash, members, crafted_dealing, bad_signature=True)[0]
+        attacker = receiver.add_p2p_connection(P2PInterface())
+        wanted = [int.from_bytes(hash256(c), 'little') for c in (failing, second_commitment)]
+        attacker.send_message(msg_inv([CInv(MSG_QUORUM_FINAL_COMMITMENT, inv) for inv in wanted]))
+        attacker.wait_for_getdata(wanted)
+        log_from = receiver.debug_log_size(mode="rb")
+        attacker.send_raw_message(attacker.build_message(msg_generic(b"qfcommit", failing)) +
+                                  attacker.build_message(msg_generic(b"qfcommit", second_commitment)))
+        self.wait_for_log_since(receiver, log_from, [b"is not valid"])
+        attacker.wait_for_disconnect()
+        with open(receiver.debug_log_path, "rb") as log:
+            log.seek(log_from)
+            taken_from_attacker = b"VerifyPendingCommitment -- received commitment for quorum" in log.read()
+        self.log.info(f"  the valid commitment behind a failing one of the same peer: {'verified before the other failed' if taken_from_attacker else 'dropped unverified with it'}")
         peer = self.member_peer(receiver)
-        with receiver.assert_debug_log(["CQuorumBlockProcessor::VerifyPendingCommitment -- received commitment for quorum"], timeout=20):
-            self.offer_commitment(peer, second_commitment)
+        if taken_from_attacker:
+            peer.send_message(msg_inv([CInv(MSG_QUORUM_FINAL_COMMITMENT, wanted[1])]))
+            peer.sync_with_ping()
+        else:
+            # The other member takes it from the next peer, on a thread of its own, and mines it
+            with receiver.assert_debug_log(["CQuorumBlockProcessor::VerifyPendingCommitment -- received commitment for quorum"], timeout=20):
+                self.offer_commitment(peer, second_commitment)
         assert peer.is_connected
         second_block = self.generate(receiver, 1, sync_fun=self.no_op)[0]
         self.generate(receiver, 8, sync_fun=self.no_op)
