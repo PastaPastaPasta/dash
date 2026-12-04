@@ -9,9 +9,11 @@
 #include <checkqueue.h>
 #include <kernel/cs_main.h> // IWYU pragma: export
 #include <llmq/cache.h>
+#include <llmq/p384_cert.h>
 #include <llmq/params.h>
 #include <llmq/utils.h>
 #include <msg_result.h>
+#include <net_types.h>
 #include <protocol.h>
 #include <saltedhasher.h>
 #include <sync.h>
@@ -114,6 +116,20 @@ private:
     std::map<std::pair<Consensus::LLMQType, uint256>, uint256> minableCommitmentsByQuorum GUARDED_BY(minableCommitmentsCs);
     std::map<uint256, CFinalCommitment> minableCommitments GUARDED_BY(minableCommitmentsCs);
 
+    //! A P-384 commitment that a peer sent and that waits for its signatures to be verified
+    struct PendingCommitment {
+        std::shared_ptr<const CFinalCommitment> qc;
+        const CBlockIndex* base;
+        NodeId from;
+    };
+    mutable Mutex m_pending_mutex;
+    //! By commitment hash, and the order they came in
+    std::map<uint256, PendingCommitment> m_pending GUARDED_BY(m_pending_mutex);
+    std::deque<uint256> m_pending_order GUARDED_BY(m_pending_mutex);
+    //! Per quorum: the signatures and evaluations of relayed commitments that were verified for
+    //! the first time and passed. See MAX_P384_COMMITMENT_WORK.
+    std::map<std::pair<Consensus::LLMQType, uint256>, P384CommitmentWork> m_p384_work GUARDED_BY(m_pending_mutex);
+
     // Cache the block in which a commitment was mined. Membership in a
     // particular chain is checked on every call so reorgs need no cache flush.
     mutable PerLlmqTypeCache<uint256> mapMinedCommitmentBlockCache GUARDED_BY(minableCommitmentsCs);
@@ -184,7 +200,39 @@ public:
     [[nodiscard]] MessageProcessingResult ProcessMessage(const CNode& peer, std::string_view msg_type,
                                                          DataStream& vRecv,
                                                          const ConsumeRequestFn& consume_request)
-        EXCLUSIVE_LOCKS_REQUIRED(!minableCommitmentsCs);
+        EXCLUSIVE_LOCKS_REQUIRED(!minableCommitmentsCs, !m_pending_mutex);
+
+    /**
+     * The signatures of a P-384 commitment cost seconds for a large quorum, so ProcessMessage
+     * does not verify them. It queues the commitment, and a thread of its own calls this:
+     * the oldest queued commitment is verified, and the result says who sent it, how to score
+     * that peer and what to relay. Nothing if none is queued.
+     *
+     * A relayed commitment is verified only while that keeps the signatures and evaluations
+     * verified for its quorum hash, each counted once however often it comes back, at or below
+     * MAX_P384_COMMITMENT_WORK times the quorum's size. Whoever has no member's key cannot
+     * make a node count more than one of each per member, so cannot use it up.
+     */
+    struct VerifiedCommitment {
+        NodeId from;
+        MessageProcessingResult result;
+    };
+    [[nodiscard]] std::optional<VerifiedCommitment> VerifyPendingCommitment()
+        EXCLUSIVE_LOCKS_REQUIRED(!minableCommitmentsCs, !m_pending_mutex);
+    static constexpr size_t MAX_P384_COMMITMENT_WORK{2};
+    //! Whether a relayed commitment with `unverified` checks to make may be verified for a
+    //! quorum of `quorum_size` members whose relayed commitments have had `spent` made
+    static constexpr bool CanAffordP384Work(const P384CommitmentWork& spent, const P384CommitmentWork& unverified, size_t quorum_size)
+    {
+        const size_t limit{MAX_P384_COMMITMENT_WORK * quorum_size};
+        return spent.member_sigs + unverified.member_sigs <= limit && spent.evals + unverified.evals <= limit;
+    }
+    //! How many commitments wait at most, in all and from one peer. One peer relays those of
+    //! every quorum of a DKG round at once.
+    static constexpr size_t MAX_PENDING_COMMITMENTS{128};
+    static constexpr size_t MAX_PENDING_COMMITMENTS_PER_PEER{48};
+    //! Whether a commitment with this hash waits to be verified
+    bool HasPendingCommitment(const uint256& hash) const EXCLUSIVE_LOCKS_REQUIRED(!m_pending_mutex);
 
     bool ProcessBlock(Chainstate& chainstate, const CBlock& block, gsl::not_null<const CBlockIndex*> pindex, BlockValidationState& state,
                       bool fJustCheck, bool fBLSChecks)

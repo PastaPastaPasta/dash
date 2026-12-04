@@ -34,7 +34,9 @@ enum class P384CertVerdict : uint8_t {
  *
  * Checking costs two multi-scalar multiplications per signer, and the same certificate reaches
  * a node several times (as a recovered signature, in a ChainLock message, in a coinbase), so a
- * certificate that verified is remembered by its bytes and a repeat costs one hash.
+ * certificate that verified is remembered by its bytes and a repeat costs one hash. Each
+ * evaluation that verified is remembered as well: a certificate made of known evaluations and
+ * one other costs that one, whoever sends it and however often it is varied.
  */
 [[nodiscard]] P384CertVerdict CheckP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::LazyCertificate& cert);
 [[nodiscard]] bool VerifyP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::LazyCertificate& cert);
@@ -48,10 +50,63 @@ enum class P384CertVerdict : uint8_t {
 [[nodiscard]] bool P384CheckOnce(const uint256& check_id, const std::function<bool()>& verify);
 
 /**
- * Check a member's ECDSA signature of `hash`, remembering signatures that verified. A final
- * commitment is relayed again each time it gains a signer; only the new signatures cost then.
+ * Run check(i) for every i below `count`: the first one alone, the others on up to
+ * P384_CHECK_THREADS threads when there is enough to share out. False if a check failed; the
+ * checks after it may not have been run, and none is if the first one fails.
  */
-[[nodiscard]] bool VerifyP384MemberSig(const p384::Point& pubkey, const uint256& hash, const tvrf::EcdsaSig& sig);
+[[nodiscard]] bool P384CheckAll(size_t count, const std::function<bool(size_t i, size_t thread)>& check);
+inline constexpr size_t P384_CHECK_THREADS{4};
+
+/**
+ * The public share of member `index` of the quorum with this key. Deriving one costs a
+ * multiplication per coefficient of the vector, so the shares of a key are kept, and several
+ * threads can derive those of different members at the same time.
+ */
+p384::Point P384PublicShare(const tvrf::QuorumKey& key, size_t index);
+
+/** The signature of a member of a final commitment, with the key it is checked against. */
+struct P384MemberSig {
+    p384::Point pubkey;
+    tvrf::EcdsaSig sig;
+};
+
+/**
+ * The checks of a final commitment that were made for the first time and passed. Only a key
+ * holder can make a node count one: a signature or an evaluation that passes comes from a
+ * member's key, and each is remembered by its bytes, so the same one is not counted again in
+ * whatever commitment it comes back.
+ */
+struct P384CommitmentWork {
+    size_t member_sigs{0};
+    size_t evals{0};
+};
+
+/**
+ * Check the members' ECDSA signatures of `hash`, on several threads. Each signature that
+ * verifies is remembered by itself: a final commitment is relayed again each time it gains a
+ * signer, and only the new signatures cost then, also if another one of them fails.
+ */
+[[nodiscard]] bool VerifyP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash, P384CommitmentWork* work = nullptr);
+[[nodiscard]] inline bool VerifyP384MemberSig(const p384::Point& pubkey, const uint256& hash, const tvrf::EcdsaSig& sig)
+{
+    const P384MemberSig one{pubkey, sig};
+    return VerifyP384MemberSigs({&one, 1}, hash);
+}
+/** How many of them VerifyP384MemberSigs would have to verify. */
+size_t CountUnknownP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash);
+
+/**
+ * CheckP384Certificate for the certificate of a final commitment: the evaluations are verified
+ * on several threads, and each one that verifies is remembered by itself. Commitments for one
+ * quorum differ in which members' evaluations their certificates hold, and an evaluation costs
+ * once whatever number of them it is in.
+ */
+[[nodiscard]] bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& msg,
+                                                   const tvrf::LazyCertificate& cert, P384CommitmentWork* work = nullptr);
+/** How many evaluations VerifyP384CommitmentCertificate would have to verify, given the key's id. */
+size_t CountUnknownP384CommitmentEvals(const uint256& key_id, const uint256& msg, const tvrf::LazyCertificate& cert);
+/** tvrf::QuorumKey::Id() of the key of this vector, without decoding it. */
+uint256 P384QuorumKeyId(const tvrf::LazyPoints& vvec, size_t members);
 
 /**
  * The quorum key for a verification vector, shared between everything that verifies with it.

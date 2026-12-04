@@ -6,6 +6,7 @@
 #define BITCOIN_LLMQ_COMMITMENT_H
 
 #include <bls/bls.h>
+#include <llmq/p384_cert.h>
 #include <llmq/params.h>
 #include <llmq/types.h>
 #include <tvrf/opkey.h>
@@ -94,9 +95,17 @@ public:
 
     //! A P-384 commitment is verified here and now; the queue and the scheme are for BLS commitments.
     bool VerifySignatureAsync(const llmq::UtilParameters& util_params,
-                              CCheckQueueControl<utils::BlsCheck>* queue_control, BLSScheme scheme) const;
-    //! The members' signatures and the quorum certificate of a P-384 commitment.
-    bool VerifyP384Signatures(const llmq::UtilParameters& util_params) const;
+                              CCheckQueueControl<utils::BlsCheck>* queue_control, BLSScheme scheme,
+                              P384CommitmentWork* p384_work = nullptr) const;
+    //! The members' signatures and the quorum certificate of a P-384 commitment. `work` is
+    //! added to by what was verified for the first time and passed.
+    bool VerifyP384Signatures(const llmq::UtilParameters& util_params, P384CommitmentWork* work = nullptr) const;
+    /**
+     * What VerifyP384Signatures would verify for the first time, found by looking it up. Nothing
+     * if the commitment has not the layout of a P-384 commitment of its quorum, or a signer has
+     * no P-384 key.
+     */
+    std::optional<P384CommitmentWork> UnverifiedP384Work(const llmq::UtilParameters& util_params) const;
     /**
      * Whether every point and scalar of the vector and the certificate of a P-384 commitment
      * is a valid encoding. They are read as bytes, and verifying the signatures decodes them;
@@ -105,7 +114,8 @@ public:
      */
     bool P384FormsDecode() const;
     //! std::nullopt skips signature verification; a value verifies signatures under that scheme.
-    bool Verify(const llmq::UtilParameters& util_params, std::optional<BLSScheme> sig_scheme) const;
+    bool Verify(const llmq::UtilParameters& util_params, std::optional<BLSScheme> sig_scheme,
+                P384CommitmentWork* p384_work = nullptr) const;
     bool VerifyNull() const;
     bool VerifySizes(const Consensus::LLMQParams& params) const;
 
@@ -204,6 +214,9 @@ public:
     [[nodiscard]] UniValue ToJson() const;
 
 private:
+    bool HasP384Layout(const llmq::UtilParameters& util_params) const;
+    //! The signature of each signer with the key it is checked against. Nothing if a signer has no key.
+    std::optional<std::vector<P384MemberSig>> P384SignerSigs(const llmq::UtilParameters& util_params) const;
     static std::string BitsVectorToHexStr(const std::vector<bool>& vBits)
     {
         std::vector<uint8_t> vBytes((vBits.size() + 7) / 8);

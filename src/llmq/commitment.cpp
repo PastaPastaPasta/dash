@@ -34,7 +34,7 @@ CFinalCommitment::CFinalCommitment(const Consensus::LLMQParams& params, const ui
 
 bool CFinalCommitment::VerifySignatureAsync(const llmq::UtilParameters& util_params,
                                             CCheckQueueControl<utils::BlsCheck>* queue_control,
-                                            const BLSScheme scheme) const
+                                            const BLSScheme scheme, P384CommitmentWork* p384_work) const
 {
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
     if (!llmq_params_opt.has_value()) {
@@ -52,7 +52,7 @@ bool CFinalCommitment::VerifySignatureAsync(const llmq::UtilParameters& util_par
     }
 
     if (IsP384()) {
-        return VerifyP384Signatures(util_params);
+        return VerifyP384Signatures(util_params, p384_work);
     }
 
     auto members = utils::GetAllQuorumMembers(llmqType, util_params);
@@ -115,13 +115,48 @@ bool CFinalCommitment::VerifySignatureAsync(const llmq::UtilParameters& util_par
 }
 
 
-bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_params) const
+bool CFinalCommitment::HasP384Layout(const llmq::UtilParameters& util_params) const
+{
+    const auto llmq_params{Params().GetLLMQ(llmqType)};
+    return llmq_params && IsP384() && util_params.m_base_index->pprev != nullptr && VerifySizes(*llmq_params) &&
+           p384Vvec.size() == static_cast<size_t>(llmq_params->threshold) &&
+           p384MembersSigs.size() == static_cast<size_t>(CountSigners());
+}
+
+std::optional<std::vector<P384MemberSig>> CFinalCommitment::P384SignerSigs(const llmq::UtilParameters& util_params) const
+{
+    const auto members{utils::GetAllQuorumMembers(llmqType, util_params)};
+    std::vector<P384MemberSig> sigs;
+    sigs.reserve(p384MembersSigs.size());
+    for (const auto i : util::irange(signers.size())) {
+        if (!signers[i]) continue;
+        const auto key{i < members.size() ? members[i]->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
+        if (!key) {
+            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] signer %d has no P-384 operator key\n", quorumHash.ToString(), i);
+            return std::nullopt;
+        }
+        sigs.push_back({*key, p384MembersSigs[sigs.size()]});
+    }
+    return sigs;
+}
+
+std::optional<P384CommitmentWork> CFinalCommitment::UnverifiedP384Work(const llmq::UtilParameters& util_params) const
+{
+    if (!HasP384Layout(util_params)) return std::nullopt;
+    const auto sigs{P384SignerSigs(util_params)};
+    if (!sigs) return std::nullopt;
+    const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec.PointBytes(0), quorumVvecHash)};
+    return P384CommitmentWork{
+        .member_sigs = CountUnknownP384MemberSigs(*sigs, commitment_hash),
+        .evals = CountUnknownP384CommitmentEvals(P384QuorumKeyId(p384Vvec, signers.size()), commitment_hash, p384QuorumCert),
+    };
+}
+
+bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_params, P384CommitmentWork* work) const
 {
     const auto llmq_params{Params().GetLLMQ(llmqType)};
     // Verify() has checked the sizes; this is also reached without it, so check what is used below.
-    if (!llmq_params || !IsP384() || util_params.m_base_index->pprev == nullptr || !VerifySizes(*llmq_params) ||
-        p384Vvec.size() != static_cast<size_t>(llmq_params->threshold) ||
-        p384MembersSigs.size() != static_cast<size_t>(CountSigners())) {
+    if (!HasP384Layout(util_params)) {
         LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] malformed P-384 commitment\n", quorumHash.ToString());
         return false;
     }
@@ -130,22 +165,15 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
     // the commitment's bytes. A commitment is checked when relayed, when mined and when connected.
     const uint256 check_id{(HashWriter{} << std::string{"p384-commitment"} << *this).GetHash()};
     return P384CheckOnce(check_id, [&] {
-        const auto members{utils::GetAllQuorumMembers(llmqType, util_params)};
         const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec.PointBytes(0), quorumVvecHash)};
-
-        size_t sig_index{0};
-        for (const auto i : util::irange(signers.size())) {
-            if (!signers[i]) continue;
-            const auto key{i < members.size() ? members[i]->pdmnState->pubKeyOperatorP384.Get() : std::nullopt};
-            if (!key || !VerifyP384MemberSig(*key, commitment_hash, p384MembersSigs[sig_index])) {
-                LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 signature of member %d\n", quorumHash.ToString(), i);
-                return false;
-            }
-            ++sig_index;
+        const auto sigs{P384SignerSigs(util_params)};
+        if (!sigs || !VerifyP384MemberSigs(*sigs, commitment_hash, work)) {
+            LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 signature of a member\n", quorumHash.ToString());
+            return false;
         }
 
         const auto quorum_key{SharedP384QuorumKey(p384Vvec, static_cast<size_t>(llmq_params->size))};
-        if (quorum_key == nullptr || !VerifyP384Certificate(*quorum_key, commitment_hash, p384QuorumCert)) {
+        if (quorum_key == nullptr || !VerifyP384CommitmentCertificate(*quorum_key, commitment_hash, p384QuorumCert, work)) {
             LogPrint(BCLog::LLMQ, "CFinalCommitment -- q[%s] invalid P-384 quorum certificate\n", quorumHash.ToString());
             return false;
         }
@@ -159,7 +187,8 @@ bool CFinalCommitment::P384FormsDecode() const
     return P384CheckOnce(check_id, [&] { return p384Vvec.Decode().has_value() && p384QuorumCert.Decode().has_value(); });
 }
 
-bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std::optional<BLSScheme> sig_scheme) const
+bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std::optional<BLSScheme> sig_scheme,
+                              P384CommitmentWork* p384_work) const
 {
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
     if (!llmq_params_opt.has_value()) {
@@ -267,7 +296,7 @@ bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std
         }
     }
 
-    if (sig_scheme && !VerifySignatureAsync(util_params, /*queue_control=*/nullptr, *sig_scheme)) {
+    if (sig_scheme && !VerifySignatureAsync(util_params, /*queue_control=*/nullptr, *sig_scheme, p384_work)) {
         return false;
     }
     if (!sig_scheme && IsP384() && !P384FormsDecode()) {

@@ -179,6 +179,20 @@ MessageProcessingResult CQuorumBlockProcessor::ProcessMessage(const CNode& peer,
         }
     }
 
+    if (qc.IsP384()) {
+        const uint256 hash{::SerializeHash(qc)};
+        LOCK(m_pending_mutex);
+        const size_t from_peer{static_cast<size_t>(std::ranges::count_if(m_pending, [&](const auto& entry) { return entry.second.from == peer.GetId(); }))};
+        if (m_pending.size() >= MAX_PENDING_COMMITMENTS || from_peer >= MAX_PENDING_COMMITMENTS_PER_PEER) {
+            LogPrint(BCLog::LLMQ, "CQuorumBlockProcessor::%s -- too many P-384 commitments wait to be verified, peer=%d\n", __func__, peer.GetId());
+            return ret;
+        }
+        if (m_pending.try_emplace(hash, PendingCommitment{std::make_shared<const CFinalCommitment>(std::move(qc)), pQuorumBaseBlockIndex, peer.GetId()}).second) {
+            m_pending_order.push_back(hash);
+        }
+        return ret;
+    }
+
     if (!qc.Verify({m_dmnman, m_qsnapman, m_chainman, pQuorumBaseBlockIndex}, BLSScheme::Basic)) {
         LogPrint(BCLog::LLMQ, "CQuorumBlockProcessor::%s -- commitment for quorum %s:%d is not valid quorumIndex[%d] nversion[%d], peer=%d\n",
                  __func__, qc.quorumHash.ToString(),
@@ -194,6 +208,78 @@ MessageProcessingResult CQuorumBlockProcessor::ProcessMessage(const CNode& peer,
         ret.m_inventory.emplace_back(inv_opt.value());
     }
     return ret;
+}
+
+bool CQuorumBlockProcessor::HasPendingCommitment(const uint256& hash) const
+{
+    return WITH_LOCK(m_pending_mutex, return m_pending.contains(hash));
+}
+
+std::optional<CQuorumBlockProcessor::VerifiedCommitment> CQuorumBlockProcessor::VerifyPendingCommitment()
+{
+    uint256 hash;
+    PendingCommitment pending;
+    {
+        LOCK(m_pending_mutex);
+        if (m_pending_order.empty()) return std::nullopt;
+        hash = m_pending_order.front();
+        pending = m_pending.at(hash);
+    }
+    VerifiedCommitment verified{pending.from, {}};
+    const CFinalCommitment& qc{*pending.qc};
+    const auto quorum{std::make_pair(qc.llmqType, qc.quorumHash)};
+    const auto llmq_params{m_chainman.GetParams().GetLLMQ(qc.llmqType)};
+    const UtilParameters util_params{m_dmnman, m_qsnapman, m_chainman, pending.base};
+
+    // What ProcessMessage found can have changed while the commitment waited
+    const bool wanted{[&] {
+        if (!llmq_params) return false;
+        {
+            LOCK(::cs_main);
+            const CChain& chain{m_chainman.ActiveChain()};
+            if (!chain.Contains(pending.base) || HasMinedCommitment(qc.llmqType, qc.quorumHash)) return false;
+        }
+        LOCK(minableCommitmentsCs);
+        const auto it{minableCommitmentsByQuorum.find(quorum)};
+        return it == minableCommitmentsByQuorum.end() || minableCommitments.at(it->second).CountSigners() < qc.CountSigners();
+    }()};
+    const bool affordable{wanted && [&] {
+        const auto unverified{qc.UnverifiedP384Work(util_params)};
+        // (one that has not the layout is refused by Verify at no cost)
+        if (!unverified) return true;
+        LOCK(m_pending_mutex);
+        // Quorum hashes are bases of recent DKG rounds, a handful per type
+        if (m_p384_work.size() > 1024) m_p384_work.clear();
+        const auto& spent{m_p384_work[quorum]};
+        if (CanAffordP384Work(spent, *unverified, static_cast<size_t>(llmq_params->size))) return true;
+        LogPrintf("CQuorumBlockProcessor::%s -- commitment for quorum %s:%d from peer=%d is not verified: relayed commitments for this quorum have had %d member signatures and %d evaluations verified, and it has %d and %d new ones\n",
+                  __func__, qc.quorumHash.ToString(), std23::to_underlying(qc.llmqType), pending.from,
+                  spent.member_sigs, spent.evals, unverified->member_sigs, unverified->evals);
+        return false;
+    }()};
+    if (affordable) {
+        P384CommitmentWork work;
+        const bool valid{qc.Verify(util_params, BLSScheme::Basic, &work)};
+        {
+            LOCK(m_pending_mutex);
+            auto& spent{m_p384_work[quorum]};
+            spent.member_sigs += work.member_sigs;
+            spent.evals += work.evals;
+        }
+        if (!valid) {
+            LogPrint(BCLog::LLMQ, "CQuorumBlockProcessor::%s -- commitment for quorum %s:%d is not valid quorumIndex[%d] nversion[%d], peer=%d\n",
+                     __func__, qc.quorumHash.ToString(), std23::to_underlying(qc.llmqType), qc.quorumIndex, qc.nVersion, pending.from);
+            verified.result.m_error = MisbehavingError{100};
+        } else {
+            LogPrint(BCLog::LLMQ, "CQuorumBlockProcessor::%s -- received commitment for quorum %s:%d, validMembers=%d, signers=%d, peer=%d\n", __func__,
+                     qc.quorumHash.ToString(), std23::to_underlying(qc.llmqType), qc.CountValidMembers(), qc.CountSigners(), pending.from);
+            if (auto inv{AddMineableCommitment(qc)}) verified.result.m_inventory.emplace_back(*inv);
+        }
+    }
+    LOCK(m_pending_mutex);
+    m_pending.erase(hash);
+    if (!m_pending_order.empty() && m_pending_order.front() == hash) m_pending_order.pop_front();
+    return verified;
 }
 
 bool CQuorumBlockProcessor::ProcessBlock(Chainstate& chainstate, const CBlock& block, gsl::not_null<const CBlockIndex*> pindex, BlockValidationState& state, bool fJustCheck, bool fBLSChecks)

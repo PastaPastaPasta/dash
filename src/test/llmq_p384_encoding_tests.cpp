@@ -12,6 +12,7 @@
 #include <evo/specialtx.h>
 #include <hash.h>
 #include <instantsend/lock.h>
+#include <llmq/blockprocessor.h>
 #include <llmq/commitment.h>
 #include <llmq/dkgmessages.h>
 #include <llmq/net_signing.h>
@@ -26,6 +27,8 @@
 
 #include <boost/test/unit_test.hpp>
 
+#include <algorithm>
+#include <atomic>
 #include <vector>
 
 using Consensus::LLMQType;
@@ -605,6 +608,12 @@ BOOST_AUTO_TEST_CASE(verified_certificates_are_remembered)
     BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));
     BOOST_CHECK(llmq::VerifyP384Certificate(quorum.key, quorum.msg, cert));
     BOOST_CHECK(llmq::VerifyP384Certificate(quorum.key, quorum.msg, cert));
+    // the evaluations are remembered one by one: the certificates of other signer sets have
+    // nothing new to verify where they share one
+    BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(quorum.key.Id(), quorum.msg, cert), 0U);
+    BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(quorum.key.Id(), quorum.msg, quorum.Cert(1, 2)), 2U);
+    // (a member's evaluation is made with fresh randomness each time)
+    BOOST_CHECK(llmq::VerifyP384Certificate(quorum.key, quorum.msg, quorum.Cert(0, 2)));
     // remembered for this quorum and this message only
     BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, GetRandHash(), cert));
     const TestQuorum other;
@@ -636,6 +645,126 @@ BOOST_AUTO_TEST_CASE(commitment_checks_share_their_work)
         tvrf::EcdsaSig other_sig{sig};
         other_sig.bytes[10] ^= 1;
         BOOST_CHECK(!llmq::VerifyP384MemberSig(pubkey, hash, other_sig));
+    }
+}
+
+// The commitments that can be made for one quorum differ in their signers and in which members'
+// evaluations their certificates hold. Each signature and each evaluation is verified once
+// whatever number of commitments it is in, and only what a key holder makes anew is counted.
+BOOST_AUTO_TEST_CASE(commitment_variants_cost_each_check_once)
+{
+    const size_t members{9};
+    const size_t threshold{5};
+    const tvrf::Dealing dealing{tvrf::Deal(threshold, members)};
+    const tvrf::QuorumKey key{dealing.vvec, members};
+    const uint256 msg{GetRandHash()};
+    const tvrf::MessageContext ctx{msg};
+    const uint256 key_id{llmq::P384QuorumKeyId(tvrf::LazyPoints{dealing.vvec}, members)};
+    BOOST_CHECK(key_id == key.Id());
+
+    std::vector<p384::Scalar> seckeys;
+    std::vector<tvrf::PartialEval> evals;
+    std::vector<llmq::P384MemberSig> sigs;
+    for (size_t i{0}; i < members; ++i) {
+        seckeys.push_back(tvrf::RandomScalar());
+        evals.push_back(tvrf::Evaluate(dealing.shares[i], key.PublicShare(i), ctx));
+        sigs.push_back({p384::Point::MulGen(seckeys[i]), tvrf::SignEcdsa(seckeys[i], msg)});
+    }
+    const auto cert_of{[&](uint16_t first, const std::vector<tvrf::PartialEval>& from) {
+        std::vector<std::pair<uint16_t, tvrf::PartialEval>> chosen;
+        for (uint16_t i{first}; i < first + threshold; ++i) chosen.emplace_back(i, from[i]);
+        return tvrf::LazyCertificate{*tvrf::BuildCertificate(members, threshold, chosen)};
+    }};
+
+    // What a watcher of the DKG can relay: every signer set and every certificate made of the
+    // members' own signatures and evaluations. However many, each member's costs once.
+    llmq::P384CommitmentWork work;
+    for (uint16_t first{0}; first + threshold <= members; ++first) {
+        const auto cert{cert_of(first, evals)};
+        const Span<const llmq::P384MemberSig> signers{Span{sigs}.first(first + threshold)};
+        const llmq::P384CommitmentWork before{work};
+        const size_t new_evals{llmq::CountUnknownP384CommitmentEvals(key_id, msg, cert)};
+        const size_t new_sigs{llmq::CountUnknownP384MemberSigs(signers, msg)};
+        BOOST_CHECK_EQUAL(new_evals, first == 0 ? threshold : 1);
+        BOOST_CHECK_EQUAL(new_sigs, first == 0 ? threshold : 1);
+        BOOST_CHECK(llmq::VerifyP384MemberSigs(signers, msg, &work));
+        BOOST_CHECK(llmq::VerifyP384CommitmentCertificate(key, msg, cert, &work));
+        BOOST_CHECK_EQUAL(work.evals - before.evals, new_evals);
+        BOOST_CHECK_EQUAL(work.member_sigs - before.member_sigs, new_sigs);
+        // and nothing the second time
+        BOOST_CHECK(llmq::VerifyP384MemberSigs(signers, msg, &work));
+        BOOST_CHECK(llmq::VerifyP384CommitmentCertificate(key, msg, cert, &work));
+        BOOST_CHECK_EQUAL(work.evals - before.evals, new_evals);
+    }
+    BOOST_CHECK_EQUAL(work.evals, members);
+    BOOST_CHECK_EQUAL(work.member_sigs, members);
+    // so the watcher never comes near what a quorum's relayed commitments may cost, and the
+    // commitment of an honest aggregator, made of the same parts, is verified whenever it comes
+    BOOST_CHECK(llmq::CQuorumBlockProcessor::CanAffordP384Work(work, {}, members));
+    BOOST_CHECK(llmq::CQuorumBlockProcessor::CanAffordP384Work({}, work, members));
+
+    // One that fails is not remembered and not counted, and what passed next to it is
+    {
+        const llmq::P384CommitmentWork before{work};
+        auto bad_evals{evals};
+        bad_evals[2] = tvrf::Evaluate(dealing.shares[3], key.PublicShare(3), ctx);
+        const auto bad_cert{cert_of(0, bad_evals)};
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, bad_cert), 1U);
+        BOOST_CHECK(!llmq::VerifyP384CommitmentCertificate(key, msg, bad_cert, &work));
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, bad_cert), 1U);
+        auto bad_sigs{sigs};
+        bad_sigs[4].sig = tvrf::SignEcdsa(seckeys[5], msg);
+        BOOST_CHECK(!llmq::VerifyP384MemberSigs(bad_sigs, msg, &work));
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384MemberSigs(bad_sigs, msg), 1U);
+        BOOST_CHECK_EQUAL(work.evals, before.evals);
+        BOOST_CHECK_EQUAL(work.member_sigs, before.member_sigs);
+        // under another message, quorum key or member an evaluation is another check
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, GetRandHash(), cert_of(0, evals)), threshold);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(GetRandHash(), msg, cert_of(0, evals)), threshold);
+        BOOST_CHECK(!llmq::VerifyP384CommitmentCertificate(tvrf::QuorumKey{dealing.vvec, members + 1}, msg, cert_of(0, evals)));
+    }
+
+    // Members can sign and evaluate again, with other bytes each time. That is counted, up to
+    // twice the quorum's size of each; then no relayed commitment with a new one is verified.
+    size_t rounds{0};
+    while (true) {
+        auto again{evals};
+        auto signed_again{sigs};
+        for (size_t i{0}; i < threshold; ++i) {
+            again[i] = tvrf::Evaluate(dealing.shares[i], key.PublicShare(i), ctx);
+            signed_again[i].sig = tvrf::SignEcdsa(seckeys[i], msg);
+        }
+        const auto cert{cert_of(0, again)};
+        const llmq::P384CommitmentWork unverified{llmq::CountUnknownP384MemberSigs(signed_again, msg),
+                                                  llmq::CountUnknownP384CommitmentEvals(key_id, msg, cert)};
+        BOOST_CHECK_EQUAL(unverified.evals, threshold);
+        BOOST_CHECK_EQUAL(unverified.member_sigs, threshold);
+        if (!llmq::CQuorumBlockProcessor::CanAffordP384Work(work, unverified, members)) break;
+        BOOST_CHECK(llmq::VerifyP384MemberSigs(signed_again, msg, &work));
+        BOOST_CHECK(llmq::VerifyP384CommitmentCertificate(key, msg, cert, &work));
+        ++rounds;
+    }
+    BOOST_CHECK_EQUAL(rounds, (2 * members - members) / threshold);
+    BOOST_CHECK(work.evals <= 2 * members && work.member_sigs <= 2 * members);
+    // what is known already is still taken
+    BOOST_CHECK(llmq::CQuorumBlockProcessor::CanAffordP384Work(work, {}, members));
+}
+
+// The checks are shared out between threads, every one is made, and one that fails fails all
+BOOST_AUTO_TEST_CASE(checks_run_on_several_threads)
+{
+    for (const size_t count : {size_t{0}, size_t{1}, size_t{3}, size_t{8}, size_t{100}}) {
+        std::vector<std::atomic<int>> made(count);
+        BOOST_CHECK(llmq::P384CheckAll(count, [&](size_t i, size_t thread) { ++made[i]; return thread < llmq::P384_CHECK_THREADS; }));
+        BOOST_CHECK(std::ranges::all_of(made, [](const auto& n) { return n == 1; }));
+        if (count == 0) continue;
+        std::atomic<int> failed{0};
+        BOOST_CHECK(!llmq::P384CheckAll(count, [&](size_t i, size_t) { if (i == count / 2) { ++failed; return false; } return true; }));
+        BOOST_CHECK_EQUAL(failed, 1);
+        // the first check is made before any other: if it fails, it is the only one made
+        std::atomic<int> all{0};
+        BOOST_CHECK(!llmq::P384CheckAll(count, [&](size_t i, size_t) { ++all; return i != 0; }));
+        BOOST_CHECK_EQUAL(all, 1);
     }
 }
 

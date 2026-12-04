@@ -1077,7 +1077,7 @@ std::optional<CDKGPrematureCommitment> ActiveDKGSession::SendP384Commitment()
         }
         sk_share = sk_share + *m_p384_shares[i];
     }
-    const p384::Point pk_share{quorum_key->PublicShare(*myIdx)};
+    const p384::Point pk_share{P384PublicShare(*quorum_key, *myIdx)};
     if (!(p384::Point::MulGen(sk_share) == pk_share)) {
         logger.Batch("failed to build own secret share: it does not match the quorum verification vector");
         return std::nullopt;
@@ -1180,7 +1180,7 @@ std::vector<CFinalCommitment> ActiveDKGSession::FinalizeP384Commitments()
             }
             // A commitment that arrived before all contributions was relayed without this check
             const size_t signer_index{membersMap[qc.proTxHash]};
-            if (!tvrf::VerifyPartial(quorum_key->PublicShare(signer_index), tvrf::MessageContext{qc.GetSignHash()}, qc.p384QuorumSig)) {
+            if (!tvrf::VerifyPartial(P384PublicShare(*quorum_key, signer_index), tvrf::MessageContext{qc.GetSignHash()}, qc.p384QuorumSig)) {
                 logger.Batch("invalid quorumSig from %s, skipping", qc.proTxHash.ToString());
                 continue;
             }

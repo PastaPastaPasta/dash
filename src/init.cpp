@@ -125,6 +125,7 @@
 #include <governance/net_governance.h>
 #include <instantsend/instantsend.h>
 #include <instantsend/net_instantsend.h>
+#include <llmq/blockprocessor.h>
 #include <llmq/context.h>
 #include <llmq/dkgsessionmgr.h>
 #include <llmq/signing.h>
@@ -2290,6 +2291,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             llmq::DEFAULT_WORKER_COUNT, sync_map, quorums_recovery);
         node.peerman->AddExtraHandler(std::move(net_quorum));
     }
+    node.peerman->AddExtraHandler(std::make_unique<llmq::NetFinalCommitments>(node.peerman.get(), chainman));
 
     if (node.active_ctx) {
         node.peerman->AddExtraHandler(std::make_unique<llmq::NetDKG>(

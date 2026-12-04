@@ -636,7 +636,7 @@ std::optional<CInv> CDKGSession::ReceiveMessage(const CDKGPrematureCommitment& q
                 return std::nullopt;
             }
             const tvrf::MessageContext ctx{qc.GetSignHash()};
-            if (!tvrf::VerifyPartial(quorum_key->PublicShare(member->idx), ctx, qc.p384QuorumSig)) {
+            if (!tvrf::VerifyPartial(P384PublicShare(*quorum_key, member->idx), ctx, qc.p384QuorumSig)) {
                 logger.Batch("failed to verify quorumSig");
                 return std::nullopt;
             }

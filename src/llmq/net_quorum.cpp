@@ -7,6 +7,8 @@
 #include <active/masternode.h>
 #include <chainparams.h>
 #include <evo/deterministicmns.h>
+#include <evo/evochainstate.h>
+#include <llmq/blockprocessor.h>
 #include <llmq/commitment.h>
 #include <llmq/dkgmessages.h>
 #include <llmq/options_args.h>
@@ -69,6 +71,55 @@ void NetQuorum::Stop()
 {
     workerPool.clear_queue();
     workerPool.stop(true);
+}
+
+NetFinalCommitments::NetFinalCommitments(PeerManagerInternal* peer_manager, const ChainstateManager& chainman) :
+    NetHandler(peer_manager),
+    m_chainman{chainman}
+{
+}
+
+void NetFinalCommitments::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv)
+{
+    if (msg_type != NetMsgType::QFCOMMITMENT) return;
+    WITH_LOCK(m_mutex, m_queued = true);
+    m_wake.notify_one();
+}
+
+void NetFinalCommitments::Start()
+{
+    assert(!m_thread.joinable());
+    m_thread = std::thread(&util::TraceThread, "p384-commit", [this] { Run(); });
+}
+
+void NetFinalCommitments::Interrupt()
+{
+    WITH_LOCK(m_mutex, m_interrupted = true);
+    m_wake.notify_one();
+}
+
+void NetFinalCommitments::Stop()
+{
+    if (m_thread.joinable()) m_thread.join();
+}
+
+void NetFinalCommitments::Run()
+{
+    while (true) {
+        {
+            WAIT_LOCK(m_mutex, lock);
+            m_wake.wait(lock, [this]() EXCLUSIVE_LOCKS_REQUIRED(m_mutex) { return m_queued || m_interrupted; });
+            if (m_interrupted) return;
+            m_queued = false;
+        }
+        while (auto verified{m_chainman.ActiveEvo().quorum_block_processor->VerifyPendingCommitment()}) {
+            if (const auto error{std::exchange(verified->result.m_error, std::nullopt)}) {
+                m_peer_manager->PeerMisbehaving(verified->from, error->score, error->message);
+            }
+            m_peer_manager->PeerPostProcessMessage(std::move(verified->result));
+            if (WITH_LOCK(m_mutex, return m_interrupted)) return;
+        }
+    }
 }
 
 void NetQuorum::Schedule(CScheduler& scheduler)

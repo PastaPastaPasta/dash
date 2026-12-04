@@ -171,7 +171,7 @@ std::optional<p384::Point> CQuorum::GetP384PubKeyShare(size_t memberIdx) const
     if (m_p384_key == nullptr || memberIdx >= members.size() || !qc->validMembers[memberIdx]) {
         return std::nullopt;
     }
-    return m_p384_key->PublicShare(memberIdx);
+    return P384PublicShare(*m_p384_key, memberIdx);
 }
 
 bool CQuorum::SetP384SecretKeyShare(const p384::Scalar& share, const uint256& protx_hash)

@@ -16,6 +16,9 @@
 #include <ctpl_stl.h>
 #include <gsl/pointers.h>
 
+#include <condition_variable>
+#include <thread>
+
 #include <map>
 
 class CActiveMasternodeManager;
@@ -124,6 +127,33 @@ private:
 
     mutable ctpl::thread_pool workerPool;
     mutable CThreadInterrupt quorumThreadInterrupt;
+};
+
+/**
+ * Verifies the P-384 final commitments that peers sent on a thread of its own: the message
+ * thread queues them (CQuorumBlockProcessor::ProcessMessage), and the peer is scored and the
+ * commitment relayed from here once it is verified.
+ */
+class NetFinalCommitments final : public NetHandler
+{
+public:
+    NetFinalCommitments(PeerManagerInternal* peer_manager, const ChainstateManager& chainman);
+
+    void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    void Start() override;
+    void Stop() override;
+    void Interrupt() override EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+private:
+    void Run() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    const ChainstateManager& m_chainman;
+    Mutex m_mutex;
+    std::condition_variable m_wake;
+    bool m_queued GUARDED_BY(m_mutex){false};
+    bool m_interrupted GUARDED_BY(m_mutex){false};
+    std::thread m_thread;
 };
 
 bool EnsureQuorumConnections(const Consensus::LLMQParams& llmqParams, CConnman& connman, const CSporkManager& sporkman,
