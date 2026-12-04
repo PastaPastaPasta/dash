@@ -26,6 +26,8 @@
 #include <msg_result.h>
 #include <protocol.h>
 #include <random.h>
+#include <tvrf/opkey.h>
+#include <tvrf/tvrf.h>
 
 #include <boost/test/unit_test.hpp>
 
@@ -258,6 +260,112 @@ BOOST_FIXTURE_TEST_CASE(pre_v19_qfcommit_is_ignored, PreV19Setup)
 
     BOOST_CHECK_EQUAL(deliver(CreateValidCommitment(llmq_params, stale_base->GetBlockHash())), 0);
 
+    SetMockTime(0s);
+}
+
+struct P384PossibleSetup : public TestChain100Setup {
+    P384PossibleSetup() :
+        TestChain100Setup{ChainType::REGTEST, {"-vbparams=p384tvrf:0:999999999999"}}
+    {
+    }
+};
+
+// The commitments of a P-384 quorum wait for their verification on a thread of their own, 128 of
+// them at most and 48 from one peer. One that finds no room is not a commitment the node has: it
+// is asked for again, and it is taken when there is room. A commitment that fails takes what else
+// waits from its peer with it, so the room comes back with one verification per peer.
+BOOST_FIXTURE_TEST_CASE(p384_commitment_that_finds_no_room_is_asked_for_again, P384PossibleSetup)
+{
+    LOCK(NetEventsInterface::g_msgproc_mutex);
+    BOOST_REQUIRE(!m_node.chainman->IsInitialBlockDownload());
+    BOOST_REQUIRE(m_node.mn_metaman->LoadCache(/*load_cache=*/false));
+
+    auto& blockprocessor = *m_node.chainman->ActiveEvo().quorum_block_processor;
+    const auto llmq_params{*Assert(Params().GetLLMQ(Consensus::LLMQType::LLMQ_P384_CHAINLOCKS))};
+    const CBlockIndex* base_index{WITH_LOCK(::cs_main, return m_node.chainman->ActiveChain().Tip())};
+    base_index = base_index->GetAncestor(base_index->nHeight - (base_index->nHeight % llmq_params.dkgInterval));
+
+    const tvrf::Dealing dealing{tvrf::Deal(llmq_params.threshold, llmq_params.size)};
+    const tvrf::QuorumKey key{dealing.vvec, static_cast<size_t>(llmq_params.size)};
+    // (nobody signed these: each has the layout of a commitment and fails when it is verified)
+    const auto commitment = [&] {
+        CFinalCommitment qc;
+        qc.nVersion = CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
+        qc.llmqType = llmq_params.type;
+        qc.quorumHash = base_index->GetBlockHash();
+        qc.signers.assign(llmq_params.size, true);
+        qc.validMembers.assign(llmq_params.size, true);
+        qc.p384Vvec = tvrf::LazyPoints{dealing.vvec};
+        qc.quorumVvecHash = qc.p384Vvec.Hash();
+        const uint256 msg{GetRandHash()};
+        std::vector<std::pair<uint16_t, tvrf::PartialEval>> evals;
+        for (uint16_t member{0}; member < llmq_params.threshold; ++member) {
+            evals.emplace_back(member, tvrf::Evaluate(dealing.shares[member], key.PublicShare(member),
+                                                      tvrf::MessageContext{msg}));
+        }
+        qc.p384QuorumCert = tvrf::LazyCertificate{*tvrf::BuildCertificate(llmq_params.size, llmq_params.threshold, evals)};
+        for (int member{0}; member < llmq_params.size; ++member) {
+            qc.p384MembersSigs.push_back(tvrf::SignEcdsa(tvrf::RandomScalar(), msg));
+        }
+        return qc;
+    };
+
+    const auto is_wanted = [&](const uint256& hash) {
+        return !blockprocessor.HasMineableCommitment(hash) && !blockprocessor.HasPendingCommitment(hash);
+    };
+    // The commitments are announced by the peer, asked for, and delivered. Returns how many of them wait.
+    const auto deliver = [&](CNode& peer, const std::vector<CFinalCommitment>& qcs)
+                             EXCLUSIVE_LOCKS_REQUIRED(NetEventsInterface::g_msgproc_mutex) {
+                                 for (const auto& qc : qcs) {
+                                     const uint256 hash{::SerializeHash(qc)};
+                                     BOOST_CHECK(is_wanted(hash));
+                                     AnnounceInv(*m_node.peerman, peer, CInv{MSG_QUORUM_FINAL_COMMITMENT, hash});
+                                 }
+                                 SetMockTime(GetTime<std::chrono::seconds>() + 61s);
+                                 m_node.peerman->SendMessages(&peer);
+                                 size_t waiting{0};
+                                 for (const auto& qc : qcs) {
+                                     SendMessage(*m_node.peerman, peer, NetMsgType::QFCOMMITMENT, Serialized(qc));
+                                     waiting += blockprocessor.HasPendingCommitment(::SerializeHash(qc));
+                                 }
+                                 BOOST_CHECK_EQUAL(MisbehaviorScore(*m_node.peerman, peer), 0);
+                                 return waiting;
+                             };
+    const auto commitments = [&](const size_t count) {
+        std::vector<CFinalCommitment> qcs;
+        for (size_t i{0}; i < count; ++i)
+            qcs.push_back(commitment());
+        return qcs;
+    };
+
+    std::vector<std::unique_ptr<CNode>> peers;
+    for (NodeId id{81}; id <= 85; ++id) {
+        peers.push_back(MakeTestPeer(id));
+        m_node.peerman->InitializeNode(*peers.back(), NODE_NETWORK);
+    }
+
+    // 48 of one peer wait, and its next one does not
+    BOOST_CHECK_EQUAL(deliver(*peers[0], commitments(49)), 48U);
+    // 128 of all peers wait
+    BOOST_CHECK_EQUAL(deliver(*peers[1], commitments(48)), 48U);
+    BOOST_CHECK_EQUAL(deliver(*peers[2], commitments(32)), 32U);
+    // The commitment of another peer finds no room. It is not one the node has: the next peer
+    // that announces it is asked for it.
+    const CFinalCommitment late{commitment()};
+    const uint256 late_hash{::SerializeHash(late)};
+    BOOST_CHECK_EQUAL(deliver(*peers[3], {late}), 0U);
+    BOOST_CHECK(is_wanted(late_hash));
+
+    // One verification per peer empties the queue: the first commitment of each fails
+    size_t verified{0};
+    while (blockprocessor.VerifyPendingCommitment())
+        ++verified;
+    BOOST_CHECK_EQUAL(verified, 3U);
+    BOOST_CHECK(is_wanted(late_hash));
+    BOOST_CHECK_EQUAL(deliver(*peers[4], {late}), 1U);
+
+    for (auto& peer : peers)
+        m_node.peerman->FinalizeNode(*peer);
     SetMockTime(0s);
 }
 
