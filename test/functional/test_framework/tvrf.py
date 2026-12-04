@@ -12,6 +12,8 @@ Written from the DIP text, independently of src/tvrf. Members are numbered
 from 0 and member i holds the share f(i + 1).
 """
 import hashlib
+import json
+import os
 import unittest
 
 from . import p384
@@ -210,6 +212,27 @@ def decrypt_share(context, ephemeral, seckey, index, blob):
 
 
 class TestFrameworkTvrf(unittest.TestCase):
+    def test_certificate_verdicts(self):
+        """The certificates of src/test/data/p384_certificate_verdicts.json get the verdict here
+        that the node gives them (the unit test certificate_verdicts_agree_with_python reads the
+        same file): the member rule of a quorum and the verification of the certificate, stated
+        twice, in two languages, over two implementations of the curve."""
+        path = os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "..", "src", "test", "data", "p384_certificate_verdicts.json")
+        with open(path, encoding='utf8') as f:
+            cases = json.load(f)
+        self.assertEqual(len(cases), 15)
+        vectors = {}
+        for case in cases:
+            if case['vvec'] not in vectors:
+                encoded = bytes.fromhex(case['vvec'])
+                vectors[case['vvec']] = [p384.point_from_bytes(encoded[at:at + p384.POINT_SIZE]) for at in range(0, len(encoded), p384.POINT_SIZE)]
+            certificate = bytes.fromhex(case['certificate'])
+            parsed = parse_certificate(certificate)
+            valid = parsed is not None and all(
+                index < case['members'] and case['valid_members'][index] == '1' for index in parsed[1]) and bool(
+                verify_certificate(vectors[case['vvec']], case['size'], bytes.fromhex(case['msg']), certificate))
+            self.assertEqual(valid, case['valid'], case['name'])
+
     def test_threshold_evaluation(self):
         coefficients = [int.from_bytes(hashlib.sha512(b'coefficient %d' % k).digest(), 'big') % p384.N for k in range(3)]
         members = 5

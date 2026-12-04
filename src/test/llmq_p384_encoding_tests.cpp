@@ -22,6 +22,8 @@
 #include <primitives/transaction.h>
 #include <random.h>
 #include <streams.h>
+#include <test/data/p384_certificate_verdicts.json.h>
+#include <test/util/json.h>
 #include <tvrf/opkey.h>
 #include <tvrf/tvrf.h>
 
@@ -756,6 +758,48 @@ BOOST_AUTO_TEST_CASE(commitment_variants_cost_each_check_once)
     BOOST_CHECK(work.evals <= 2 * members && work.member_sigs <= 2 * members);
     // what is known already is still taken
     BOOST_CHECK(llmq::CQuorumBlockProcessor::CanAffordP384Work(work, {}, members));
+}
+
+// The verdicts that a quorum gives certificates, for the cases of a file that the Python
+// statement of the same rule reads too (test_framework/tvrf.py, test_certificate_verdicts): a
+// certificate of the lowest valid signers, of signers that are not valid members, with a signer
+// beyond the members, under the vector of another commitment of the same quorum hash before and
+// after it was remembered under its own, and with a signer set that is not canonically encoded.
+BOOST_AUTO_TEST_CASE(certificate_verdicts_agree_with_python)
+{
+    const UniValue cases{read_json(json_tests::p384_certificate_verdicts)};
+    BOOST_REQUIRE_EQUAL(cases.size(), 15U);
+    for (size_t n{0}; n < cases.size(); ++n) {
+        const UniValue& test{cases[n]};
+        const std::string name{test["name"].get_str()};
+        const size_t size{static_cast<size_t>(test["size"].getInt<int>())};
+        const size_t members{static_cast<size_t>(test["members"].getInt<int>())};
+        const std::string valid_members{test["valid_members"].get_str()};
+        const auto vvec_bytes{ParseHex(test["vvec"].get_str())};
+        std::vector<p384::Point> vvec;
+        for (size_t at{0}; at < vvec_bytes.size(); at += p384::POINT_SIZE) {
+            const auto point{p384::Point::FromCompressed(Span{vvec_bytes}.subspan(at, p384::POINT_SIZE))};
+            BOOST_REQUIRE(point);
+            vvec.push_back(*point);
+        }
+        BOOST_REQUIRE_EQUAL(vvec.size(), static_cast<size_t>(test["threshold"].getInt<int>()));
+        const auto key{llmq::SharedP384QuorumKey(tvrf::LazyPoints{vvec}, size)};
+        BOOST_REQUIRE(key != nullptr);
+        const auto msg_bytes{ParseHex(test["msg"].get_str())};
+        BOOST_REQUIRE_EQUAL(msg_bytes.size(), 32U);
+        const uint256 msg{Span<const unsigned char>{msg_bytes}};
+
+        bool valid{false};
+        const auto cert_bytes{ParseHex(test["certificate"].get_str())};
+        if (Parses<tvrf::LazyCertificate>(cert_bytes)) {
+            const auto cert{Deser<tvrf::LazyCertificate>(cert_bytes)};
+            // CQuorum::VerifyP384: every signer is a valid member of the quorum
+            const auto signers{cert.SignerIndexes()};
+            valid = std::ranges::all_of(signers, [&](uint16_t index) { return index < members && valid_members[index] == '1'; }) &&
+                    llmq::CheckP384Certificate(*key, msg, cert) == llmq::P384CertVerdict::VALID;
+        }
+        BOOST_CHECK_MESSAGE(valid == test["valid"].get_bool(), name);
+    }
 }
 
 // The checks are shared out between threads, every one is made, and one that fails fails all

@@ -189,6 +189,7 @@ target_json_data_sources(test_bitcoin
   data/proposals_invalid.json
   data/proposals_valid.json
   data/trivially_invalid.json
+  data/p384_certificate_verdicts.json
   data/trivially_valid.json
   data/wycheproof_ecdsa_secp384r1_sha384_p1363.json
 )
