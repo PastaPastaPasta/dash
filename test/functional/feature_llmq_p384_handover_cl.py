@@ -123,10 +123,12 @@ class LLMQP384HandoverChainLocksTest(LLMQP384HandoverTest):
         paid_both = self.lock_bytes(node, paid)
         competing = self.generateblock(miner, node.getnewaddress(), [self.conflicting(paid)], sync_fun=self.no_op)['hash']
         competing_hex = miner.getblock(competing, 0)
-        # (a node may have had the block from a neighbour by the time it is given it)
         assert_equal(connected[0].submitblock(competing_hex), 'conflict-tx-lock')
         for n in connected:
-            assert n.submitblock(competing_hex) in ('conflict-tx-lock', 'duplicate-invalid')
+            # (a node may have the block from a neighbour by the time it is given it, and may
+            # not have finished looking at it)
+            assert n.submitblock(competing_hex) in ('conflict-tx-lock', 'duplicate-invalid', 'duplicate', 'inconclusive')
+            self.wait_until(lambda: self.status(n, competing) == 'invalid', timeout=20)
             assert_equal(n.getblockcount(), E - 2)
 
         self.log.info("Block E - 1 and its ChainLock, the last of the BLS quorums: they have stopped signing, and no node has cut")
