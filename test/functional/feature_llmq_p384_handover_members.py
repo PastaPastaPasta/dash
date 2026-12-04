@@ -57,13 +57,24 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
                 assert txid in n.getrawmempool(), e
         return txid
 
-    def announced(self, height):
-        """Whether on every connection one end knows that the other has the block at this height."""
-        ends = {}
+    def pongs(self):
+        return {(n.index, peer['id']): peer['bytesrecv_per_msg'].get('pong', 0) for n in self.nodes for peer in n.getpeerinfo()}
+
+    def announcements_settled(self):
+        """Every node has been told of its tip, and has sent and been sent what is announced for it.
+        (A ping goes out before the announcements of the same turn, and a pong comes back in order:
+        after two rounds whatever was to be announced when this began has arrived.)"""
         for n in self.nodes:
-            for peer in n.getpeerinfo():
-                ends.setdefault(frozenset((peer['addr'], peer['addrbind'])), []).append(peer['synced_headers'])
-        return all(len(known) == 2 and max(known) >= height for known in ends.values())
+            n.syncwithvalidationinterfacequeue()
+        for _ in range(2):
+            before = self.pongs()
+            for n in self.nodes:
+                n.ping()
+
+            def answered():
+                now = self.pongs()
+                return all(now.get(connection, 0) > count for connection, count in before.items())
+            self.wait_until(answered, timeout=30)
 
     def scored(self, nodes, log_from):
         """Lines in which one of these nodes scored a peer since `log_from` (node -> offset)."""
@@ -99,7 +110,7 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
         last_bls = self.empty_block(self.nodes)
         assert_equal(node.getblockcount(), E - 1)
         # (a neighbour that announced the block to the member after it had invalidated it would be scored for that)
-        self.wait_until(lambda: self.announced(E - 1), timeout=20)
+        self.announcements_settled()
         behind.invalidateblock(last_bls)
         assert_equal(behind.getblockcount(), E - 2)
         one_behind = self.send_to_all(coins[0])
