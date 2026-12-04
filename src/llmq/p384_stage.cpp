@@ -198,18 +198,25 @@ void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uin
 
 void EnsureP384RuleRecorded(CEvoDB& evodb, const ChainstateManager& chainman)
 {
-    if (chainman.GetConsensus().nP384ExclusiveHeight > 0) return;
     const uint256 rule_id{P384StaticRuleId(chainman.GetParams())};
     if (WITH_LOCK(g_switch_mutex, return g_recorded_rule == rule_id)) return;
     uint256 stored;
     if (!evodb.Read(DB_P384_RULE, stored)) {
         evodb.Write(DB_P384_RULE, rule_id);
     } else if (stored != rule_id) {
+        // (with the height fixed no record is read for a stage, and none is written under another rule's name)
+        if (chainman.GetConsensus().nP384ExclusiveHeight > 0) return;
         throw P384SwitchRecordError("p384tvrf: the chain state was built under other parameters of the switch rule. " + P384RebuildAdvice(chainman));
     }
     // Not remembered in memory here: the write belongs to a block that can still be rolled back.
     // Only a value that was read back is known to be stored.
     if (stored == rule_id) WITH_LOCK(g_switch_mutex, g_recorded_rule = rule_id);
+}
+
+bool IsP384RuleRecorded(CEvoDB& evodb, const ChainstateManager& chainman)
+{
+    uint256 stored;
+    return evodb.Read(DB_P384_RULE, stored) && stored == P384StaticRuleId(chainman.GetParams());
 }
 
 namespace {
@@ -303,6 +310,22 @@ bool IsP384ExclusiveHeightFinal(int exclusive_height, const CBlockIndex* pindexT
     return chainman.GetConsensus().nP384ExclusiveHeight > 0 || (pindexTip != nullptr && exclusive_height <= pindexTip->nHeight + 1);
 }
 
+std::optional<std::string> P384FixedHeightContradiction(const int fixed, const int checked_height, const int decided, const int64_t period)
+{
+    if (decided == fixed) return std::nullopt;
+    const bool is_final{decided != 0 && decided <= checked_height + 1};
+    // A check that named nothing is followed by one that can name the height two periods and
+    // a block above it; one that named another height by the check that withdraws it first
+    const int64_t earliest{checked_height + (decided == 0 ? 2 : 3) * period + 1};
+    if (!is_final && fixed >= earliest) return std::nullopt;
+    return strprintf("The last stage of p384tvrf is fixed at height %d for this start, but the switch rule's check after block %d %s. "
+                     "If the fixed height is the one of this network, the chain is not, or was built under another rule. ",
+                     fixed, checked_height,
+                     decided == 0 ? strprintf("had named no height, so that the stage could start at height %d at the earliest", earliest)
+                     : is_final   ? strprintf("had decided height %d", decided)
+                                  : strprintf("had named height %d", decided));
+}
+
 std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& chainman, CEvoDB& evodb, const CBlockIndex* tip)
 {
     const auto advice{Untranslated(P384RebuildAdvice(chainman))};
@@ -323,23 +346,14 @@ std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& cha
         const auto newest{NewestSwitchRecord(tip, *activation_height - 1, evodb)};
         if (!newest) return std::nullopt;
         const auto& [checked, decided]{*newest};
-        if (decided == fixed) return std::nullopt;
         // The periods of the rule the records were made by, if it is not the one of this start
         const int64_t period{stored == P384StaticRuleId(chainman.GetParams()) ? std::max(1, chainman.GetConsensus().nP384SwitchPeriod)
                              : decided > checked->nHeight + 1    ? decided - checked->nHeight - 1
                                                                  : 1};
-        const bool is_final{decided != 0 && decided <= checked->nHeight + 1};
-        // A check that named nothing is followed by one that can name the height two periods and
-        // a block above it; one that named another height by the check that withdraws it first
-        const int64_t earliest{checked->nHeight + (decided == 0 ? 2 : 3) * period + 1};
-        if (!is_final && fixed >= earliest) return std::nullopt;
-        return Untranslated(strprintf("The last stage of p384tvrf is fixed at height %d for this start, but the chain state was built "
-                                      "by the switch rule, and its check after block %d %s. If the fixed height is the one of this "
-                                      "network, the chain is not, or was built under another rule. ",
-                                      fixed, checked->nHeight,
-                                      decided == 0 ? strprintf("had named no height, so that the stage could start at height %d at the earliest", earliest)
-                                      : is_final   ? strprintf("had decided height %d", decided)
-                                                   : strprintf("had named height %d", decided))) + advice;
+        if (const auto contradiction{P384FixedHeightContradiction(fixed, checked->nHeight, decided, period)}) {
+            return Untranslated(*contradiction) + advice;
+        }
+        return std::nullopt;
     }
     if (have_rule) {
         if (stored != P384StaticRuleId(chainman.GetParams())) return other_parameters;

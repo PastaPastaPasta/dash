@@ -70,7 +70,11 @@ void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList
                            const Consensus::Params& params, const ChainstateManager& chainman,
                            std::optional<int> activation_height, bool v24_active)
 {
-    if (params.nP384ExclusiveDelay < 0 || params.nP384ExclusiveHeight > 0 || !activation_height) return;
+    if (params.nP384ExclusiveDelay < 0 || !activation_height) return;
+    // With the height fixed, the rule is recorded all the same, for the comparison below. Not
+    // where the chain state holds the records of another rule: those are left as they are.
+    const bool fixed{params.nP384ExclusiveHeight > 0};
+    if (fixed && !IsP384RuleRecorded(evodb, chainman)) return;
     const int period{std::max(1, params.nP384SwitchPeriod)};
     const int64_t first{FirstP384SwitchCheckHeight(*activation_height, params)};
     if (pindex->nHeight < first || (pindex->nHeight - first) % period != 0) return;
@@ -79,6 +83,7 @@ void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList
     if (pindex->nHeight - period >= first) {
         const CBlockIndex* const checked_before{pindex->GetAncestor(pindex->nHeight - period)};
         const auto record{ReadP384SwitchDecision(checked_before, evodb, P384SwitchRuleId(checked_before, chainman, *activation_height))};
+        if (!record && fixed) return; // (a chain state that was built before the records were written with a fixed height)
         if (!record) {
             // Without it this check cannot tell whether the stage has started. Not an answer of "no".
             throw P384SwitchRecordError(strprintf("p384tvrf: no record under the current parameters of the switch check "
@@ -102,6 +107,13 @@ void RecordP384SwitchCheck(const CBlockIndex* pindex, const CDeterministicMNList
         }
     }
     WriteP384SwitchDecision(pindex, evodb, P384SwitchRuleId(pindex, chainman, *activation_height), decided);
+    if (fixed) {
+        // A height that the chain does not decide is not the height of this chain: the node does
+        // not go on under it. (A release fixes the height that the network's chain decided.)
+        if (const auto contradiction{P384FixedHeightContradiction(params.nP384ExclusiveHeight, pindex->nHeight, decided, period)}) {
+            throw P384SwitchRecordError("p384tvrf: " + *contradiction);
+        }
+    }
 }
 
 } // namespace llmq

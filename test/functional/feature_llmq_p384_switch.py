@@ -204,6 +204,23 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.restart_controller(args)
         at_tip(EXCLUSIVE_HEIGHT)
 
+        self.log.info("With the height fixed the rule goes on recording what it decides, and the node compares at each check")
+        # A node that is below the first check has nothing to compare with when it starts. Under
+        # a height that the chain does not decide it stops at the check that says so.
+        self.stop_node(0)
+        wrong = EXCLUSIVE_HEIGHT + 1
+        node.assert_start_raises_init_error(args + [f"-p384tvrfexclusiveheight={wrong}", "-reindex-chainstate"],
+                                            "A fatal internal error occurred", match=ErrorMatch.PARTIAL_REGEX)
+        with open(node.debug_log_path, encoding='utf8') as log:
+            assert (f"p384tvrf is fixed at height {wrong} for this start, but the switch rule's check after block {CHECKS[2]} "
+                    f"had named height {EXCLUSIVE_HEIGHT}") in log.read()
+        # Under the height that the chain decides it builds the records that the rule builds: the
+        # chain state is used under the rule afterwards
+        self.start_node(0, args + [f"-p384tvrfexclusiveheight={EXCLUSIVE_HEIGHT}", "-reindex-chainstate"])
+        at_tip(EXCLUSIVE_HEIGHT)
+        self.restart_controller(args)
+        at_tip(EXCLUSIVE_HEIGHT)
+
         self.log.info("What no check reads can change: the timeout of the deployment, which is active")
         unread = [a.replace("p384tvrf:0:999999999999:", "p384tvrf:0:999999999998:") for a in args]
         assert unread != args
@@ -468,7 +485,8 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert not self.verified_as(node, mns[0])
 
     def test_fixed_height(self):
-        """A release that buries the switch has its height in the chain parameters and makes no checks."""
+        """A release that buries the switch has its height in the chain parameters. The rule's checks
+        are still made and recorded, for the comparison with that height and for nothing else."""
         node = self.nodes[0]
         args = list(node.extra_args)
         fixed = args + [f"-p384tvrfexclusiveheight={EXCLUSIVE_HEIGHT}"]
@@ -503,11 +521,8 @@ class LLMQP384SwitchTest(DashTestFramework):
         # the stage before the fixed height is the one the rule had there
         assert_equal(node.getdeploymentinfo(node.getblockhash(EXCLUSIVE_HEIGHT - 2))['deployments']['p384tvrf']['stages']['stage'], 'shadow')
 
-        self.log.info("The other way round is refused: a node with the height fixed made no checks and kept no record for the rule")
-        self.stop_node(0)
-        node.assert_start_raises_init_error(args, "built under other parameters of the p384tvrf switch rule", match=ErrorMatch.PARTIAL_REGEX)
-        self.start_node(0, args + ["-reindex-chainstate"])
-        self.connect_to_controller()
+        self.log.info("The other way round: with the height fixed the rule's records were kept, and the chain state is used under the rule")
+        self.restart_controller(args)
         self.sync_all()
         assert_equal(self.stages()['exclusive_height'], EXCLUSIVE_HEIGHT)
 

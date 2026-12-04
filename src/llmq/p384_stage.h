@@ -111,6 +111,16 @@ void WriteP384SwitchDecision(const CBlockIndex* pindex, CEvoDB& evodb, const uin
  * @throws P384SwitchRecordError if the chain state was built under other parameters.
  */
 void EnsureP384RuleRecorded(CEvoDB& evodb, const ChainstateManager& chainman);
+//! Whether the chain state holds the records of the switch rule of this start
+bool IsP384RuleRecorded(CEvoDB& evodb, const ChainstateManager& chainman);
+
+/**
+ * With the height of the exclusive stage fixed in the chain parameters, the switch rule goes on
+ * recording what it decides on the chain, and nothing reads that for a stage. It is compared:
+ * what says that the rule, on the chain of a check after block `checked_height` that decided
+ * `decided`, does not start the stage at `fixed`. Nothing if it can still do so.
+ */
+std::optional<std::string> P384FixedHeightContradiction(int fixed, int checked_height, int decided, int64_t period);
 
 /**
  * At startup: whether the chain state holds what the stage of the next block is decided from,
