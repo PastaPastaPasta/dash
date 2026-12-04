@@ -95,7 +95,10 @@ class LLMQP384HandoverChainLocksTest(LLMQP384HandoverTest):
 
         self.log.info("A node rebuilds its chain state inside the handover: it has no locks, and takes them like a node that stayed up")
         self.rebuild(2)
-        assert_equal((self.bls_locks(rebuilt), self.scheme(rebuilt, around)), ("handover", None))
+        # (a node is not told of the blocks it connects while it rebuilds: it looks where it
+        # stands within a second of the end)
+        self.wait_until(lambda: self.bls_locks(rebuilt) == "handover", timeout=20)
+        assert_equal(self.scheme(rebuilt, around), None)
         both = self.lock_bytes(node, around)
         assert_equal(both[0], 3)
         self.offer(rebuilt, around, both).peer_disconnect()
