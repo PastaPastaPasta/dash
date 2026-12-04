@@ -780,10 +780,14 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
     // Decided for this block, not for the tip: the tip may be further on when this is called
     const bool starts_exclusive_stage{StartsExclusiveStage(pindex)};
     const bool exclusive_stage_starts{starts_exclusive_stage && m_mn_sync.IsBlockchainSynced()};
-    if (!starts_exclusive_stage && WITH_LOCK(m_early_locks_mutex, return !m_early_p384_locks.empty()) &&
-        !WITH_LOCK(::cs_main, return ExclusiveStageIsNear(pindex))) {
-        // the height that was named has been withdrawn, or this block is past it
-        WITH_LOCK(m_early_locks_mutex, m_early_p384_locks.clear());
+    if (!starts_exclusive_stage && WITH_LOCK(m_early_locks_mutex, return !m_early_p384_locks.empty())) {
+        // Dropped when the height that was named has been withdrawn at this block, or this block
+        // is past it. Not for a block below the two that locks are held for: its notification can
+        // come when the tip is further on and holds locks already.
+        const auto named{WITH_LOCK(::cs_main, return llmq::GetP384ExclusiveHeight(pindex, m_chainman))};
+        if (!named || pindex->nHeight + 1 >= *named) {
+            WITH_LOCK(m_early_locks_mutex, m_early_p384_locks.clear());
+        }
     }
 
     if (m_mn_sync.IsBlockchainSynced()) {
