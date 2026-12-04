@@ -71,10 +71,17 @@ struct XmssKey {
     std::vector<uint8_t> nodes;
     std::vector<uint8_t> pubkey;
 
-    explicit XmssKey(int height_in, int threads) :
+    //! The management key of every key here: no attestation looks at it, the key's SEED names it
+    static std::vector<uint8_t> Management() { return std::vector<uint8_t>(slhdsa::PUBKEY_SIZE, 0x6b); }
+
+    /** As a signer makes it: the public SEED, the last third of the seed, commits to the chain,
+     *  the start height and the management key. An attestation verifies under no other key. */
+    explicit XmssKey(int height_in, int threads, int32_t start_height = 0) :
         height{height_in},
         seed(xmss::SEED_SIZE, 0x5a)
     {
+        const uint256 public_seed{XmssPublicSeed(CHAIN_ID, start_height, Management())};
+        std::copy(public_seed.begin(), public_seed.end(), seed.end() - xmss::HASH_SIZE);
         const bool ok{xmss::BuildTree(height, seed, threads, nodes)};
         assert(ok);
         const uint8_t* const root{nodes.data() + xmss::NodeOffset(height, height, 0) * xmss::HASH_SIZE};
@@ -85,7 +92,8 @@ struct XmssKey {
     [[nodiscard]] std::vector<uint8_t> SchemeKey() const
     {
         std::vector<uint8_t> scheme_key{pubkey};
-        scheme_key.resize(XMSS_SCHEME_PUBKEY_SIZE, 0x6b);
+        const auto management{Management()};
+        scheme_key.insert(scheme_key.end(), management.begin(), management.end());
         return scheme_key;
     }
 
@@ -273,8 +281,9 @@ void CertVerifyMldsa(benchmark::Bench& bench, int size, int threshold)
  *  signature on its own, and one tree is computed instead of a hundred. */
 void CertVerifyXmss(benchmark::Bench& bench, int size, int threshold)
 {
-    const XmssKey key{10, /*threads=*/4};
+    const XmssKey key{10, /*threads=*/4, /*start_height=*/CYCLE};
     const CAttestationKey registered{static_cast<uint8_t>(Scheme::XMSS), CYCLE, key.SchemeKey()};
+    assert(registered.IsBoundTo(CHAIN_ID));
     const Quorum quorum{MakeQuorum(Scheme::XMSS, size, threshold, {registered})};
     CChainLockCert cert;
     cert.scheme = quorum.scheme;
