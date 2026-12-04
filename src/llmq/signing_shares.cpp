@@ -958,6 +958,11 @@ bool CSigSharesManager::AsyncSignIfMember(Consensus::LLMQType llmqType, const ui
 
     if (m_mn_activeman.GetProTxHash().IsNull()) return false;
 
+    // (no session is started for a share that CreateSigShare would not make)
+    if (Consensus::g_p384_active_at_tip && WITH_LOCK(::cs_main, return IsBLSSigningOver(llmqType, m_chainman.ActiveTip(), m_chainman))) {
+        return false;
+    }
+
     auto quorum = [&]() {
         if (quorumHash.IsNull()) {
             // This might end up giving different results on different members
@@ -1887,13 +1892,15 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShare(const CQuorum& quorum
         return CreateP384SigShare(quorum, id, msgHash);
     }
     if (Consensus::g_p384_active_at_tip) {
-        // Once the tip is a block of the exclusive stage the BLS quorums are retired, and this
-        // node signs nothing with a share of one, whoever asks (a quorum named by its hash is
-        // found long after it stopped being active). The last block before the stage still gets
-        // its BLS ChainLock: its shares are made while it is the tip.
-        const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_chainman.ActiveTip())};
-        if (tip != nullptr && GetP384Stage(tip->pprev, m_chainman) >= P384Stage::EXCLUSIVE) {
-            LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- BLS quorums are retired, not signing. id=%s\n", __func__, id.ToString());
+        // This is where every share is made, whoever asks and by whatever path (a quorum named
+        // by its hash is found long after it stopped being active). The BLS quorums have
+        // stopped once the tip is a block of the exclusive stage, and the InstantSend ones a
+        // block earlier (IsBLSSigningOver): a request that was queued before the tip moved
+        // there gets no share either. The last block before the stage still gets its BLS
+        // ChainLock: its shares are made while it is the tip.
+        if (WITH_LOCK(::cs_main, return IsBLSSigningOver(quorum.params.type, m_chainman.ActiveTip(), m_chainman))) {
+            LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- the BLS quorums of type %d have stopped signing. id=%s\n", __func__,
+                     std23::to_underlying(quorum.params.type), id.ToString());
             return std::nullopt;
         }
     }

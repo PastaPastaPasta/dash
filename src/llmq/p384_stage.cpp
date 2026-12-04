@@ -83,6 +83,15 @@ BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, 
                : BLSLocks::HANDOVER;
 }
 
+bool IsBLSSigningOver(const Consensus::LLMQType type, const CBlockIndex* tip, const ChainstateManager& chainman)
+{
+    if (tip == nullptr || Consensus::IsLLMQTypeP384(type) || !IsP384DeploymentPossible(chainman.GetConsensus())) return false;
+    if (GetP384Stage(tip->pprev, chainman) >= P384Stage::EXCLUSIVE) return true;
+    const auto& params{chainman.GetConsensus()};
+    return type == params.llmqTypeDIP0024InstantSend && type != params.llmqTypeChainLocks && type != params.llmqTypePlatform &&
+           type != params.llmqTypeMnhf && GetP384Stage(tip, chainman) >= P384Stage::EXCLUSIVE;
+}
+
 bool IsP384ActiveForBlockAfter(const uint256& prev_hash, const ChainstateManager& chainman)
 {
     if (!IsP384DeploymentPossible(chainman.GetConsensus())) return false;

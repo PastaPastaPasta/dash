@@ -237,6 +237,16 @@ static constexpr int BLS_LOCKS_CUT_DEPTH{8};
  */
 BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, int highest_chainlock_height);
 
+/**
+ * Whether the quorums of a BLS type have stopped signing at this tip: a member makes no share
+ * and starts no session for them. Every BLS type has once the tip is a block of the exclusive
+ * stage. The InstantSend type has one block earlier, with block E - 1 as the tip: what its
+ * quorums lock must be done well before any node's cut, and the ChainLock of block E - 1,
+ * which the ChainLock quorums sign with that block as the tip, is not theirs to make. (On a
+ * chain that gives the type another role as well, it stops with the others.)
+ */
+bool IsBLSSigningOver(Consensus::LLMQType type, const CBlockIndex* tip, const ChainstateManager& chainman);
+
 /** The BLS quorum type that holds the same role as a P-384 quorum type on this chain. */
 Consensus::LLMQType GetBLSTwin(Consensus::LLMQType p384_type, const Consensus::Params& params);
 
