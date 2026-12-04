@@ -169,7 +169,17 @@ class LLMQP384OperationTest(DashTestFramework):
         self.bump_mocktime(1)
         self.generate(self.nodes[0], 1)
         self.wait_for_mnauth(restarted.get_node(self), 2)
-        assert restarted.get_node(self).quorum("sign", LLMQ_P384_CHAINLOCKS, request_id, msg_hash, self.quorum_hash)
+        # With a connection to two members each, those two can be the members that have not signed,
+        # and the share would reach nobody who can use it: one of the early signers has to be a peer
+        restarted_node = restarted.get_node(self)
+
+        def signer_is_a_peer():
+            return any(peer.get('verified_proregtx_hash') == early[0].proTxHash for peer in restarted_node.getpeerinfo())
+        if not signer_is_a_peer():
+            # (not connect_nodes: of two connections between masternodes one is closed again)
+            restarted_node.addnode(f"127.0.0.1:{early[0].nodePort}", "onetry")
+        self.wait_until(signer_is_a_peer)
+        assert restarted_node.quorum("sign", LLMQ_P384_CHAINLOCKS, request_id, msg_hash, self.quorum_hash)
 
         def recovered():
             self.bump_mocktime(2)

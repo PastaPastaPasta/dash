@@ -539,7 +539,11 @@ class LLMQP384Test(DashTestFramework):
         of the locked block, and not otherwise: a miner that kept another would build a block
         that its own validation refuses."""
         node = self.nodes[0]
-        best = self.nodes[1].getbestchainlock()
+        # a node that the test before did not restart, once it holds both ChainLocks
+        source = self.mninfo[-1].get_node(self)
+        self.wait_for_p384_chainlock(node.getbestblockhash(), nodes=[source], deciding='p384tvrf')
+        self.wait_until(lambda: source.getbestchainlock().get('height') == EXCLUSIVE_HEIGHT - 1)
+        best = source.getbestchainlock()
         assert_equal((best['deciding'], best['height']), ('p384tvrf', EXCLUSIVE_HEIGHT - 1))
         assert side['height'] < EXCLUSIVE_HEIGHT - 1
         self.log.info("A node that holds no BLS ChainLock gets one of a block of another history after the P-384 ChainLock: not kept")

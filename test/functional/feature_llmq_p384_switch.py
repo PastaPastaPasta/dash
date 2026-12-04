@@ -189,8 +189,7 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.connect_to_controller()
         at_tip(EXCLUSIVE_HEIGHT)
 
-        self.log.info("What no check reads can change: how the deployment came to activate, the stages before the switch")
-        # the timeout of a deployment that is active, and the stage delays that decide no check
+        self.log.info("What no check reads can change: the timeout of the deployment, which is active")
         unread = [a.replace("p384tvrf:0:999999999999:", "p384tvrf:0:999999999998:") for a in args]
         assert unread != args
         self.restart_controller(unread)
