@@ -57,6 +57,14 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
                 assert txid in n.getrawmempool(), e
         return txid
 
+    def announced(self, height):
+        """Whether on every connection one end knows that the other has the block at this height."""
+        ends = {}
+        for n in self.nodes:
+            for peer in n.getpeerinfo():
+                ends.setdefault(frozenset((peer['addr'], peer['addrbind'])), []).append(peer['synced_headers'])
+        return all(len(known) == 2 and max(known) >= height for known in ends.values())
+
     def scored(self, nodes, log_from):
         """Lines in which one of these nodes scored a peer since `log_from` (node -> offset)."""
         lines = []
@@ -90,6 +98,8 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
         self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", SPORK_OFF, self.nodes)
         last_bls = self.empty_block(self.nodes)
         assert_equal(node.getblockcount(), E - 1)
+        # (a neighbour that announced the block to the member after it had invalidated it would be scored for that)
+        self.wait_until(lambda: self.announced(E - 1), timeout=20)
         behind.invalidateblock(last_bls)
         assert_equal(behind.getblockcount(), E - 2)
         one_behind = self.send_to_all(coins[0])
@@ -108,7 +118,7 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
         self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", 0, self.nodes)
 
         self.log.info(f"Block E and its ChainLock; two members pass their cut, the other two are {self.options.late} s and more behind them")
-        first = self.chainlocked_block(self.nodes, empty=True)
+        self.chainlocked_block(self.nodes, empty=True)
         assert_equal((node.getblockcount(), node.getbestchainlock()['deciding']), (E, 'p384tvrf'))
         time.sleep(2)
         assert_equal([self.bls_locks(n) for n in self.nodes], ["handover"] * len(self.nodes))

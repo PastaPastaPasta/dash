@@ -99,7 +99,6 @@ class LLMQP384HandoverRaceTest(LLMQP384HandoverTest):
         locked = [txid for txid, row in zip(txids, held()) if row[0]]
         unlocked = [txid for txid in txids if txid not in locked]
         self.log.info(f"  {len(locked)} of the payments hold a lock on every node, {len(unlocked)} on none")
-        assert_equal([self.bls_locks(n) for n in self.nodes], ["handover"] * len(self.nodes))
 
         self.log.info("No member made a share of a BLS InstantSend quorum, or started a lock, once its tip was block E - 1")
         share = re.compile(r"\[\s*(\S+)\] .*created sigShare\..* llmqType=%d," % LLMQ_TEST_DIP0024)
@@ -112,6 +111,7 @@ class LLMQP384HandoverRaceTest(LLMQP384HandoverTest):
             assert not any("creating InstantSendLock" in line and f"llmqType={LLMQ_TEST_DIP0024}" in line for line in after)
             refused = sum(f"the BLS quorums of type {LLMQ_TEST_DIP0024} have stopped signing" in line for line in after)
             self.log.info(f"  a member: {len(threads)} shares were under way when its tip moved, {refused} requests got none after")
+        assert_equal([self.bls_locks(n) for n in self.nodes], ["handover"] * len(self.nodes))
 
         self.log.info("The cut: the first ChainLock of the exclusive stage, a minute after block E - 1")
         self.bump_mocktime(BLS_LOCKS_CUT_DELAY + 1)
