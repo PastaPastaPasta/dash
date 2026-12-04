@@ -144,6 +144,21 @@ class LLMQP384P2PTest(DashTestFramework):
         assert node.mnauth(peer_id, protx_hash or member.proTxHash, member.pubKeyOperator)
         return peer
 
+    def wait_for_log_since(self, node, offset, patterns, timeout=20):
+        """Waits until the node has logged one of `patterns` (bytes) after `offset`, and returns the one that came first."""
+        found = []
+
+        def logged():
+            with open(node.debug_log_path, "rb") as log:
+                log.seek(offset)
+                text = log.read()
+            hits = [(text.find(p), p) for p in patterns if p in text]
+            if hits:
+                found.append(min(hits)[1])
+            return bool(hits)
+        self.wait_until(logged, timeout=timeout)
+        return found[-1]
+
     def drop_peer(self, node, peer):
         """Disconnects one of the test's peers and waits until the node has let go of it."""
         count = len(node.getpeerinfo())
@@ -661,15 +676,24 @@ class LLMQP384P2PTest(DashTestFramework):
         # each time, here with a certificate that fails, use it up: twice the quorum's size of
         # member signatures are verified, and then no relayed commitment with a new one
         crafted_dealing = tvrf.deal([random.randrange(1, p384.N) for _ in range(threshold)], size)
-        for _ in range(2):
+        # (what the DKG's own relay had this member verify for the quorum hash counts too, and
+        # depends on which commitments reached it before it had built its own)
+        verified = 0
+        while True:
             crafted = self.build_commitment(first_commitment['version'], quorum_hash, members, crafted_dealing, bad_certificate=True)[0]
             sender = restarted.add_p2p_connection(P2PInterface())
-            with restarted.assert_debug_log(["CQuorumBlockProcessor::VerifyPendingCommitment -- commitment for quorum", "is not valid"], timeout=20):
-                self.offer_commitment(sender, crafted)
+            log_from = restarted.debug_log_size(mode="rb")
+            self.offer_commitment(sender, crafted)
+            outcome = self.wait_for_log_since(restarted, log_from, [b"is not valid", b"is not verified: relayed commitments for this quorum have had"])
+            if outcome != b"is not valid":
+                break
             sender.wait_for_disconnect()
-        sender = restarted.add_p2p_connection(P2PInterface())
-        with restarted.assert_debug_log([f"is not verified: relayed commitments for this quorum have had {2 * size} member signatures and "
-                                         f"{2 * (threshold - 1)} evaluations verified, and it has {size} and {threshold} new ones"], timeout=20):
+            verified += 1
+        assert 1 <= verified <= 2, f"{verified} commitments that members signed anew were verified"
+        sender.sync_with_ping()
+        assert sender.is_connected
+        with restarted.assert_debug_log(["is not verified: relayed commitments for this quorum have had",
+                                         f"evaluations verified, and it has {size} and {threshold} new ones"], timeout=20):
             self.offer_commitment(sender, second_commitment)
         sender.sync_with_ping()
         assert sender.is_connected
@@ -714,11 +738,9 @@ class LLMQP384P2PTest(DashTestFramework):
         # The member that is behind answers in the session it opened under the first commitment.
         # Its shares are of that commitment whatever this node's chain has now: they are set
         # aside, not checked against the key of the second one, and it is not banned
-        lagging.send_message(shares_message(9, first_shares, open_request, range(threshold)))
-        lagging.sync_with_ping()
-        # (shares are verified on a thread of their own, some milliseconds after they arrive)
-        time.sleep(2)
-        lagging.sync_with_ping()
+        with receiver.assert_debug_log(["session of another commitment of quorum"], timeout=20):
+            lagging.send_message(shares_message(9, first_shares, open_request, range(threshold)))
+            lagging.sync_with_ping()
         assert lagging.is_connected
         assert not self.has_recsig(receiver, *open_request)
         peer.send_message(shares_message(1, second_shares, open_request, range(threshold, size)))
