@@ -44,6 +44,11 @@ ActiveDKGSessionHandler::~ActiveDKGSessionHandler() = default;
 void ActiveDKGSessionHandler::UpdatedBlockTip(const CBlockIndex* pindexNew)
 {
     if (m_chainman.IsSnapshotActiveAndUnvalidated()) return;
+    if (Consensus::IsLLMQTypeP384(params.type)) {
+        // (dormancy) nothing while the deployment is not active
+        if (!Consensus::g_p384_active_at_tip) return;
+        if (!m_awake) Wake();
+    }
 
     //AssertLockNotHeld(cs_main);
     //Indexed quorums (greater than 0) are enabled with Quorum Rotation

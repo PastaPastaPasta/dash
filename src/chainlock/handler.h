@@ -138,6 +138,18 @@ private:
     [[nodiscard]] MessageProcessingResult ProcessChainLock(NodeId from, const chainlock::ChainLockSig& clsig,
                                                            const llmq::CQuorumManager& qman, const uint256& hash,
                                                            bool held) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    /**
+     * (dormancy) Whether the P-384 deployment has anything to say about this ChainLock: it is
+     * active at the tip, or the ChainLock is of the P-384 form, or it signs a known block on a
+     * chain for which the deployment is active or cannot be told to be inactive. Where it has
+     * not, on a network on which the deployment is only scheduled as on one on which it cannot
+     * activate, the ChainLock is processed as it always was.
+     */
+    [[nodiscard]] bool IsP384InPlay(const chainlock::ChainLockSig& clsig) const;
+    //! A ChainLock as it was processed before the P-384 deployment
+    [[nodiscard]] MessageProcessingResult ProcessChainLockBeforeP384(NodeId from, const chainlock::ChainLockSig& clsig,
+                                                                     const llmq::CQuorumManager& qman, const uint256& hash)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs);
     //! Looks again at the ChainLocks that were held for `block_hash`, or at all that are held.
     void ReprocessHeldChainLocks(const uint256* block_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     //! Whether a ChainLock that this node may not be able to judge is looked at for this peer now.

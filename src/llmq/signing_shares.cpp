@@ -1886,7 +1886,7 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShare(const CQuorum& quorum
     if (quorum.IsP384()) {
         return CreateP384SigShare(quorum, id, msgHash);
     }
-    if (IsP384DeploymentPossible(m_chainman.GetConsensus())) {
+    if (Consensus::g_p384_active_at_tip) {
         // Once the tip is a block of the exclusive stage the BLS quorums are retired, and this
         // node signs nothing with a share of one, whoever asks (a quorum named by its hash is
         // found long after it stopped being active). The last block before the stage still gets

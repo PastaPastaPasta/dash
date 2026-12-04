@@ -60,6 +60,7 @@ private:
 
 private:
     std::atomic<bool> stopRequested{false};
+    std::atomic<bool> m_awake{false};
     std::atomic<int> currentHeight{-1};
     mutable Mutex cs_session;
     std::shared_ptr<CDKGSession> curSession GUARDED_BY(cs_session);
@@ -101,7 +102,22 @@ public:
     uint256 GetCurrentQuorumHash() const EXCLUSIVE_LOCKS_REQUIRED(!cs_phase_qhash);
     std::shared_ptr<CDKGSession> GetCurSession() const EXCLUSIVE_LOCKS_REQUIRED(!cs_session);
 
-    void RequestStop() { stopRequested = true; }
+    void RequestStop()
+    {
+        stopRequested = true;
+        Wake();
+    }
+    /**
+     * (dormancy) The handler of a P-384 quorum type has nothing to do until the deployment is
+     * active at a tip: its thread sleeps here until then, or until it is to stop, and no tip is
+     * looked at for it.
+     */
+    void WaitWhileDormant() const { m_awake.wait(false); }
+    void Wake()
+    {
+        m_awake = true;
+        m_awake.notify_all();
+    }
     bool IsStopRequested() const { return stopRequested; }
 
     bool InitNewQuorum(gsl::not_null<const CBlockIndex*> pQuorumBaseBlockIndex) EXCLUSIVE_LOCKS_REQUIRED(!cs_session);

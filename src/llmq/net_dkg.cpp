@@ -837,6 +837,7 @@ void NetDKG::Interrupt()
 
 void NetDKG::PhaseHandlerThread(ActiveDKGSessionHandler& handler)
 {
+    if (Consensus::IsLLMQTypeP384(handler.params.type)) handler.WaitWhileDormant();
     while (!handler.IsStopRequested()) {
         try {
             LogPrint(BCLog::LLMQ_DKG, "NetDKG::%s -- %s qi[%d] - starting HandleDKGRound\n", __func__,
