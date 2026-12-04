@@ -189,6 +189,21 @@ class LLMQP384SwitchTest(DashTestFramework):
         self.connect_to_controller()
         at_tip(EXCLUSIVE_HEIGHT)
 
+        self.log.info("A height fixed for the start is compared with the record: the named one starts, another one does not")
+        self.restart_controller(args + [f"-p384tvrfexclusiveheight={EXCLUSIVE_HEIGHT}"])
+        at_tip(EXCLUSIVE_HEIGHT)
+        self.stop_node(0)
+        # the rule can name another height on this chain after it has withdrawn this one, and not before
+        after_withdrawal = CHECKS[2] + 3 * PERIOD + 1
+        for wrong in (EXCLUSIVE_HEIGHT - PERIOD, EXCLUSIVE_HEIGHT + 1, after_withdrawal - 1):
+            node.assert_start_raises_init_error(args + [f"-p384tvrfexclusiveheight={wrong}"],
+                                                f"p384tvrf is fixed at height {wrong} for this start.*check after block {CHECKS[2]} "
+                                                f"had named height {EXCLUSIVE_HEIGHT}\\..*-reindex-chainstate", match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(0, args + [f"-p384tvrfexclusiveheight={after_withdrawal}"])
+        at_tip(after_withdrawal)
+        self.restart_controller(args)
+        at_tip(EXCLUSIVE_HEIGHT)
+
         self.log.info("What no check reads can change: the timeout of the deployment, which is active")
         unread = [a.replace("p384tvrf:0:999999999999:", "p384tvrf:0:999999999998:") for a in args]
         assert unread != args
@@ -221,6 +236,16 @@ class LLMQP384SwitchTest(DashTestFramework):
         assert 'exclusive_height' not in stages
         self.restart_node(0, changed)
         assert 'exclusive_height' not in self.stages()
+
+        self.log.info("On a chain on which the rule has named no height, a fixed height below what the rule can still reach is refused")
+        self.stop_node(0)
+        reachable = CHECKS[2] + 2 * PERIOD + 1
+        for wrong in (CHECKS[1], EXCLUSIVE_HEIGHT, reachable - 1):
+            node.assert_start_raises_init_error(changed + [f"-p384tvrfexclusiveheight={wrong}"],
+                                                f"p384tvrf is fixed at height {wrong} for this start.*check after block {CHECKS[2]} had named "
+                                                f"no height, so that the stage could start at height {reachable} at the earliest", match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(0, changed + [f"-p384tvrfexclusiveheight={reachable}"])
+        assert_equal(self.stages()['exclusive_height'], reachable)
 
         self.log.info("With a period longer than the delay the first check is the first of its sequence that the deployment reaches")
         long_period = [a.replace(f":{PERIOD}:{KEY_PERCENT}:0", f":{LONG_PERIOD}:{KEY_PERCENT}:0") if a.startswith("-p384tvrfdelays=") else a for a in args]
@@ -448,11 +473,19 @@ class LLMQP384SwitchTest(DashTestFramework):
         args = list(node.extra_args)
         fixed = args + [f"-p384tvrfexclusiveheight={EXCLUSIVE_HEIGHT}"]
         tip = node.getbestblockhash()
+        node_height = node.getblockcount()
         by_rule = self.stages()
         assert_equal((by_rule['stage'], by_rule['exclusive_height'], by_rule['exclusive_height_final']), ('exclusive', EXCLUSIVE_HEIGHT, True))
 
-        self.log.info("A node with the height fixed starts on the chain state that the rule built")
-        self.restart_controller(fixed)
+        self.log.info("A node with another height fixed does not start on the chain state that the rule built")
+        self.stop_node(0)
+        for wrong in (EXCLUSIVE_HEIGHT - 1, EXCLUSIVE_HEIGHT + PERIOD, node_height + 100):
+            node.assert_start_raises_init_error(args + [f"-p384tvrfexclusiveheight={wrong}"],
+                                                f"p384tvrf is fixed at height {wrong} for this start.*check after block [0-9]+ had decided "
+                                                f"height {EXCLUSIVE_HEIGHT}\\.", match=ErrorMatch.PARTIAL_REGEX)
+        self.log.info("With the height the rule decided it does")
+        self.start_node(0, fixed)
+        self.connect_to_controller()
         assert_equal(node.getbestblockhash(), tip)
         stages = self.stages()
         assert_equal((stages['stage'], stages['exclusive_height'], stages['exclusive_height_final']), ('exclusive', EXCLUSIVE_HEIGHT, True))

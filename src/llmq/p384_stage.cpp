@@ -269,6 +269,17 @@ std::optional<std::optional<int>> LookupExclusiveHeightBeforeNewestCheck(const C
     return std::nullopt;
 }
 
+//! The newest check on the chain of `tip` that has a record, under whatever rule, and what it
+//! decided. Nothing if no block down to `lowest` has one.
+std::optional<std::pair<const CBlockIndex*, int>> NewestSwitchRecord(const CBlockIndex* tip, int lowest, CEvoDB& evodb)
+{
+    for (const CBlockIndex* pindex{tip}; pindex != nullptr && pindex->nHeight >= lowest; pindex = pindex->pprev) {
+        SwitchRecord record;
+        if (evodb.Read(std::make_pair(DB_P384_SWITCH, pindex->GetBlockHash()), record)) return std::make_pair(pindex, int{record.decided});
+    }
+    return std::nullopt;
+}
+
 [[noreturn]] void ThrowNoRecord(const CBlockIndex* pindexTip, const ChainstateManager& chainman)
 {
     throw P384SwitchRecordError(strprintf("p384tvrf: no record under the current parameters of the switch check that the "
@@ -303,9 +314,33 @@ std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& cha
         // Built on a network on which the deployment could activate, started on one on which it cannot
         return have_rule ? std::make_optional(other_parameters) : std::nullopt;
     }
-    // The height is fixed in the chain parameters: no record is read, whatever rule the chain
-    // state was built by
-    if (chainman.GetConsensus().nP384ExclusiveHeight > 0) return std::nullopt;
+    if (const int fixed{chainman.GetConsensus().nP384ExclusiveHeight}; fixed > 0) {
+        // No record is read for a stage. But a chain state that the rule built holds what the
+        // rule decided for the blocks it connected, and the fixed height must not say otherwise.
+        if (!have_rule || tip == nullptr) return std::nullopt;
+        const auto activation_height{GetP384ActivationHeight(tip, chainman)};
+        if (!activation_height) return std::nullopt;
+        const auto newest{NewestSwitchRecord(tip, *activation_height - 1, evodb)};
+        if (!newest) return std::nullopt;
+        const auto& [checked, decided]{*newest};
+        if (decided == fixed) return std::nullopt;
+        // The periods of the rule the records were made by, if it is not the one of this start
+        const int64_t period{stored == P384StaticRuleId(chainman.GetParams()) ? std::max(1, chainman.GetConsensus().nP384SwitchPeriod)
+                             : decided > checked->nHeight + 1    ? decided - checked->nHeight - 1
+                                                                 : 1};
+        const bool is_final{decided != 0 && decided <= checked->nHeight + 1};
+        // A check that named nothing is followed by one that can name the height two periods and
+        // a block above it; one that named another height by the check that withdraws it first
+        const int64_t earliest{checked->nHeight + (decided == 0 ? 2 : 3) * period + 1};
+        if (!is_final && fixed >= earliest) return std::nullopt;
+        return Untranslated(strprintf("The last stage of p384tvrf is fixed at height %d for this start, but the chain state was built "
+                                      "by the switch rule, and its check after block %d %s. If the fixed height is the one of this "
+                                      "network, the chain is not, or was built under another rule. ",
+                                      fixed, checked->nHeight,
+                                      decided == 0 ? strprintf("had named no height, so that the stage could start at height %d at the earliest", earliest)
+                                      : is_final   ? strprintf("had decided height %d", decided)
+                                                   : strprintf("had named height %d", decided))) + advice;
+    }
     if (have_rule) {
         if (stored != P384StaticRuleId(chainman.GetParams())) return other_parameters;
         WITH_LOCK(g_switch_mutex, g_recorded_rule = stored);
