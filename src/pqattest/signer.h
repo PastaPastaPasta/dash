@@ -36,11 +36,41 @@ struct PeerWitness {
     int at_tip{0};
     //! Median of their clocks less this node's clock, in seconds; positive: this node is behind
     std::optional<std::chrono::seconds> clock_offset;
-    //! How many of them this node connected to after the time it asked about, and the same
-    //! median over those alone
+    //! How many of them say what this node's clock is now, and the same median over those
+    //! alone (PeerManager::OutboundWitness::fresh)
     int fresh{0};
     std::optional<std::chrono::seconds> fresh_clock_offset;
 };
+
+/** One look of Signer::Heartbeat() at this node's clock and at what its peers say of it. */
+struct ClockLook {
+    //! By this node's clock: the time since the look before this one
+    std::chrono::seconds gap{0};
+    //! Whether enough outbound peers answer, or none are asked
+    bool witnessed{false};
+    //! By this node's clock: the time since the last look that was witnessed, if this one is
+    std::chrono::seconds unwitnessed{0};
+    //! By how much enough outbound peers find this node's clock behind theirs, if enough say
+    std::optional<std::chrono::seconds> behind;
+};
+
+enum class ClockVerdict {
+    KEEP,        //!< nothing says that this process is not the one its journals belong to
+    HOLD,        //!< nobody outside says anything: floors stay, and no new height is attested
+    GAP,         //!< the clock moved by more than a cycle between two looks
+    UNWITNESSED, //!< the clock moved by more than a cycle with nobody to say how
+    BEHIND,      //!< the peers find the clock further behind than they did
+};
+
+/** Whether keys keep their restart floors after this look.
+ *
+ *  `allowed` is how far behind its peers this node's clock is known to be: what floors were
+ *  last given up for, less what the peers have found it to have caught up since, and never
+ *  less than nothing. A clock that is behind by the same amount as before says nothing new:
+ *  a node whose clock is wrong and stays wrong gives its floors up once, not every time it
+ *  connects to a peer. A snapshot that is resumed is behind by its age on top of that. */
+[[nodiscard]] ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time,
+                                      std::chrono::seconds tolerance, std::chrono::seconds& allowed);
 
 /** The signer's side of ChainLock certificates: attests the blocks the
  *  ChainLock signer found safe, for every seat of the block's attestation
@@ -93,6 +123,8 @@ private:
     //! Floors were last given up for what the peers' clocks said at this time: the peers
     //! connected to before it have had their say
     SteadyClock::time_point m_offset_judged GUARDED_BY(m_mutex){};
+    //! How far behind its peers this node's clock is known to be: see JudgeClock()
+    std::chrono::seconds m_offset_allowed GUARDED_BY(m_mutex){0};
     //! Why no key attests a new height at the moment, if the lack of a witness is the reason
     std::string m_witness_hold GUARDED_BY(m_mutex);
     PeerWitness m_last_witness GUARDED_BY(m_mutex);
@@ -129,12 +161,13 @@ public:
      *  - it moved forward by that much between two calls that found -pqclfloorpeers live
      *    outbound peers: for the time in between, in which the clock may have been slewed any
      *    distance in steps too small to show, the process has its own word alone;
-     *  - the clocks of at least that many outbound peers connected to since floors were last
-     *    given up for this reason are ahead of this node's by more than ClockTolerance(): this
-     *    may be a process resumed from a snapshot, whose clock is the snapshot's and is being
-     *    slewed, which never shows a gap.
+     *  - the clocks of at least that many outbound peers are ahead of this node's by more than
+     *    ClockTolerance() beyond what they were known to be: this may be a process resumed
+     *    from a snapshot, whose clock is the snapshot's and is being slewed, which never shows
+     *    a gap.
      *  With fewer live outbound peers than -pqclfloorpeers there is no witness: floors stay
      *  for now, and no new height is attested until there is one (Attest).
+     *  While the deployment is not in force nothing is attested and no peer is asked.
      *  Returns whether floors were given up. */
     bool Heartbeat() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 

@@ -3,8 +3,10 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <hash.h>
+#include <net_processing.h>
 #include <pqattest/attkey.h>
 #include <pqattest/keystore.h>
+#include <pqattest/signer.h>
 #include <test/util/setup_common.h>
 #include <util/fs.h>
 
@@ -22,6 +24,7 @@
 #include <fstream>
 #include <memory>
 #include <new>
+#include <optional>
 #include <set>
 #include <string>
 #include <system_error>
@@ -740,6 +743,93 @@ BOOST_AUTO_TEST_CASE(a_tree_that_cannot_be_computed_fails_its_caller_and_nothing
         BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), static_cast<uint32_t>(height - START));
         height += 10;
     }
+}
+
+BOOST_AUTO_TEST_CASE(a_peers_clock_offset_follows_this_nodes_clock)
+{
+    using namespace std::chrono_literals;
+    const auto now{&PeerManager::ClockOffsetNow};
+    // Both clocks ran on: what the handshake found still holds
+    BOOST_CHECK(now(0s, 600s, 600s) == 0s);
+    BOOST_CHECK(now(3600s, 50s, 50s) == 3600s);
+    BOOST_CHECK(now(-90s, 50s, 50s) == -90s);
+    // An hour behind at the handshake, as a snapshot that is resumed. Stepped forward by the hour:
+    BOOST_CHECK(now(3600s, 50s, 3650s) == 0s);
+    // Slewed instead: five minutes gained in an hour
+    BOOST_CHECK(now(3600s, 3600s, 3900s) == 3300s);
+    // Right at the handshake, then set back by twenty minutes, and set forward by ten
+    BOOST_CHECK(now(0s, 100s, -1100s) == 1200s);
+    BOOST_CHECK(now(0s, 100s, 700s) == -600s);
+}
+
+BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers_say)
+{
+    using namespace std::chrono_literals;
+    using pqattest::ClockLook;
+    using pqattest::ClockVerdict;
+    const auto cycle{3600s};
+    const auto tolerance{300s};
+    std::chrono::seconds allowed{0};
+    const auto judge = [&](std::chrono::seconds gap, bool witnessed, std::chrono::seconds unwitnessed,
+                           std::optional<std::chrono::seconds> behind) {
+        return pqattest::JudgeClock(ClockLook{gap, witnessed, unwitnessed, behind}, cycle, tolerance, allowed);
+    };
+    const auto seen = [&](std::chrono::seconds behind) { return judge(5s, true, 5s, behind); };
+
+    // A node that runs, with peers and a clock that is right, or wrong within the tolerance
+    BOOST_CHECK(seen(2s) == ClockVerdict::KEEP);
+    BOOST_CHECK(seen(-40s) == ClockVerdict::KEEP);
+    BOOST_CHECK(seen(tolerance) == ClockVerdict::KEEP);
+    BOOST_CHECK(allowed == 0s);
+
+    // A gap of more than a cycle between two looks, with a witness or without
+    BOOST_CHECK(judge(cycle, true, cycle, 0s) == ClockVerdict::KEEP);
+    BOOST_CHECK(judge(cycle + 1s, true, cycle + 1s, 0s) == ClockVerdict::GAP);
+    BOOST_CHECK(judge(cycle + 1s, false, 0s, std::nullopt) == ClockVerdict::GAP);
+
+    // No witness: floors stay, whatever the clock did in steps too small to show
+    for (int look{0}; look < 1000; ++look) {
+        BOOST_CHECK(judge(5s, false, 0s, std::nullopt) == ClockVerdict::HOLD);
+    }
+    // The witness is back, and for more than a cycle the node had its own word alone
+    BOOST_CHECK(judge(5s, true, cycle, std::nullopt) == ClockVerdict::KEEP);
+    BOOST_CHECK(judge(5s, true, cycle + 1s, std::nullopt) == ClockVerdict::UNWITNESSED);
+    BOOST_CHECK(allowed == 0s);
+
+    // The peers find the clock behind by more than the tolerance: once
+    BOOST_CHECK(seen(tolerance + 1s) == ClockVerdict::BEHIND);
+    BOOST_CHECK(allowed == tolerance + 1s);
+    // A clock that stays as wrong as it was says nothing new, whoever is asked
+    for (int look{0}; look < 100; ++look) {
+        BOOST_CHECK(seen(tolerance + 1s) == ClockVerdict::KEEP);
+        BOOST_CHECK(seen(2 * tolerance) == ClockVerdict::KEEP);
+    }
+    // Further behind by more than the tolerance: a snapshot on top of a wrong clock
+    BOOST_CHECK(seen(2 * tolerance + 2s) == ClockVerdict::BEHIND);
+    BOOST_CHECK(allowed == 2 * tolerance + 2s);
+
+    // The clock is put right, a little at a time. What it was allowed goes with it:
+    for (auto behind{2 * tolerance}; behind >= 0s; behind -= 30s) {
+        BOOST_CHECK(seen(behind) == ClockVerdict::KEEP);
+        BOOST_CHECK(allowed == behind);
+    }
+    // not below nothing for a clock that is ahead,
+    BOOST_CHECK(seen(-500s) == ClockVerdict::KEEP);
+    BOOST_CHECK(allowed == 0s);
+    // and a snapshot of ten minutes that is resumed afterwards is found out
+    BOOST_CHECK(seen(600s) == ClockVerdict::BEHIND);
+    BOOST_CHECK(allowed == 600s);
+
+    // Floors given up for a gap are given up for what the peers say at that look as well
+    allowed = 0s;
+    BOOST_CHECK(judge(cycle + 1s, true, cycle + 1s, 900s) == ClockVerdict::GAP);
+    BOOST_CHECK(allowed == 900s);
+    BOOST_CHECK(seen(900s) == ClockVerdict::KEEP);
+    BOOST_CHECK(judge(5s, true, cycle + 1s, 2000s) == ClockVerdict::UNWITNESSED);
+    BOOST_CHECK(allowed == 2000s);
+    // A look without a witness leaves it as it is
+    BOOST_CHECK(judge(5s, false, 0s, std::nullopt) == ClockVerdict::HOLD);
+    BOOST_CHECK(allowed == 2000s);
 }
 
 BOOST_AUTO_TEST_CASE(a_store_keeps_to_the_keys_its_chain_registers)

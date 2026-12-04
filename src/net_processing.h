@@ -232,12 +232,24 @@ public:
         //! the pace of this node's steady clock, so a later setting or slewing of this node's
         //! clock shows in the difference.
         std::optional<std::chrono::seconds> clock_offset;
-        //! How many of the live peers sent their version message after `since`, and the same
-        //! median over those alone: what the node has learnt of its clock since then
+        //! How many of the live peers say what this node's clock is now, and the same median
+        //! over those alone. With a clock that runs, all of them. Under a mock time, in which
+        //! a peer's clock is read at the handshake and never again, those that sent their
+        //! version message after `since`.
         int fresh{0};
         std::optional<std::chrono::seconds> fresh_clock_offset;
     };
     static constexpr std::chrono::seconds OUTBOUND_WITNESS_LIVE{15};
+    /** A peer's clock less this node's as it is now: what the version handshake found, and
+     *  what this node's clock has lost since on a clock that cannot be set. A clock that was
+     *  set forward since the handshake is behind by that much less, one that was set back by
+     *  that much more. (The peer's clock is taken to have run true.) */
+    static constexpr std::chrono::seconds ClockOffsetNow(std::chrono::seconds at_handshake,
+                                                         std::chrono::seconds steady_elapsed,
+                                                         std::chrono::seconds clock_elapsed)
+    {
+        return at_handshake + steady_elapsed - clock_elapsed;
+    }
     virtual OutboundWitness GetOutboundWitness(const CBlockIndex* tip, int depth, SteadyClock::time_point since) = 0;
     /** Asks every outbound peer that has no ping outstanding for a sign of life. */
     virtual void PingOutboundPeers() = 0;

@@ -1993,6 +1993,12 @@ PeerRef PeerManagerImpl::RemovePeer(NodeId id)
     return ret;
 }
 
+//! The peers this node chose and keeps: what GetOutboundWitness() counts
+static bool IsOutboundWitness(const CNode& node)
+{
+    return !node.IsInboundConn() && !node.IsFeelerConn() && !node.IsAddrFetchConn() && !node.m_masternode_probe_connection;
+}
+
 PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockIndex* tip, int depth,
                                                                  SteadyClock::time_point since)
 {
@@ -2000,10 +2006,7 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockInd
     {
         LOCK(cs_main);
         m_connman.ForEachNode([&](CNode* pnode) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-            if (pnode->IsInboundConn() || pnode->IsFeelerConn() || pnode->IsAddrFetchConn() ||
-                pnode->m_masternode_probe_connection) {
-                return;
-            }
+            if (!IsOutboundWitness(*pnode)) return;
             bool at_tip{false};
             if (tip != nullptr) {
                 ProcessBlockAvailability(pnode->GetId());
@@ -2032,11 +2035,12 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockInd
         if (at_tip) ++witness.at_tip;
         std::chrono::seconds offset{peer->m_time_offset.load()};
         if (clock_runs) {
-            offset += std::chrono::duration_cast<std::chrono::seconds>(steady_now - taken_steady) -
-                      (now - peer->m_time_offset_taken.load());
+            offset = ClockOffsetNow(offset, std::chrono::duration_cast<std::chrono::seconds>(steady_now - taken_steady),
+                                    now - peer->m_time_offset_taken.load());
         }
         offsets.push_back(offset);
-        if (taken_steady > since) fresh_offsets.push_back(offset);
+        // With a clock that runs every such peer says what this node's clock is now
+        if (clock_runs || taken_steady > since) fresh_offsets.push_back(offset);
     }
     const auto lower_median = [](std::vector<std::chrono::seconds>& values) -> std::optional<std::chrono::seconds> {
         if (values.empty()) return std::nullopt;
@@ -2053,7 +2057,7 @@ void PeerManagerImpl::PingOutboundPeers()
 {
     std::vector<NodeId> outbound;
     m_connman.ForEachNode([&](CNode* pnode) {
-        if (!pnode->IsInboundConn()) outbound.push_back(pnode->GetId());
+        if (IsOutboundWitness(*pnode)) outbound.push_back(pnode->GetId());
     });
     for (const NodeId id : outbound) {
         // A ping that is not answered stays the one outstanding, so that it times out as ever

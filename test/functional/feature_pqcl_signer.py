@@ -151,6 +151,21 @@ class PQCLSignerTest(PQCLTestFramework):
         self.mine_quorum()
         node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
         self.wait_for_sporks_same()
+
+        self.log.info("Until the deployment is in force a masternode that has a key asks its peers nothing")
+        assert_greater_than(ACTIVATION - 1, node0.getblockcount())
+        early = self.mninfo[-1].get_node(self)
+        early.pqcl("keygen", self.options.scheme, 10)
+        witness = self.stand_by(early)
+        for _ in range(2):
+            witness.sync_with_ping()
+        pings = witness.message_count["ping"]
+        for _ in range(4):
+            early.mockscheduler(5)
+            witness.sync_with_ping()
+        assert_equal(witness.message_count["ping"], pings)
+        early.disconnect_p2ps()
+
         self.mine_to(ACTIVATION)
         # As many keys as the quorum has seats: the members are the same in every cycle
         for mn in self.mninfo[:QUORUM_SIZE]:

@@ -10,6 +10,7 @@
 #include <logging.h>
 #include <msg_result.h>
 #include <node/blockstorage.h>
+#include <pqattest/deployment.h>
 #include <pqattest/keystore.h>
 #include <pqattest/manager.h>
 #include <tinyformat.h>
@@ -93,13 +94,41 @@ std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why
     return 1 + cycle + std::max(connected, std::min(header, tip.nHeight + cycle));
 }
 
+ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time, std::chrono::seconds tolerance,
+                        std::chrono::seconds& allowed)
+{
+    ClockVerdict verdict{ClockVerdict::KEEP};
+    if (look.gap > cycle_time) {
+        verdict = ClockVerdict::GAP;
+    } else if (!look.witnessed) {
+        return ClockVerdict::HOLD;
+    } else if (look.unwitnessed > cycle_time) {
+        verdict = ClockVerdict::UNWITNESSED;
+    } else if (look.behind && *look.behind > allowed + tolerance) {
+        verdict = ClockVerdict::BEHIND;
+    }
+    if (look.behind) {
+        // Floors that are given up are given up for all the peers say now. Otherwise the
+        // allowance only shrinks: a clock that is put right is expected to stay right.
+        allowed = std::max(std::chrono::seconds{0},
+                           verdict == ClockVerdict::KEEP ? std::min(allowed, *look.behind) : *look.behind);
+    }
+    return verdict;
+}
+
 bool Signer::Heartbeat()
 {
     const Consensus::Params& params{m_chainman.GetConsensus()};
     const std::chrono::seconds cycle_time{int64_t{params.pqcl.chainlocks.cycleLength} * params.nPowTargetSpacing};
     const auto keys{m_keystore.All()};
+    // A node on which the deployment is not in force attests nothing, and asks no peer
+    const auto in_force = [&] {
+        if (!CanActivate(params)) return false;
+        const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip())};
+        return tip != nullptr && GetStages(tip, m_chainman).Active(tip->nHeight + 1);
+    };
     // Asked before the lock is taken: the answer comes from the peer manager's own locks
-    const bool ask_peers{!keys.empty() && m_floor_peers > 0 && m_witness};
+    const bool ask_peers{!keys.empty() && m_floor_peers > 0 && m_witness && in_force()};
     if (ask_peers && m_ping_peers) m_ping_peers();
     const PeerWitness witness{
         ask_peers ? m_witness(nullptr, 0, WITH_LOCK(m_mutex, return m_offset_judged)) : PeerWitness{}};
@@ -112,10 +141,14 @@ bool Signer::Heartbeat()
     m_witness_hold.clear();
     m_last_witness = witness;
     if (keys.empty()) return false;
-    const bool witnessed{!ask_peers || witness.live >= m_floor_peers};
-    const std::chrono::seconds unwitnessed{witnessed && m_last_witnessed ? now - *m_last_witnessed
-                                                                         : std::chrono::seconds{0}};
-    if (witnessed) m_last_witnessed = now;
+    ClockLook look;
+    look.gap = gap;
+    look.witnessed = !ask_peers || witness.live >= m_floor_peers;
+    if (look.witnessed) {
+        if (m_last_witnessed) look.unwitnessed = now - *m_last_witnessed;
+        m_last_witnessed = now;
+    }
+    if (ask_peers && witness.fresh >= m_floor_peers) look.behind = witness.fresh_clock_offset;
 
     // A journal says what this process attested. If this process is a snapshot of an earlier
     // one that ran on, the journal it has in memory and on disk is the snapshot's, and so is
@@ -124,30 +157,34 @@ bool Signer::Heartbeat()
     // forward when the snapshot is resumed; a clock that is slewed never shows a gap. What
     // tells then is outside the machine: the peers this node chose are not the snapshot's.
     std::string why;
-    if (gap > cycle_time) {
-        why = strprintf("the clock moved forward %d seconds between two looks %d seconds apart at most: this node "
-                        "was not running, or its clock was set",
-                        gap.count(), HEARTBEAT_INTERVAL.count());
-    } else if (!witnessed) {
+    switch (JudgeClock(look, cycle_time, ClockTolerance(), m_offset_allowed)) {
+    case ClockVerdict::KEEP:
+        return false;
+    case ClockVerdict::HOLD:
         // No witness. That is no reason to forget a floor yet, and none to trust it: see Attest
         m_witness_hold = strprintf("waiting for %d outbound peers that answer before attesting a new height (%d do; "
                                    "-pqclfloorpeers)",
                                    m_floor_peers, witness.live);
         return false;
-    } else if (unwitnessed > cycle_time) {
+    case ClockVerdict::GAP:
+        why = strprintf("the clock moved forward %d seconds between two looks %d seconds apart at most: this node "
+                        "was not running, or its clock was set",
+                        gap.count(), HEARTBEAT_INTERVAL.count());
+        break;
+    case ClockVerdict::UNWITNESSED:
         why = strprintf("the clock moved forward %d seconds while fewer than %d outbound peers answered: for that "
                         "time nothing but this node's own clock says that it was running",
-                        unwitnessed.count(), m_floor_peers);
-    } else if (ask_peers && witness.fresh >= m_floor_peers && witness.fresh_clock_offset &&
-               *witness.fresh_clock_offset > ClockTolerance()) {
+                        look.unwitnessed.count(), m_floor_peers);
+        break;
+    case ClockVerdict::BEHIND:
         why = strprintf("this node's clock is %d seconds behind the clocks of the outbound peers it has connected "
                         "to (median of %d): it may have been resumed from a snapshot",
-                        witness.fresh_clock_offset->count(), witness.fresh);
-        // These peers have had their say. A floor that a key gets from here on stands until
-        // peers connected to later say the same again.
+                        look.behind->count(), witness.fresh);
+        // Under a mock time a peer's clock is read once, at the handshake: the peers that
+        // were connected to before this have had their say
         m_offset_judged = SteadyClock::now();
+        break;
     }
-    if (why.empty()) return false;
     bool had_floor{false};
     for (const auto& key : keys) {
         had_floor |= key->Floor().has_value();
