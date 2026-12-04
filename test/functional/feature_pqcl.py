@@ -388,6 +388,9 @@ class PQCLTest(PQCLTestFramework):
         tip = self.generate(plain, 1, sync_fun=self.no_op)[0]
         self.wait_until(lambda: node0.getbestblockhash() == tip, timeout=30)
         assert_equal(node0.getblock(first_block)["confirmations"], -1)
+        # A displaced lock is counted when the node is told of its new tip
+        for node in (node0, plain):
+            node.syncwithvalidationinterfacequeue()
         assert_equal(node0.pqcl("status")["displacedLocks"], 1)
         assert_equal(plain.pqcl("status")["displacedLocks"], 0)
         self.log.info("Whoever acted on the lock that was given up is told where warnings are read")

@@ -183,8 +183,11 @@ class PQCLSignerTest(PQCLTestFramework):
         resumed = self.mine_until_attested(max_blocks=3 * CYCLE)
         assert_greater_than(pushed_top - CYCLE, node0.getblock(resumed)["height"])
         self.wait_for_chainlocked_block_all_nodes(resumed)
+        # The two may have set their floors a block apart, and a certificate needs one of them
+        while node0.getblockcount() < max(self.key_info(mn)["floor"] for mn in targets):
+            self.mine(1)
         for mn in targets:
-            self.wait_until(lambda: self.key_info(mn)["highestAttestedHeight"] >= self.key_info(mn)["floor"], timeout=30)
+            self.wait_until(lambda: self.key_info(mn).get("highestAttestedHeight", -1) >= self.key_info(mn)["floor"], timeout=30)
         self.log.info("The headers are still in the block index after another restart, and still do not count")
         self.restart_member(targets[0])
         self.mine(1)

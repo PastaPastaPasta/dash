@@ -35,9 +35,15 @@ class PQCLTestFramework(DashTestFramework):
         return next(node for i, node in enumerate(self.nodes) if i != 0 and i not in mn_indices)
 
     def mine(self, count=1, nodes=None, miner=None):
-        """Mine on node 0 (or `miner`) and wait for the given nodes (default: all) to have the tip."""
+        """Mine on node 0 (or `miner`) and wait for the given nodes (default: all) to have the tip
+        and to have acted on it: what a node counts or forgets when its tip changes, it has."""
         self.bump_mocktime(count, nodes=nodes)
-        return self.generate(miner or self.nodes[0], count, sync_fun=lambda: self.sync_blocks(nodes))
+
+        def sync():
+            self.sync_blocks(nodes)
+            for node in nodes or self.nodes:
+                node.syncwithvalidationinterfacequeue()
+        return self.generate(miner or self.nodes[0], count, sync_fun=sync)
 
     def connect_running(self, a, b):
         """connect_nodes() of the Dash framework talks to every masternode, also a stopped one."""
