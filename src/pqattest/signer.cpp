@@ -24,8 +24,10 @@ namespace pqattest {
 
 std::chrono::seconds Signer::ClockTolerance() const
 {
-    // Two block intervals: five minutes where a block takes two and a half. A process that is
-    // behind by less attested at most two heights it does not remember.
+    // Two block intervals: five minutes where a block takes two and a half. A process whose
+    // clock is behind by less, and was not set since, attested at most two heights that it
+    // does not remember. (A clock that is stepped right when a snapshot is resumed shows
+    // nothing here: that is Heartbeat()'s first rule, for a snapshot older than a cycle.)
     return std::chrono::seconds{2 * m_chainman.GetConsensus().nPowTargetSpacing};
 }
 
@@ -109,9 +111,10 @@ ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time, 
     }
     if (look.behind) {
         // Floors that are given up are given up for all the peers say now. Otherwise the
-        // allowance only shrinks: a clock that is put right is expected to stay right.
-        allowed = std::max(std::chrono::seconds{0},
-                           verdict == ClockVerdict::KEEP ? std::min(allowed, *look.behind) : *look.behind);
+        // allowance only shrinks: a clock that is put right is expected to stay right. It
+        // shrinks below nothing for a clock that runs ahead, or a snapshot would have to be
+        // older by as much as the clock is fast before it showed.
+        allowed = verdict == ClockVerdict::KEEP ? std::min(allowed, *look.behind) : *look.behind;
     }
     return verdict;
 }

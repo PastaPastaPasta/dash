@@ -778,7 +778,6 @@ BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers
 
     // A node that runs, with peers and a clock that is right, or wrong within the tolerance
     BOOST_CHECK(seen(2s) == ClockVerdict::KEEP);
-    BOOST_CHECK(seen(-40s) == ClockVerdict::KEEP);
     BOOST_CHECK(seen(tolerance) == ClockVerdict::KEEP);
     BOOST_CHECK(allowed == 0s);
 
@@ -813,10 +812,20 @@ BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers
         BOOST_CHECK(seen(behind) == ClockVerdict::KEEP);
         BOOST_CHECK(allowed == behind);
     }
-    // not below nothing for a clock that is ahead,
+    // and below nothing for a clock that runs ahead,
     BOOST_CHECK(seen(-500s) == ClockVerdict::KEEP);
+    BOOST_CHECK(allowed == -500s);
+    // so that a snapshot of ten minutes that is resumed on that machine is found out all the
+    // same: its clock is still ahead of the peers', by less
+    BOOST_CHECK(seen(-200s) == ClockVerdict::KEEP);
+    BOOST_CHECK(seen(100s) == ClockVerdict::BEHIND);
+    BOOST_CHECK(allowed == 100s);
+    // A fast clock that is set right is a clock that is set back: nothing tells the two apart
+    allowed = -900s;
+    BOOST_CHECK(seen(0s) == ClockVerdict::BEHIND);
     BOOST_CHECK(allowed == 0s);
-    // and a snapshot of ten minutes that is resumed afterwards is found out
+    BOOST_CHECK(seen(0s) == ClockVerdict::KEEP);
+    // A snapshot of ten minutes on a node whose clock is right
     BOOST_CHECK(seen(600s) == ClockVerdict::BEHIND);
     BOOST_CHECK(allowed == 600s);
 

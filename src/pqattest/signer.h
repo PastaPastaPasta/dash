@@ -65,10 +65,11 @@ enum class ClockVerdict {
 /** Whether keys keep their restart floors after this look.
  *
  *  `allowed` is how far behind its peers this node's clock is known to be: what floors were
- *  last given up for, less what the peers have found it to have caught up since, and never
- *  less than nothing. A clock that is behind by the same amount as before says nothing new:
- *  a node whose clock is wrong and stays wrong gives its floors up once, not every time it
- *  connects to a peer. A snapshot that is resumed is behind by its age on top of that. */
+ *  last given up for, less what the peers have found it to have caught up since. It is less
+ *  than nothing for a clock that runs ahead. A clock that is as wrong as before says nothing
+ *  new: a node whose clock is wrong and stays wrong gives its floors up once, not every time
+ *  it connects to a peer. A snapshot that is resumed is behind by its age on top of that,
+ *  and so is a clock that is set back. */
 [[nodiscard]] ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time,
                                       std::chrono::seconds tolerance, std::chrono::seconds& allowed);
 
