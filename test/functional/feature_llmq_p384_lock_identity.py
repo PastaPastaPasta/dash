@@ -21,7 +21,7 @@ import random
 import time
 
 from feature_llmq_p384_handover import ACTIVATION_HEIGHT, BLS_LOCKS_CUT_DELAY, E, NAMING, SPORK_OFF, LLMQP384HandoverTest
-from test_framework.messages import CInv, hash256, msg_generic, msg_inv, ser_compact_size
+from test_framework.messages import CInv, hash256, msg_generic, msg_inv, msg_notfound, ser_compact_size
 from test_framework.p2p import P2PInterface
 from test_framework.util import assert_equal, force_finish_mnsync, softfork_active
 
@@ -29,7 +29,15 @@ MSG_ISDLOCK = 31
 EVALUATION_BYTES = 113
 
 
-class LockListener(P2PInterface):
+class Peer(P2PInterface):
+    """A peer that has nothing it is asked for and says so, as a node does. (A request that gets
+    no answer is open until it runs out by the node's clock, which stands still in this test, and
+    nobody else is asked meanwhile: so for a ChainLock that a node asks its peers for.)"""
+    def on_getdata(self, message):
+        self.send_message(msg_notfound(vec=message.inv))
+
+
+class LockListener(Peer):
     def __init__(self):
         super().__init__()
         self.lock_invs = set()
@@ -133,7 +141,7 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
 
         self.log.info("  the certificate alone of each is another lock with another hash: a node that held the lock does not look at it, with the transaction index or without")
         for n in (target, pruned):
-            peer = n.add_p2p_connection(P2PInterface())
+            peer = n.add_p2p_connection(Peer())
             for lock in alone:
                 self.not_looked_at(n, peer, lock)
             peer.peer_disconnect()
@@ -152,6 +160,7 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
         def unjudged(lock):
             """The lock, naming a BLS cycle whose block the node does not have."""
             return lock[:-128] + random.randbytes(32) + lock[-96:]
+        # (these three say nothing when they are asked: the step is about a request that runs out)
         peer = target.add_p2p_connection(P2PInterface())
         others = [target.add_p2p_connection(P2PInterface()) for _ in range(2)]
         first = unjudged(live_both)
@@ -252,14 +261,14 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
         assert_equal(self.bls_locks(down), "retired")
 
         self.log.info("  another valid lock of it, twenty times from one peer: not verified once")
-        peer = target.add_p2p_connection(P2PInterface())
+        peer = target.add_p2p_connection(Peer())
         self.not_looked_at(target, peer, others[0], times=20)
         self.log.info("  without the transaction index: neither kept nor announced")
         watch = pruned.add_p2p_connection(LockListener())
-        peer = pruned.add_p2p_connection(P2PInterface())
+        peer = pruned.add_p2p_connection(Peer())
         self.not_looked_at(pruned, peer, others[1])
         self.log.info("  on the node that holds no ChainLock: not installed, and the wallet is not told of a lock")
-        peer = down.add_p2p_connection(P2PInterface())
+        peer = down.add_p2p_connection(Peer())
         with down.assert_debug_log([], unexpected_msgs=["notify about lock"], timeout=2):
             self.not_looked_at(down, peer, others[0])
         assert_equal(down.getislocks([txid]), ["None"])
@@ -277,7 +286,7 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
         self.wait_until(lambda: down.getblockcount() == node.getblockcount(), timeout=300)
         # (the transaction index has caught up)
         self.wait_until(lambda: self.known(down, txid), timeout=60)
-        peer = down.add_p2p_connection(P2PInterface())
+        peer = down.add_p2p_connection(Peer())
         with down.assert_debug_log([], unexpected_msgs=["verified locks. count=1", "notify about lock"], timeout=3):
             peer.send_message(msg_generic(b"isdlock", others[0]))
             peer.sync_with_ping()
@@ -303,8 +312,8 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
         failing = [build(head, size, {**evaluations, members[0]: evaluations[members[0]][:-1] + bytes([last])}, members)
                    for last in range(40) if last != evaluations[members[0]][-1]]
         target.sendrawtransaction(node.getrawtransaction(waiting))
-        forger = target.add_p2p_connection(P2PInterface())
-        honest = target.add_p2p_connection(P2PInterface())
+        forger = target.add_p2p_connection(Peer())
+        honest = target.add_p2p_connection(Peer())
         log_from = target.debug_log_size(mode="rb")
         forger.send_raw_message(b"".join(forger.build_message(msg_generic(b"isdlock", lock)) for lock in failing))
         honest.send_message(msg_generic(b"isdlock", genuine))
