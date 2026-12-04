@@ -841,7 +841,15 @@ class PQCLNetworkTest(PQCLTestFramework):
             sender.sync_with_ping()
         assert sender.is_connected
         node0.disconnect_p2ps()
-        rotation_block = self.mine_transactions()
+        # The plain node is to give this block up again below. It is cut off before the block
+        # exists and handed it, so that it holds no certificate for it: a node that does is
+        # taken back to a block it gave up as soon as its ChainLock handler looks.
+        plain.setnetworkactive(False)
+        self.wait_until(lambda: plain.getconnectioncount() == 0)
+        network = [node for node in self.nodes if node.index != plain.index]
+        rotation_block = self.mine_transactions(nodes=network)
+        plain.submitblock(node0.getblock(rotation_block, 0))
+        assert_equal(plain.getbestblockhash(), rotation_block)
         assert_equal(self.registered_key(second)["keyId"], frozen_key["keyId"])
         keys[second.proTxHash] = frozen_key
 
@@ -849,15 +857,20 @@ class PQCLNetworkTest(PQCLTestFramework):
         # The new key signs its exit, good for the next block only. That block is mined before
         # the exit is ten minutes old, so it is never mined.
         exit_tx = self.exit_key(second.proTxHash, second.get_node(self), expiry=node0.getblockcount() + 1)
-        self.sync_mempools()
-        node0.invalidateblock(rotation_block)
+        self.sync_mempools(network)
+        plain.sendrawtransaction(node0.getrawtransaction(exit_tx))
+        plain.invalidateblock(rotation_block)
         # The exit names a key that is not in the slot on this tip. It goes, and the rotation
         # that the block had comes back: one place per slot, and it is the rotation's.
-        assert_equal(node0.getrawmempool(), [rotation])
-        node0.reconsiderblock(rotation_block)
-        assert_equal(node0.getbestblockhash(), rotation_block)
-        assert_equal(node0.getrawmempool(), [])
-        assert exit_tx in plain.getrawmempool()
+        assert_equal(plain.getrawmempool(), [rotation])
+        plain.reconsiderblock(rotation_block)
+        assert_equal(plain.getbestblockhash(), rotation_block)
+        assert_equal(plain.getrawmempool(), [])
+        assert exit_tx in node0.getrawmempool()
+        plain.setnetworkactive(True)
+        for i in range(len(self.nodes)):
+            if i != plain.index:
+                self.ensure_connected(i, plain.index)
         self.mine(1)
         for node in self.nodes:
             self.wait_until(lambda: exit_tx not in node.getrawmempool())

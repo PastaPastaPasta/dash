@@ -206,15 +206,21 @@ class PQCLFreezeTest(PQCLTestFramework):
         before = self.slots(node0, parent)
         seated = [holder for holder in holders if holder.proTxHash in before]
         own, other, kinds, expected, after_block, summary = {}, {}, {}, dict(before), [], []
+        claimed = set()
         for holder in random.sample(seated, min(len(seated), random.randint(3, 6))):
             key_action = random.choice(5 * ["replace"] + ["exit"] + 2 * [None])
             actions = holder.actions()
             action = random.choice(actions) if actions and (key_action is None or random.random() < 0.8) else None
             # Every kind of transaction is to come ahead of a replacement of the key in a block
             # at least once: until it has, its fee puts it first and the replacement last
-            unmet = sorted(self.unmet & set(actions))
+            # Each of these kinds once in a round, and each kind that ends a masternode once: three
+            # shared masternodes that dissolve in one round leave nobody to update a share
+            unmet = sorted((self.unmet - claimed) & set(actions))
             if unmet:
                 key_action, action = "replace", random.choice(unmet)
+            elif action in claimed and action in ("dissolve", "spend", "reuse"):
+                action = None
+            claimed.add(action)
             places = ("last", "first") if action in self.unmet and key_action == "replace" else (None, None)
             if key_action is None and action is None:
                 key_action = "replace"
