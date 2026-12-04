@@ -114,7 +114,8 @@ ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time, 
         // allowance only shrinks: a clock that is put right is expected to stay right. It
         // shrinks below nothing for a clock that runs ahead, or a snapshot would have to be
         // older by as much as the clock is fast before it showed.
-        allowed = verdict == ClockVerdict::KEEP ? std::min(allowed, *look.behind) : *look.behind;
+        allowed = verdict == ClockVerdict::KEEP ? std::min(allowed, look.behind_upper.value_or(*look.behind))
+                                                : *look.behind;
     }
     return verdict;
 }
@@ -151,7 +152,10 @@ bool Signer::Heartbeat()
         if (m_last_witnessed) look.unwitnessed = now - *m_last_witnessed;
         m_last_witnessed = now;
     }
-    if (ask_peers && witness.fresh >= m_floor_peers) look.behind = witness.fresh_clock_offset;
+    if (ask_peers && witness.fresh >= m_floor_peers) {
+        look.behind = witness.fresh_clock_offset;
+        look.behind_upper = witness.fresh_clock_offset_upper;
+    }
 
     // A journal says what this process attested. If this process is a snapshot of an earlier
     // one that ran on, the journal it has in memory and on disk is the snapshot's, and so is

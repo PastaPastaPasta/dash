@@ -238,6 +238,9 @@ public:
         //! version message after `since`.
         int fresh{0};
         std::optional<std::chrono::seconds> fresh_clock_offset;
+        //! The upper of the two middle ones over the same peers: more than half of them say
+        //! at most this
+        std::optional<std::chrono::seconds> fresh_clock_offset_upper;
     };
     static constexpr std::chrono::seconds OUTBOUND_WITNESS_LIVE{15};
     /** A peer's clock less this node's as it is now: what the version handshake found, and

@@ -2394,7 +2394,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                 [peerman = node.peerman.get()](const CBlockIndex* tip, int depth, SteadyClock::time_point since) {
                     const PeerManager::OutboundWitness witness{peerman->GetOutboundWitness(tip, depth, since)};
                     return pqattest::PeerWitness{witness.live, witness.at_tip, witness.clock_offset, witness.fresh,
-                                                 witness.fresh_clock_offset};
+                                                 witness.fresh_clock_offset, witness.fresh_clock_offset_upper};
                 },
                 [peerman = node.peerman.get()] { peerman->PingOutboundPeers(); });
             node.scheduler->scheduleEvery([signer = node.pqcl_signer.get()] { signer->Heartbeat(); },

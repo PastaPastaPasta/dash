@@ -2050,6 +2050,7 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockInd
     witness.clock_offset = lower_median(offsets);
     witness.fresh = static_cast<int>(fresh_offsets.size());
     witness.fresh_clock_offset = lower_median(fresh_offsets);
+    if (!fresh_offsets.empty()) witness.fresh_clock_offset_upper = fresh_offsets[fresh_offsets.size() / 2];
     return witness;
 }
 

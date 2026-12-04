@@ -40,6 +40,7 @@ struct PeerWitness {
     //! alone (PeerManager::OutboundWitness::fresh)
     int fresh{0};
     std::optional<std::chrono::seconds> fresh_clock_offset;
+    std::optional<std::chrono::seconds> fresh_clock_offset_upper;
 };
 
 /** One look of Signer::Heartbeat() at this node's clock and at what its peers say of it. */
@@ -50,8 +51,10 @@ struct ClockLook {
     bool witnessed{false};
     //! By this node's clock: the time since the last look that was witnessed, if this one is
     std::chrono::seconds unwitnessed{0};
-    //! By how much enough outbound peers find this node's clock behind theirs, if enough say
+    //! By how much enough outbound peers find this node's clock behind theirs, if enough say:
+    //! the lower of the two middle readings, and the upper
     std::optional<std::chrono::seconds> behind;
+    std::optional<std::chrono::seconds> behind_upper;
 };
 
 enum class ClockVerdict {
@@ -69,7 +72,11 @@ enum class ClockVerdict {
  *  than nothing for a clock that runs ahead. A clock that is as wrong as before says nothing
  *  new: a node whose clock is wrong and stays wrong gives its floors up once, not every time
  *  it connects to a peer. A snapshot that is resumed is behind by its age on top of that,
- *  and so is a clock that is set back. */
+ *  and so is a clock that is set back.
+ *
+ *  Either way it takes more than half of the peers that say: floors are given up for the
+ *  lower middle reading, and the allowance shrinks to the upper one. One peer of two whose
+ *  own clock is slow does not lower the allowance, for the next peer to be found ahead of. */
 [[nodiscard]] ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time,
                                       std::chrono::seconds tolerance, std::chrono::seconds& allowed);
 

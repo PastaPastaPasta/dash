@@ -771,14 +771,25 @@ BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers
     const auto tolerance{300s};
     std::chrono::seconds allowed{0};
     const auto judge = [&](std::chrono::seconds gap, bool witnessed, std::chrono::seconds unwitnessed,
-                           std::optional<std::chrono::seconds> behind) {
-        return pqattest::JudgeClock(ClockLook{gap, witnessed, unwitnessed, behind}, cycle, tolerance, allowed);
+                           std::optional<std::chrono::seconds> behind,
+                           std::optional<std::chrono::seconds> behind_upper = std::nullopt) {
+        return pqattest::JudgeClock(ClockLook{gap, witnessed, unwitnessed, behind, behind_upper ? behind_upper : behind},
+                                    cycle, tolerance, allowed);
     };
     const auto seen = [&](std::chrono::seconds behind) { return judge(5s, true, 5s, behind); };
 
     // A node that runs, with peers and a clock that is right, or wrong within the tolerance
     BOOST_CHECK(seen(2s) == ClockVerdict::KEEP);
     BOOST_CHECK(seen(tolerance) == ClockVerdict::KEEP);
+    BOOST_CHECK(allowed == 0s);
+
+    // One peer of two has a clock of its own that is slow, or says so: the allowance stays, and
+    // a third peer that is right is not found ahead of it
+    BOOST_CHECK(judge(5s, true, 5s, -400s, 0s) == ClockVerdict::KEEP);
+    BOOST_CHECK(allowed == 0s);
+    BOOST_CHECK(seen(0s) == ClockVerdict::KEEP);
+    // Nor do floors go for one of two that says the clock is behind
+    BOOST_CHECK(judge(5s, true, 5s, 0s, 400s) == ClockVerdict::KEEP);
     BOOST_CHECK(allowed == 0s);
 
     // A gap of more than a cycle between two looks, with a witness or without
