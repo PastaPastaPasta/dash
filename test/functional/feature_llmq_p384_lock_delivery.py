@@ -78,10 +78,11 @@ class LLMQP384LockDeliveryTest(DashTestFramework):
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
         self.wait_for_sporks_same()
         self.bump_mocktime(10 * 60 + 1)
-        while node.getblockcount() < EXCLUSIVE_HEIGHT:
+        # (eight blocks on the last one before the exclusive stage: every node is past its cut,
+        # with or without a ChainLock, and the P-384 quorums lock alone)
+        while node.getblockcount() < EXCLUSIVE_HEIGHT + 7:
             self.bump_mocktime(1)
-            tip = self.generate(node, 1)[0]
-        self.wait_for_chainlocked_block_all_nodes(tip)
+            self.generate(node, 1)
         txid = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_instantlock(txid)
         assert_equal(node.getislocks([txid])[0]['scheme'], 'p384tvrf')
@@ -150,6 +151,8 @@ class LLMQP384LockDeliveryTest(DashTestFramework):
             installed(txid)
             asked += h(lock) in honest.asked
         self.log.info(f"  installed five times out of five; the honest peer was asked for the lock in {asked}")
+        # (behind forged locks the genuine one is dropped with them, and comes from the peer that announced it)
+        assert asked >= 3, asked
         # scored for each batch with a lock that failed: gone with the fifth
         attacker.wait_for_disconnect()
 
