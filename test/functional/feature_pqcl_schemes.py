@@ -180,7 +180,7 @@ class PQCLSchemesTest(PQCLTestFramework):
         attested = self.mine_until_attested()
         assert_equal(node0.pqcl("getcert")["scheme"], "mldsa65")
         # The XMSS key has no seat and is not asked: the node that holds it attests with nothing
-        assert_equal(signer.pqcl("listkeys")[0]["attestedHeights"], 0)
+        assert_equal([key["attestedHeights"] for key in signer.pqcl("listkeys") if key["scheme"] == "xmss"], [0])
         while node0.getblockcount() < ENFORCE_HEIGHT:
             self.mine(min(CYCLE, ENFORCE_HEIGHT - node0.getblockcount()))
         attested = self.mine_until_attested()
