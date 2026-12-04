@@ -300,11 +300,17 @@ class LLMQP384HandoverTest(DashTestFramework):
         assert_equal(before_naming_bls[0], 1)
 
         self.log.info("The naming block: BLS locks are taken and bind as ever, and the P-384 quorums sign what holds one")
+        # InstantSend is off on the network when the block comes, and back on some seconds later:
+        # what a node does at the start of the handover it does when InstantSend is on again
+        self.set_spork("SPORK_2_INSTANTSEND_ENABLED", SPORK_OFF, connected)
         naming_time = time.time()
         self.empty_block(connected)
         assert_equal(node.getblockcount(), NAMING)
         blocks[NAMING] = node.getblock(node.getbestblockhash(), 0)
+        # (a node that is told of no block looks where it stands every second)
+        time.sleep(3)
         assert_equal([self.bls_locks(n) for n in connected], ["handover"] * len(connected))
+        self.set_spork("SPORK_2_INSTANTSEND_ENABLED", 0, connected)
         stages = node.getdeploymentinfo()['deployments']['p384tvrf']['stages']
         assert_equal((stages['exclusive_height'], stages['exclusive_height_final']), (E, False))
         assert_equal(only_bls.getblockcount(), NAMING - 1)

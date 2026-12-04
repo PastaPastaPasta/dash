@@ -1033,8 +1033,11 @@ void NetInstantSend::BLSLocksChanged(const bool at_start)
             }
         }
     }
+    // (what follows a change waits until InstantSend is on: a change that comes while it is off,
+    // or while the node rebuilds its chain, is not counted as seen)
+    if (!m_is_manager.IsInstantSendEnabled()) return;
     const llmq::BLSLocks before{m_seen_bls_locks.exchange(now)};
-    if (now == before || !m_is_manager.IsInstantSendEnabled()) return;
+    if (now == before) return;
     LogPrintf("NetInstantSend::%s -- BLS InstantSend locks: %s\n", __func__,
               now == llmq::BLSLocks::BINDING ? "taken" : now == llmq::BLSLocks::HANDOVER ? "taken, the P-384 quorums sign what they lock" : "not taken any more");
 
