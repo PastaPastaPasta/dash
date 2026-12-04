@@ -2,8 +2,11 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <bls/bls_worker.h>
+#include <chain.h>
 #include <chainlock/chainlock.h>
 #include <chainparams.h>
+#include <evo/deterministicmns.h>
 #include <evo/assetlocktx.h>
 #include <evo/cbtx.h>
 #include <evo/mnhftx.h>
@@ -14,6 +17,7 @@
 #include <llmq/net_dkg.h>
 #include <llmq/net_signing.h>
 #include <llmq/params.h>
+#include <llmq/quorums.h>
 #include <llmq/signing.h>
 #include <llmq/signing_shares.h>
 #include <p384/p384.h>
@@ -27,26 +31,67 @@
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <memory>
+#include <numeric>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace {
-//! One quorum of 3 with threshold 2 per process, with a certificate of its members 0 and 1
+//! A quorum per process, with the evaluation of one message by every member and the certificate
+//! of its lowest members
 struct FuzzQuorum {
-    tvrf::Dealing dealing{tvrf::Deal(2, 3)};
-    tvrf::QuorumKey key{dealing.vvec, 3};
+    size_t threshold;
+    size_t size;
+    tvrf::Dealing dealing{tvrf::Deal(threshold, size)};
+    tvrf::QuorumKey key{dealing.vvec, size};
     uint256 msg{uint256::ONE};
     tvrf::MessageContext ctx{msg};
-    tvrf::PartialEval eval{tvrf::Evaluate(dealing.shares[0], key.PublicShare(0), ctx)};
-    tvrf::Certificate cert{*tvrf::BuildCertificate(
-        3, 2, {{0, eval}, {1, tvrf::Evaluate(dealing.shares[1], key.PublicShare(1), ctx)}})};
+    std::vector<tvrf::PartialEval> evals{AllEvals()};
+    tvrf::PartialEval eval{evals[0]};
+    tvrf::Certificate cert{CertificateOf(Lowest())};
+
+    FuzzQuorum(size_t threshold_in, size_t size_in) : threshold{threshold_in}, size{size_in} {}
+
+    //! The certificate of `threshold` distinct members
+    tvrf::Certificate CertificateOf(const std::vector<uint16_t>& signers) const
+    {
+        std::vector<std::pair<uint16_t, tvrf::PartialEval>> signed_by;
+        for (const uint16_t signer : signers) signed_by.emplace_back(signer, evals[signer]);
+        return *tvrf::BuildCertificate(size, threshold, signed_by);
+    }
+
+private:
+    std::vector<tvrf::PartialEval> AllEvals() const
+    {
+        std::vector<tvrf::PartialEval> all;
+        for (size_t member{0}; member < size; ++member) {
+            all.push_back(tvrf::Evaluate(dealing.shares[member], key.PublicShare(member), ctx));
+        }
+        return all;
+    }
+    std::vector<uint16_t> Lowest() const
+    {
+        std::vector<uint16_t> lowest(threshold);
+        std::iota(lowest.begin(), lowest.end(), uint16_t{0});
+        return lowest;
+    }
 };
 
+//! 2 of 3
 const FuzzQuorum& Quorum()
 {
-    static const FuzzQuorum quorum;
+    static const FuzzQuorum quorum{2, 3};
+    return quorum;
+}
+
+//! 45 of 60, the shape of a quorum that signs InstantSend locks
+const FuzzQuorum& LargeQuorum()
+{
+    static const FuzzQuorum quorum{45, 60};
     return quorum;
 }
 
@@ -145,8 +190,8 @@ FUZZ_TARGET(tvrf_partial_eval)
 
 FUZZ_TARGET(tvrf_certificate)
 {
-    const FuzzQuorum& quorum{Quorum()};
     FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const FuzzQuorum& quorum{provider.ConsumeBool() ? LargeQuorum() : Quorum()};
 
     // a valid certificate with one byte changed is not one
     auto mutated{Ser(quorum.cert)};
@@ -168,6 +213,60 @@ FUZZ_TARGET(tvrf_certificate)
         assert(*tvrf::Combine(*cert) == *tvrf::Combine(quorum.cert));
     }
     (void)tvrf::Combine(*cert);
+}
+
+// What consensus asks of a certificate: a quorum takes it exactly if it is a certificate for the
+// verification vector of its commitment and each of its signers is a member the DKG kept
+FUZZ_TARGET(p384_quorum_verify, .init = initialize_p384_chain_params)
+{
+    FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    const FuzzQuorum& fixture{provider.ConsumeBool() ? LargeQuorum() : Quorum()};
+
+    Consensus::LLMQParams params{Consensus::available_llmqs.front()};
+    params.type = Consensus::LLMQType::LLMQ_P384_CHAINLOCKS;
+    params.size = static_cast<int>(fixture.size);
+    params.threshold = static_cast<int>(fixture.threshold);
+    auto qc{std::make_unique<llmq::CFinalCommitment>()};
+    qc->llmqType = params.type;
+    qc->nVersion = llmq::CFinalCommitment::P384_NON_INDEXED_QUORUM_VERSION;
+    qc->p384Vvec = fixture.dealing.vvec;
+    // most members valid, so that a signer set is often one of valid members only
+    std::vector<bool> valid(fixture.size);
+    for (size_t member{0}; member < fixture.size; ++member) valid[member] = provider.ConsumeIntegralInRange<uint8_t>(0, 15) != 0;
+    qc->validMembers = valid;
+    // a quorum can have fewer members than its type has indexes
+    const size_t member_count{provider.ConsumeBool() ? fixture.size : provider.ConsumeIntegralInRange<size_t>(0, fixture.size)};
+    std::vector<CDeterministicMNCPtr> members;
+    for (size_t member{0}; member < member_count; ++member) members.push_back(std::make_shared<const CDeterministicMN>(member));
+    static CBLSWorker worker;
+    static const CBlockIndex base;
+    const llmq::CQuorum quorum{params, worker, std::move(qc), &base, uint256::ONE, members};
+
+    // a certificate of any `threshold` members, as it is or with a byte changed
+    std::vector<uint16_t> signers(fixture.size);
+    std::iota(signers.begin(), signers.end(), uint16_t{0});
+    for (size_t i{0}; i < fixture.threshold; ++i) {
+        std::swap(signers[i], signers[provider.ConsumeIntegralInRange<size_t>(i, fixture.size - 1)]);
+    }
+    signers.resize(fixture.threshold);
+    auto bytes{Ser(fixture.CertificateOf(signers))};
+    if (provider.ConsumeBool()) {
+        bytes[provider.ConsumeIntegralInRange<size_t>(0, bytes.size() - 1)] ^= provider.ConsumeIntegral<uint8_t>();
+    }
+    const auto cert{Parse<tvrf::Certificate>(bytes)};
+    if (!cert) return;
+    const uint256 sign_hash{provider.ConsumeBool() ? fixture.msg : uint256{2}};
+
+    bool expected{tvrf::VerifyCertificate(fixture.key, sign_hash, *cert)};
+    for (const uint16_t signer : cert->SignerIndexes()) {
+        expected = expected && signer < members.size() && signer < valid.size() && valid[signer];
+    }
+    assert(quorum.VerifyP384(sign_hash, *cert) == expected);
+    if (std::ranges::all_of(signers, [&](uint16_t signer) { return signer < members.size() && valid[signer]; }) &&
+        std::ranges::equal(bytes, Ser(fixture.CertificateOf(signers))) && sign_hash == fixture.msg) {
+        // an honest certificate of valid members is always taken
+        assert(expected);
+    }
 }
 
 FUZZ_TARGET(p384_ecdsa)
