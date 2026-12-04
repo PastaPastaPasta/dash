@@ -1190,7 +1190,7 @@ namespace {
 //! What PrepareAttestationKeyUpdate() has returned since this node was started and
 //! SubmitAttestationKeyUpdate() has not completed yet: each as the hash of the transaction
 //! without its authorisation and its input scripts
-Mutex g_prepared_updates_mutex;
+GlobalMutex g_prepared_updates_mutex;
 std::set<uint256> g_prepared_updates GUARDED_BY(g_prepared_updates_mutex);
 
 uint256 PreparedUpdateId(CMutableTransaction tx, CProUpAttTx payload)
