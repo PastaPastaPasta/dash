@@ -129,8 +129,9 @@ private:
     std::map<uint256, PendingCommitment> m_pending GUARDED_BY(m_pending_mutex);
     std::deque<uint256> m_pending_order GUARDED_BY(m_pending_mutex);
     //! Per quorum: the signatures and evaluations of relayed commitments that were verified for
-    //! the first time and passed. See MAX_P384_COMMITMENT_WORK.
-    std::map<std::pair<Consensus::LLMQType, uint256>, P384CommitmentWork> m_p384_work GUARDED_BY(m_pending_mutex);
+    //! the first time and passed. See MAX_P384_COMMITMENT_WORK. Used by the one thread that
+    //! calls VerifyPendingCommitment, and by no other.
+    std::map<std::pair<Consensus::LLMQType, uint256>, P384CommitmentWork> m_p384_work;
 
     // Cache the block in which a commitment was mined. Membership in a
     // particular chain is checked on every call so reorgs need no cache flush.
@@ -213,7 +214,9 @@ public:
      * A relayed commitment is verified only while that keeps the signatures and evaluations
      * verified for its quorum hash, each counted once however often it comes back, at or below
      * MAX_P384_COMMITMENT_WORK times the quorum's size. Whoever has no member's key cannot
-     * make a node count more than one of each per member, so cannot use it up.
+     * make a node count more than one of each per member, so cannot use it up: what was
+     * counted is kept per quorum hash, where no other traffic can push it out.
+     * A commitment that fails takes the others that wait from its peer with it.
      */
     struct VerifiedCommitment {
         NodeId from;

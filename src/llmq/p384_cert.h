@@ -5,6 +5,7 @@
 #ifndef BITCOIN_LLMQ_P384_CERT_H
 #define BITCOIN_LLMQ_P384_CERT_H
 
+#include <saltedhasher.h>
 #include <tvrf/opkey.h>
 #include <tvrf/lazy.h>
 #include <uint256.h>
@@ -79,6 +80,9 @@ struct P384MemberSig {
 struct P384CommitmentWork {
     size_t member_sigs{0};
     size_t evals{0};
+    //! Those checks. What is in here is not verified again and not counted again, whatever the
+    //! memory of verified signatures and evaluations, which every certificate shares, still holds.
+    Uint256HashSet passed;
 };
 
 /**
@@ -93,7 +97,7 @@ struct P384CommitmentWork {
     return VerifyP384MemberSigs({&one, 1}, hash);
 }
 /** How many of them VerifyP384MemberSigs would have to verify. */
-size_t CountUnknownP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash);
+size_t CountUnknownP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash, const P384CommitmentWork* work = nullptr);
 
 /**
  * CheckP384Certificate for the certificate of a final commitment: the evaluations are verified
@@ -104,7 +108,10 @@ size_t CountUnknownP384MemberSigs(Span<const P384MemberSig> sigs, const uint256&
 [[nodiscard]] bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& msg,
                                                    const tvrf::LazyCertificate& cert, P384CommitmentWork* work = nullptr);
 /** How many evaluations VerifyP384CommitmentCertificate would have to verify, given the key's id. */
-size_t CountUnknownP384CommitmentEvals(const uint256& key_id, const uint256& msg, const tvrf::LazyCertificate& cert);
+size_t CountUnknownP384CommitmentEvals(const uint256& key_id, const uint256& msg, const tvrf::LazyCertificate& cert,
+                                       const P384CommitmentWork* work = nullptr);
+/** Drops the memory of verified signatures, evaluations and certificates, as other traffic does in time. For tests. */
+void P384ForgetChecks();
 /** tvrf::QuorumKey::Id() of the key of this vector, without decoding it. */
 uint256 P384QuorumKeyId(const tvrf::LazyPoints& vvec, size_t members);
 

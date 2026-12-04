@@ -105,7 +105,8 @@ public:
      * if the commitment has not the layout of a P-384 commitment of its quorum, or a signer has
      * no P-384 key.
      */
-    std::optional<P384CommitmentWork> UnverifiedP384Work(const llmq::UtilParameters& util_params) const;
+    std::optional<P384CommitmentWork> UnverifiedP384Work(const llmq::UtilParameters& util_params,
+                                                         const P384CommitmentWork* spent = nullptr) const;
     /**
      * Whether every point and scalar of the vector and the certificate of a P-384 commitment
      * is a valid encoding. They are read as bytes, and verifying the signatures decodes them;

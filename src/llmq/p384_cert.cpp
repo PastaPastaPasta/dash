@@ -15,6 +15,7 @@
 #include <atomic>
 #include <optional>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -33,7 +34,10 @@ struct PublicShares {
     Mutex mutex;
     std::vector<std::optional<p384::Point>> shares GUARDED_BY(mutex);
 };
-Uint256LruHashMap<std::shared_ptr<PublicShares>, 64> g_public_shares GUARDED_BY(g_remembered_mutex);
+//! (for more keys than the quorums that sign at one time on any network: the first evaluation
+//! of what a peer sends is checked against a share, which costs a multiplication per coefficient
+//! to derive, and is not to be derived again for each peer)
+Uint256LruHashMap<std::shared_ptr<PublicShares>, 512> g_public_shares GUARDED_BY(g_remembered_mutex);
 
 uint256 CertificateCheckId(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::LazyCertificate& cert)
 {
@@ -50,13 +54,14 @@ uint256 EvalCheckId(const uint256& key_id, const uint256& msg, uint16_t member, 
     return (HashWriter{} << std::string{"p384-eval"} << key_id << msg << member << eval).GetHash();
 }
 
-//! The positions of `ids` that `remembered` does not hold
+//! The positions of `ids` that neither `remembered` nor `work` holds
 template <typename Cache>
-std::vector<size_t> Unknown(Cache& remembered, Span<const uint256> ids) EXCLUSIVE_LOCKS_REQUIRED(g_remembered_mutex)
+std::vector<size_t> Unknown(Cache& remembered, Span<const uint256> ids, const P384CommitmentWork* work)
+    EXCLUSIVE_LOCKS_REQUIRED(g_remembered_mutex)
 {
     std::vector<size_t> unknown;
     for (size_t i{0}; i < ids.size(); ++i) {
-        if (!remembered.exists(ids[i])) unknown.push_back(i);
+        if (!remembered.exists(ids[i]) && (work == nullptr || work->passed.count(ids[i]) == 0)) unknown.push_back(i);
     }
     return unknown;
 }
@@ -97,10 +102,15 @@ bool P384CheckAll(size_t count, const std::function<bool(size_t i, size_t thread
     // A check is a few milliseconds of work: a thread is worth starting for two of them
     std::vector<std::thread> helpers;
     for (size_t thread{1}; thread < std::min(count / 2, P384_CHECK_THREADS); ++thread) {
-        helpers.emplace_back([&run, thread] {
-            util::ThreadRename("p384-check");
-            run(thread);
-        });
+        try {
+            helpers.emplace_back([&run, thread] {
+                util::ThreadRename("p384-check");
+                run(thread);
+            });
+        } catch (const std::system_error&) {
+            // No thread to be had: the ones there are do the work
+            break;
+        }
     }
     run(0);
     for (auto& helper : helpers) helper.join();
@@ -148,12 +158,14 @@ bool VerifyP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash, P
     std::vector<uint256> ids;
     ids.reserve(sigs.size());
     for (const auto& member_sig : sigs) ids.push_back(MemberSigCheckId(member_sig, hash));
-    const auto unknown{WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_member_sigs, ids))};
+    const auto unknown{WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_member_sigs, ids, work))};
     std::atomic<size_t> verified{0};
     const bool passed{P384CheckAll(unknown.size(), [&](size_t i, size_t) {
         const auto& member_sig{sigs[unknown[i]]};
         if (!tvrf::VerifyEcdsa(member_sig.pubkey, hash, member_sig.sig)) return false;
-        WITH_LOCK(g_remembered_mutex, g_remembered_member_sigs.insert(ids[unknown[i]], true));
+        LOCK(g_remembered_mutex);
+        g_remembered_member_sigs.insert(ids[unknown[i]], true);
+        if (work != nullptr) work->passed.insert(ids[unknown[i]]);
         ++verified;
         return true;
     })};
@@ -161,12 +173,12 @@ bool VerifyP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash, P
     return passed;
 }
 
-size_t CountUnknownP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash)
+size_t CountUnknownP384MemberSigs(Span<const P384MemberSig> sigs, const uint256& hash, const P384CommitmentWork* work)
 {
     std::vector<uint256> ids;
     ids.reserve(sigs.size());
     for (const auto& member_sig : sigs) ids.push_back(MemberSigCheckId(member_sig, hash));
-    return WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_member_sigs, ids).size());
+    return WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_member_sigs, ids, work).size());
 }
 
 bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::LazyCertificate& cert,
@@ -177,7 +189,7 @@ bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& 
     std::vector<uint256> ids;
     ids.reserve(members.size());
     for (size_t i{0}; i < members.size(); ++i) ids.push_back(EvalCheckId(key.Id(), msg, members[i], cert.EvalBytes(i)));
-    const auto unknown{WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_evals, ids))};
+    const auto unknown{WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_evals, ids, work))};
     // (a context is not for several threads)
     std::array<std::optional<tvrf::MessageContext>, P384_CHECK_THREADS> contexts;
     std::atomic<size_t> verified{0};
@@ -187,7 +199,9 @@ bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& 
         auto& ctx{contexts[thread]};
         if (!ctx) ctx.emplace(msg);
         if (!eval || !tvrf::VerifyPartial(P384PublicShare(key, members[position]), *ctx, *eval)) return false;
-        WITH_LOCK(g_remembered_mutex, g_remembered_evals.insert(ids[position], true));
+        LOCK(g_remembered_mutex);
+        g_remembered_evals.insert(ids[position], true);
+        if (work != nullptr) work->passed.insert(ids[position]);
         ++verified;
         return true;
     })};
@@ -195,13 +209,22 @@ bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& 
     return passed;
 }
 
-size_t CountUnknownP384CommitmentEvals(const uint256& key_id, const uint256& msg, const tvrf::LazyCertificate& cert)
+size_t CountUnknownP384CommitmentEvals(const uint256& key_id, const uint256& msg, const tvrf::LazyCertificate& cert,
+                                       const P384CommitmentWork* work)
 {
     const auto members{cert.SignerIndexes()};
     std::vector<uint256> ids;
     ids.reserve(members.size());
     for (size_t i{0}; i < members.size(); ++i) ids.push_back(EvalCheckId(key_id, msg, members[i], cert.EvalBytes(i)));
-    return WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_evals, ids).size());
+    return WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_evals, ids, work).size());
+}
+
+void P384ForgetChecks()
+{
+    LOCK(g_remembered_mutex);
+    g_remembered.clear();
+    g_remembered_member_sigs.clear();
+    g_remembered_evals.clear();
 }
 
 uint256 P384QuorumKeyId(const tvrf::LazyPoints& vvec, size_t members)

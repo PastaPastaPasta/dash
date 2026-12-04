@@ -140,15 +140,17 @@ std::optional<std::vector<P384MemberSig>> CFinalCommitment::P384SignerSigs(const
     return sigs;
 }
 
-std::optional<P384CommitmentWork> CFinalCommitment::UnverifiedP384Work(const llmq::UtilParameters& util_params) const
+std::optional<P384CommitmentWork> CFinalCommitment::UnverifiedP384Work(const llmq::UtilParameters& util_params,
+                                                                       const P384CommitmentWork* spent) const
 {
     if (!HasP384Layout(util_params)) return std::nullopt;
     const auto sigs{P384SignerSigs(util_params)};
     if (!sigs) return std::nullopt;
     const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec.PointBytes(0), quorumVvecHash)};
     return P384CommitmentWork{
-        .member_sigs = CountUnknownP384MemberSigs(*sigs, commitment_hash),
-        .evals = CountUnknownP384CommitmentEvals(P384QuorumKeyId(p384Vvec, signers.size()), commitment_hash, p384QuorumCert),
+        .member_sigs = CountUnknownP384MemberSigs(*sigs, commitment_hash, spent),
+        .evals = CountUnknownP384CommitmentEvals(P384QuorumKeyId(p384Vvec, signers.size()), commitment_hash, p384QuorumCert, spent),
+        .passed = {},
     };
 }
 

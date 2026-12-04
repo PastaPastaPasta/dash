@@ -753,6 +753,20 @@ BOOST_AUTO_TEST_CASE(commitment_variants_cost_each_check_once)
     }
     BOOST_CHECK_EQUAL(work.evals, members);
     BOOST_CHECK_EQUAL(work.member_sigs, members);
+    // What was counted for the quorum stays counted when the memory that all certificates share
+    // has lost it to other traffic: it is neither verified nor counted a second time
+    llmq::P384ForgetChecks();
+    {
+        const auto cert{cert_of(0, evals)};
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, cert), threshold);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, cert, &work), 0U);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384MemberSigs(sigs, msg), members);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384MemberSigs(sigs, msg, &work), 0U);
+        BOOST_CHECK(llmq::VerifyP384MemberSigs(sigs, msg, &work));
+        BOOST_CHECK(llmq::VerifyP384CommitmentCertificate(key, msg, cert, &work));
+        BOOST_CHECK_EQUAL(work.evals, members);
+        BOOST_CHECK_EQUAL(work.member_sigs, members);
+    }
     // so the watcher never comes near what a quorum's relayed commitments may cost, and the
     // commitment of an honest aggregator, made of the same parts, is verified whenever it comes
     BOOST_CHECK(llmq::CQuorumBlockProcessor::CanAffordP384Work(work, {}, members));
@@ -764,13 +778,13 @@ BOOST_AUTO_TEST_CASE(commitment_variants_cost_each_check_once)
         auto bad_evals{evals};
         bad_evals[2] = tvrf::Evaluate(dealing.shares[3], key.PublicShare(3), ctx);
         const auto bad_cert{cert_of(0, bad_evals)};
-        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, bad_cert), 1U);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, bad_cert, &work), 1U);
         BOOST_CHECK(!llmq::VerifyP384CommitmentCertificate(key, msg, bad_cert, &work));
-        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, bad_cert), 1U);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, bad_cert, &work), 1U);
         auto bad_sigs{sigs};
         bad_sigs[4].sig = tvrf::SignEcdsa(seckeys[5], msg);
         BOOST_CHECK(!llmq::VerifyP384MemberSigs(bad_sigs, msg, &work));
-        BOOST_CHECK_EQUAL(llmq::CountUnknownP384MemberSigs(bad_sigs, msg), 1U);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384MemberSigs(bad_sigs, msg, &work), 1U);
         BOOST_CHECK_EQUAL(work.evals, before.evals);
         BOOST_CHECK_EQUAL(work.member_sigs, before.member_sigs);
         // under another message, quorum key or member an evaluation is another check
@@ -790,8 +804,8 @@ BOOST_AUTO_TEST_CASE(commitment_variants_cost_each_check_once)
             signed_again[i].sig = tvrf::SignEcdsa(seckeys[i], msg);
         }
         const auto cert{cert_of(0, again)};
-        const llmq::P384CommitmentWork unverified{llmq::CountUnknownP384MemberSigs(signed_again, msg),
-                                                  llmq::CountUnknownP384CommitmentEvals(key_id, msg, cert)};
+        const llmq::P384CommitmentWork unverified{llmq::CountUnknownP384MemberSigs(signed_again, msg, &work),
+                                                  llmq::CountUnknownP384CommitmentEvals(key_id, msg, cert, &work), {}};
         BOOST_CHECK_EQUAL(unverified.evals, threshold);
         BOOST_CHECK_EQUAL(unverified.member_sigs, threshold);
         if (!llmq::CQuorumBlockProcessor::CanAffordP384Work(work, unverified, members)) break;
