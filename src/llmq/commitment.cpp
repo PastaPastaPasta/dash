@@ -166,7 +166,7 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
     // The members and their operator keys follow from quorumHash, so the result depends only on
     // the commitment's bytes. A commitment is checked when relayed, when mined and when connected.
     const uint256 check_id{(HashWriter{} << std::string{"p384-commitment"} << *this).GetHash()};
-    return P384CheckOnce(check_id, [&] {
+    return P384CheckCommitmentOnce(check_id, [&] {
         const uint256 commitment_hash{BuildP384CommitmentHash(llmqType, quorumHash, validMembers, p384Vvec.PointBytes(0), quorumVvecHash)};
         const auto sigs{P384SignerSigs(util_params)};
         if (!sigs || !VerifyP384MemberSigs(*sigs, commitment_hash, work)) {
@@ -186,7 +186,7 @@ bool CFinalCommitment::VerifyP384Signatures(const llmq::UtilParameters& util_par
 bool CFinalCommitment::P384FormsDecode() const
 {
     const uint256 check_id{(HashWriter{} << std::string{"p384-commitment-forms"} << p384Vvec << p384QuorumCert).GetHash()};
-    return P384CheckOnce(check_id, [&] { return p384Vvec.Decode().has_value() && p384QuorumCert.Decode().has_value(); });
+    return P384CheckCommitmentOnce(check_id, [&] { return p384Vvec.Decode().has_value() && p384QuorumCert.Decode().has_value(); });
 }
 
 bool CFinalCommitment::Verify(const llmq::UtilParameters& util_params, const std::optional<BLSScheme> sig_scheme,

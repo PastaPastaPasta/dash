@@ -27,6 +27,11 @@ Uint256LruHashMap<bool, 4096> g_remembered GUARDED_BY(g_remembered_mutex);
 Uint256LruHashMap<bool, 8192> g_remembered_member_sigs GUARDED_BY(g_remembered_mutex);
 //! Single evaluations that verified: those of the certificates of some tens of the largest quorums
 Uint256LruHashMap<bool, 16384> g_remembered_evals GUARDED_BY(g_remembered_mutex);
+//! What verified of final commitments, in memories of its own: a commitment is verified when
+//! it is relayed and again in its block some blocks later, and the certificates of the traffic
+//! in between must not push it out (a block is connected under cs_main).
+Uint256LruHashMap<bool, 1024> g_remembered_commitments GUARDED_BY(g_remembered_mutex);
+Uint256LruHashMap<bool, 16384> g_remembered_commitment_evals GUARDED_BY(g_remembered_mutex);
 Uint256LruHashMap<std::shared_ptr<const tvrf::QuorumKey>, 64> g_quorum_keys GUARDED_BY(g_remembered_mutex);
 
 //! The public shares of a quorum key that have been derived
@@ -117,11 +122,11 @@ bool P384CheckAll(size_t count, const std::function<bool(size_t i, size_t thread
     return passed;
 }
 
-bool P384CheckOnce(const uint256& check_id, const std::function<bool()>& verify)
+bool P384CheckCommitmentOnce(const uint256& check_id, const std::function<bool()>& verify)
 {
-    if (WITH_LOCK(g_remembered_mutex, return g_remembered.exists(check_id))) return true;
+    if (WITH_LOCK(g_remembered_mutex, return g_remembered_commitments.exists(check_id))) return true;
     if (!verify()) return false;
-    WITH_LOCK(g_remembered_mutex, g_remembered.insert(check_id, true));
+    WITH_LOCK(g_remembered_mutex, g_remembered_commitments.insert(check_id, true));
     return true;
 }
 
@@ -189,7 +194,7 @@ bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& 
     std::vector<uint256> ids;
     ids.reserve(members.size());
     for (size_t i{0}; i < members.size(); ++i) ids.push_back(EvalCheckId(key.Id(), msg, members[i], cert.EvalBytes(i)));
-    const auto unknown{WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_evals, ids, work))};
+    const auto unknown{WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_commitment_evals, ids, work))};
     // (a context is not for several threads)
     std::array<std::optional<tvrf::MessageContext>, P384_CHECK_THREADS> contexts;
     std::atomic<size_t> verified{0};
@@ -200,7 +205,7 @@ bool VerifyP384CommitmentCertificate(const tvrf::QuorumKey& key, const uint256& 
         if (!ctx) ctx.emplace(msg);
         if (!eval || !tvrf::VerifyPartial(P384PublicShare(key, members[position]), *ctx, *eval)) return false;
         LOCK(g_remembered_mutex);
-        g_remembered_evals.insert(ids[position], true);
+        g_remembered_commitment_evals.insert(ids[position], true);
         if (work != nullptr) work->passed.insert(ids[position]);
         ++verified;
         return true;
@@ -216,14 +221,22 @@ size_t CountUnknownP384CommitmentEvals(const uint256& key_id, const uint256& msg
     std::vector<uint256> ids;
     ids.reserve(members.size());
     for (size_t i{0}; i < members.size(); ++i) ids.push_back(EvalCheckId(key_id, msg, members[i], cert.EvalBytes(i)));
-    return WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_evals, ids, work).size());
+    return WITH_LOCK(g_remembered_mutex, return Unknown(g_remembered_commitment_evals, ids, work).size());
 }
 
 void P384ForgetChecks()
 {
+    P384ForgetCertificateChecks();
+    LOCK(g_remembered_mutex);
+    g_remembered_member_sigs.clear();
+    g_remembered_commitments.clear();
+    g_remembered_commitment_evals.clear();
+}
+
+void P384ForgetCertificateChecks()
+{
     LOCK(g_remembered_mutex);
     g_remembered.clear();
-    g_remembered_member_sigs.clear();
     g_remembered_evals.clear();
 }
 

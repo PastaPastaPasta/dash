@@ -663,8 +663,11 @@ BOOST_AUTO_TEST_CASE(verified_certificates_are_remembered)
     BOOST_CHECK(!llmq::VerifyP384Certificate(quorum.key, quorum.msg, bad));
     BOOST_CHECK(llmq::VerifyP384Certificate(quorum.key, quorum.msg, cert));
     BOOST_CHECK(llmq::VerifyP384Certificate(quorum.key, quorum.msg, cert));
-    // the evaluations are remembered one by one: the certificates of other signer sets have
-    // nothing new to verify where they share one
+    // The evaluations of a final commitment's certificate are remembered one by one, so that
+    // the certificates of other signer sets have nothing new to verify where they share one.
+    // In a memory of their own: other certificates neither fill it nor empty it.
+    BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(quorum.key.Id(), quorum.msg, cert), 2U);
+    BOOST_CHECK(llmq::VerifyP384CommitmentCertificate(quorum.key, quorum.msg, cert));
     BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(quorum.key.Id(), quorum.msg, cert), 0U);
     BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(quorum.key.Id(), quorum.msg, quorum.Cert(1, 2)), 2U);
     // (a member's evaluation is made with fresh randomness each time)
@@ -753,8 +756,28 @@ BOOST_AUTO_TEST_CASE(commitment_variants_cost_each_check_once)
     }
     BOOST_CHECK_EQUAL(work.evals, members);
     BOOST_CHECK_EQUAL(work.member_sigs, members);
-    // What was counted for the quorum stays counted when the memory that all certificates share
-    // has lost it to other traffic: it is neither verified nor counted a second time
+    // Between a commitment's relay and its block the certificates of other traffic go through
+    // the memories they share. What was verified for the commitment is not in those: the block
+    // costs nothing, with no record of the quorum's work at hand (block validation has none)
+    llmq::P384ForgetCertificateChecks();
+    {
+        llmq::P384CommitmentWork in_block;
+        const auto cert{cert_of(0, evals)};
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384CommitmentEvals(key_id, msg, cert), 0U);
+        BOOST_CHECK_EQUAL(llmq::CountUnknownP384MemberSigs(sigs, msg), 0U);
+        BOOST_CHECK(llmq::VerifyP384MemberSigs(sigs, msg, &in_block));
+        BOOST_CHECK(llmq::VerifyP384CommitmentCertificate(key, msg, cert, &in_block));
+        BOOST_CHECK_EQUAL(in_block.evals, 0U);
+        BOOST_CHECK_EQUAL(in_block.member_sigs, 0U);
+        int verified{0};
+        const uint256 check_id{GetRandHash()};
+        BOOST_CHECK(llmq::P384CheckCommitmentOnce(check_id, [&] { ++verified; return true; }));
+        llmq::P384ForgetCertificateChecks();
+        BOOST_CHECK(llmq::P384CheckCommitmentOnce(check_id, [&] { ++verified; return true; }));
+        BOOST_CHECK_EQUAL(verified, 1);
+    }
+    // What was counted for the quorum stays counted when every memory has lost it: it is
+    // neither verified nor counted a second time
     llmq::P384ForgetChecks();
     {
         const auto cert{cert_of(0, evals)};

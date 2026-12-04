@@ -43,12 +43,15 @@ enum class P384CertVerdict : uint8_t {
 [[nodiscard]] bool VerifyP384Certificate(const tvrf::QuorumKey& key, const uint256& msg, const tvrf::LazyCertificate& cert);
 
 /**
- * The same memory for other P-384 checks whose result depends only on the data hashed into
- * `check_id`: runs `verify` unless a check with this id has passed before, and remembers a
- * pass. Block validation trusts this memory, so nothing records a result in it except the
- * check itself; a caller that built an object goes through here like one that received it.
+ * A memory of the same kind for the checks of a final commitment whose result depends only on
+ * the data hashed into `check_id`: runs `verify` unless a check with this id has passed before,
+ * and remembers a pass. Block validation trusts this memory, so nothing records a result in it
+ * except the check itself; a caller that built an object goes through here like one that
+ * received it. It is a memory of its own, as the one of a commitment's evaluations is: what a
+ * node verified when the commitment was relayed is still known when its block is connected,
+ * whatever number of certificates were verified in between.
  */
-[[nodiscard]] bool P384CheckOnce(const uint256& check_id, const std::function<bool()>& verify);
+[[nodiscard]] bool P384CheckCommitmentOnce(const uint256& check_id, const std::function<bool()>& verify);
 
 /**
  * Run check(i) for every i below `count`: the first one alone, the others on up to
@@ -110,8 +113,10 @@ size_t CountUnknownP384MemberSigs(Span<const P384MemberSig> sigs, const uint256&
 /** How many evaluations VerifyP384CommitmentCertificate would have to verify, given the key's id. */
 size_t CountUnknownP384CommitmentEvals(const uint256& key_id, const uint256& msg, const tvrf::LazyCertificate& cert,
                                        const P384CommitmentWork* work = nullptr);
-/** Drops the memory of verified signatures, evaluations and certificates, as other traffic does in time. For tests. */
+/** Drops every memory of verified signatures, evaluations, certificates and commitments. For tests. */
 void P384ForgetChecks();
+/** Drops the memories that the certificates of ordinary traffic fill and empty, as that traffic does in time. For tests. */
+void P384ForgetCertificateChecks();
 /** tvrf::QuorumKey::Id() of the key of this vector, without decoding it. */
 uint256 P384QuorumKeyId(const tvrf::LazyPoints& vvec, size_t members);
 
