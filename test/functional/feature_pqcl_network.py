@@ -43,6 +43,7 @@ from test_framework.messages import (
     ser_uint256,
     tx_from_hex,
 )
+from test_framework.authproxy import JSONRPCException
 from test_framework.key import ORDER as SECP256K1_ORDER
 from test_framework.p2p import P2PInterface
 from test_framework.pqcl import PQCLTestFramework, ZERO_SIG
@@ -186,6 +187,29 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert relayer.is_connected
         node.disconnect_p2ps()
 
+    def reconnect_dropped(self, dropped, others):
+        """A node drops a masternode whose operator key changed or that left the list when its
+        scheduler gets to the block that says so, which may be after the test went on. Let each
+        of `others` get there, cut what is left of its connections with the nodes `dropped`, and
+        connect again: a connection made now is one that stays."""
+        def named(peer, indices):
+            return any(f"(testnode{index})" in peer["subver"] for index in indices)
+        for other in others:
+            node = self.nodes[other]
+            node.syncwithvalidationinterfacequeue()
+            for peer in node.getpeerinfo():
+                if named(peer, dropped):
+                    try:
+                        node.disconnectnode(nodeid=peer["id"])
+                    except JSONRPCException:
+                        pass
+            self.wait_until(lambda: not any(named(peer, dropped) for peer in node.getpeerinfo()))
+        for index in dropped:
+            node = self.nodes[index]
+            self.wait_until(lambda: not any(named(peer, others) for peer in node.getpeerinfo()))
+            for other in others:
+                self.connect_running(index, other)
+
     def with_broken_signatures(self, node, tx_hex, registration, authorization):
         tx = tx_from_hex(tx_hex)
         payload = bytearray(tx.vExtraPayload)
@@ -229,7 +253,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         # pending key change is refused by the mempool
         for _ in range(60):
             node0.sendtoaddress(self.fee_addr, 1)
-        self.mine(1)
+        # Mined now, and not ten minutes later in a block some scenario wants ChainLocked
+        self.mine_transactions()
         node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
         node0.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.wait_for_sporks_same()
@@ -563,6 +588,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.start_node(victim.nodeIdx, extra_args=self.extra_args[victim.nodeIdx])
         force_finish_mnsync(victim.get_node(self))
         for other in (0, plain.index):
+            # Not before the node has dropped what the block told it to drop
+            self.nodes[other].syncwithvalidationinterfacequeue()
             self.connect_running(victim.nodeIdx, other)
         self.sync_blocks()
         self.log.info("A signer whose journal is older than its registration signs it again, and nothing is used twice")
@@ -827,9 +854,9 @@ class PQCLNetworkTest(PQCLTestFramework):
         # attests is the key in the keystore.
         dropped = {mn.nodeIdx for mn in (revoked, reassigned, departed)}
         self.mine_transactions(nodes=[n for n in self.nodes if n.index not in dropped])
-        for mn in holders:
-            for other in (0, plain.index):
-                self.ensure_connected(mn.nodeIdx, other)
+        self.reconnect_dropped(dropped, (0, plain.index))
+        for other in (0, plain.index):
+            self.ensure_connected(serviced.nodeIdx, other)
         self.sync_blocks()
 
         states = {mn.proTxHash: node0.protx("info", mn.proTxHash)["state"] for mn in (revoked, serviced, reassigned)}

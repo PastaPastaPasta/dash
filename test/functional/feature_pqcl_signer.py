@@ -124,7 +124,7 @@ class PQCLSignerTest(PQCLTestFramework):
         self.fee_addr = node0.getnewaddress()
         for _ in range(8):
             node0.sendtoaddress(self.fee_addr, 1)
-        self.mine(1)
+        self.mine_transactions()
         node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
         node0.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.wait_for_sporks_same()

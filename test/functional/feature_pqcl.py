@@ -134,7 +134,7 @@ class PQCLTest(PQCLTestFramework):
         self.fee_addr = node0.getnewaddress()
         for _ in range(8):
             node0.sendtoaddress(self.fee_addr, 1)
-        self.mine(1)
+        self.mine_transactions()
 
         self.log.info("Before activation: BLS ChainLocks, and no attestation keys")
         node0.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
