@@ -38,7 +38,7 @@ import time
 from test_framework.messages import hash256, msg_generic, ser_compact_size, ser_string, tx_from_hex
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
-from test_framework.util import assert_equal, softfork_active
+from test_framework.util import assert_equal, force_finish_mnsync, softfork_active
 
 ACTIVATION_HEIGHT = 200
 DKG_DELAY = 8
@@ -134,6 +134,13 @@ class LLMQP384HandoverTest(DashTestFramework):
         self.wait_until(has_transaction, timeout=30)
         return peer
 
+    def known_block(self, node, block_hash):
+        try:
+            node.getblockheader(block_hash)
+            return True
+        except Exception:
+            return False
+
     def known(self, node, txid):
         try:
             node.getrawtransaction(txid)
@@ -176,6 +183,32 @@ class LLMQP384HandoverTest(DashTestFramework):
         for i in indexes:
             self.nodes[i].disconnect_p2ps()
             self.connect_nodes(i, 0)
+            # A node that was without peers for long has started its sync again, and until
+            # that is done it does not look at the transactions of the blocks it connects
+            force_finish_mnsync(self.nodes[i])
+
+    def killed_while_connecting(self, index, connect, connected, check, back=None, rounds=3):
+        """The node is killed right after it was given a block, several times over: after each
+        start it holds what a node at its tip holds. `connect` gives it the block, `connected`
+        says whether its tip is that block, `check` looks at it there, and `back` takes the block
+        away again for the next round."""
+        victim = self.nodes[index]
+        # (A node that has never been stopped has written neither its chain state nor the sporks
+        # it was sent, and has none to come back to, on any build.)
+        self.restart_node(index)
+        force_finish_mnsync(victim)
+        for attempt in range(rounds):
+            connect(attempt)
+            victim.kill_process()
+            self.start_node(index)
+            force_finish_mnsync(victim)
+            if not connected():
+                # it went down before the block was written, or connects it again now
+                connect(attempt)
+            self.wait_until(connected, timeout=30)
+            check()
+            if back is not None and attempt + 1 < rounds:
+                back()
 
     # ---- the test ----
 
@@ -283,6 +316,27 @@ class LLMQP384HandoverTest(DashTestFramework):
             assert_equal(self.bls_locks(behind), "binding")
             self.offer(behind, between, between_lock)
             self.wait_until(lambda: self.scheme(behind, between) == 'p384tvrf', timeout=30)
+            if behind is three_behind:
+                self.log.info("  one of them is killed while it connects the naming block, three times over")
+                naming_hash = node.getblockhash(NAMING)
+
+                def connect_naming(attempt):
+                    if attempt == 0 or naming_hash not in [t['hash'] for t in behind.getchaintips()]:
+                        behind.submitblock(blocks[NAMING])
+                    else:
+                        behind.reconsiderblock(naming_hash)
+
+                def at_naming():
+                    assert_equal(self.bls_locks(behind), "handover")
+                    assert_equal((self.scheme(behind, between), self.scheme(behind, deep)), ('p384tvrf', 'bls'))
+
+                def before_naming():
+                    behind.invalidateblock(naming_hash)
+                    assert_equal((behind.getblockcount(), self.bls_locks(behind)), (NAMING - 1, "binding"))
+                    assert_equal((self.scheme(behind, between), self.scheme(behind, deep)), ('p384tvrf', 'bls'))
+                self.killed_while_connecting(2, connect_naming, lambda: behind.getbestblockhash() == naming_hash, at_naming, before_naming)
+                behind.disconnect_p2ps()
+                tip = NAMING
             for height in range(tip + 1, node.getblockcount() + 1):
                 assert_equal(behind.submitblock(blocks[height]), None)
             assert_equal(behind.getbestblockhash(), node.getbestblockhash())
@@ -339,7 +393,42 @@ class LLMQP384HandoverTest(DashTestFramework):
         assert_equal(status(holder, competing[0]), 'invalid')
 
         self.log.info("  with the network's E - 1 that lock is gone, as on a node that was past E - 1 when it was made, and the block that was refused for it is a block like any other")
-        assert_equal(holder.submitblock(withheld[0]), None)
+        self.log.info("  (the node is killed while it connects that block, three times over)")
+
+        def connect_last(attempt):
+            if attempt == 0 or last not in [t['hash'] for t in holder.getchaintips()]:
+                holder.submitblock(withheld[0])
+            else:
+                holder.reconsiderblock(last)
+
+        def at_a_last_block():
+            # (A node that starts has no failed blocks and does not hold blocks to locks until it
+            # is synced, with or without this deployment: it comes up on either of the two blocks.)
+            return holder.getblockcount() == E - 1
+
+        def past_the_handover():
+            assert_equal(self.bls_locks(holder), "retired")
+            assert_equal(self.scheme(holder, other), None)
+            self.wait_until(lambda: status(holder, competing[0]) in ('valid-fork', 'valid-headers', 'active'), timeout=20)
+
+        def before_the_last_block():
+            for block_hash in (last, competing[0]):
+                # (a block that it was given just before it was killed may be unknown to it)
+                if self.known_block(holder, block_hash):
+                    holder.invalidateblock(block_hash)
+            assert_equal((holder.getblockcount(), self.bls_locks(holder)), (E - 2, "handover"))
+            # the lock comes again, and the competing block is refused for it again
+            self.offer(holder, other, self.bls_lock_bytes(other, other_lock))
+            self.wait_until(lambda: self.scheme(holder, other) == 'bls', timeout=30)
+            holder.disconnect_p2ps()
+            holder.reconsiderblock(competing[0])
+            assert_equal((holder.getblockcount(), status(holder, competing[0])), (E - 2, 'invalid'))
+        self.killed_while_connecting(1, connect_last, at_a_last_block, past_the_handover, before_the_last_block)
+        if holder.getbestblockhash() != last:
+            # back on the network's block, with the other one as good as it
+            if not self.known_block(holder, last):
+                holder.submitblock(withheld[0])
+            holder.preciousblock(last)
         assert_equal(holder.getbestblockhash(), last)
         assert_equal(self.bls_locks(holder), "retired")
         self.wait_until(lambda: status(holder, competing[0]) in ('valid-fork', 'valid-headers'), timeout=20)

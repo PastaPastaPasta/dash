@@ -128,6 +128,10 @@ public:
      */
     bool IsHandoverLock(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     //! The height that was named has been withdrawn: the locks are ordinary locks
+    //! The blocks that were refused for a BLS lock while the locks of that scheme are about
+    //! to stop binding: kept with the locks, so that a restart does not leave them failed
+    void WriteRefusedBlocks(const std::vector<uint256>& block_hashes) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    std::vector<uint256> ReadRefusedBlocks() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     void ClearHandoverLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     //! Removes those locks, and returns their transactions
     std::vector<uint256> RemoveHandoverLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_db);

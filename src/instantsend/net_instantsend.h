@@ -67,7 +67,7 @@ public:
     }
     void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override;
 
-    void Start() override;
+    void Start() override EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     void Stop() override;
     void Interrupt() override { workInterrupt(); };
 
@@ -125,6 +125,10 @@ private:
      * what follows each change.
      */
     void BLSLocksChanged() EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    //! The blocks that were refused for a BLS lock are blocks like any other once those locks
+    //! bind nothing: called by the work thread
+    void ReconsiderRefusedBlocks();
+    std::atomic<bool> m_reconsider_refused{false};
     //! A transaction that holds a BLS lock is to get the lock of the P-384 quorum. Only a masternode signs.
     void QueueRelock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     /**

@@ -578,6 +578,7 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, co
 void NetInstantSend::WorkThreadMain()
 {
     while (!workInterrupt) {
+        ReconsiderRefusedBlocks();
         bool fMoreWork = [&]() -> bool {
             if (!m_is_manager.IsInstantSendEnabled()) return false;
 
@@ -755,21 +756,27 @@ void NetInstantSend::BLSLocksChanged()
     }
     LogPrintf("NetInstantSend::%s -- %d transactions hold a BLS lock and no P-384 one\n", __func__, count);
 
-    if (now == llmq::BLSLocks::RETIRED) {
-        bool reset{false};
-        for (const uint256& block_hash : m_is_manager.TakeRefusedForBLSLock()) {
-            LOCK(::cs_main);
-            if (CBlockIndex* const pindex{m_chainman.ActiveChainstate().m_blockman.LookupBlockIndex(block_hash)}; pindex != nullptr) {
-                LogPrintf("NetInstantSend::%s -- block %s was refused for a BLS lock, which binds nothing any more\n", __func__, block_hash.ToString());
-                m_chainman.ActiveChainstate().ReconsiderRefusedBlock(pindex);
-                reset = true;
-            }
+    // (looked at by the work thread: this is the thread of the validation callbacks, and making
+    // a block the tip waits for that thread's queue)
+    if (now == llmq::BLSLocks::RETIRED) m_reconsider_refused = true;
+}
+
+void NetInstantSend::ReconsiderRefusedBlocks()
+{
+    if (!m_reconsider_refused.exchange(false)) return;
+    bool reset{false};
+    for (const uint256& block_hash : m_is_manager.TakeRefusedForBLSLock()) {
+        LOCK(::cs_main);
+        if (CBlockIndex* const pindex{m_chainman.ActiveChainstate().m_blockman.LookupBlockIndex(block_hash)}; pindex != nullptr) {
+            LogPrintf("NetInstantSend::%s -- block %s was refused for a BLS lock, which binds nothing any more\n", __func__, block_hash.ToString());
+            m_chainman.ActiveChainstate().ReconsiderRefusedBlock(pindex);
+            reset = true;
         }
-        if (reset) {
-            BlockValidationState state;
-            if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
-                LogPrintf("NetInstantSend::%s -- ActivateBestChain failed: %s\n", __func__, state.ToString());
-            }
+    }
+    if (reset) {
+        BlockValidationState state;
+        if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
+            LogPrintf("NetInstantSend::%s -- ActivateBestChain failed: %s\n", __func__, state.ToString());
         }
     }
 }

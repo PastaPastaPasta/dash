@@ -17,6 +17,7 @@ static constexpr std::string_view DB_ISLOCK_BY_HASH{"is_i"};
 static constexpr std::string_view DB_MINED_BY_HEIGHT_AND_HASH{"is_m"};
 static constexpr std::string_view DB_VERSION{"is_v"};
 static constexpr std::string_view DB_HANDOVER_BY_TXID{"is_ho"};
+static const std::string DB_REFUSED_BLOCKS{"is_rf"};
 
 namespace instantsend {
 namespace {
@@ -247,6 +248,26 @@ bool CInstantSendDb::IsHandoverLock(const uint256& txid) const
 {
     LOCK(cs_db);
     return m_handover_txids.count(txid) != 0;
+}
+
+void CInstantSendDb::WriteRefusedBlocks(const std::vector<uint256>& block_hashes)
+{
+    LOCK(cs_db);
+    CDBBatch batch(*db);
+    if (block_hashes.empty()) {
+        batch.Erase(DB_REFUSED_BLOCKS);
+    } else {
+        batch.Write(DB_REFUSED_BLOCKS, block_hashes);
+    }
+    db->WriteBatch(batch, /*fSync=*/true);
+}
+
+std::vector<uint256> CInstantSendDb::ReadRefusedBlocks() const
+{
+    LOCK(cs_db);
+    std::vector<uint256> block_hashes;
+    db->Read(DB_REFUSED_BLOCKS, block_hashes);
+    return block_hashes;
 }
 
 void CInstantSendDb::ClearHandoverLocks()

@@ -98,6 +98,8 @@ private:
     //! Blocks that were refused for a BLS lock, to be looked at again once such locks bind nothing
     mutable Mutex cs_refused;
     std::vector<uint256> m_refused_for_bls_lock GUARDED_BY(cs_refused);
+    //! Whether m_refused_for_bls_lock holds what the database has
+    bool m_refused_loaded GUARDED_BY(cs_refused){false};
     //! Transactions whose BLS lock SetBLSLocks removed, and which are without a lock since
     std::vector<uint256> m_unlocked_at_handover GUARDED_BY(cs_refused);
 

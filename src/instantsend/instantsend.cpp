@@ -489,15 +489,25 @@ bool CInstantSendManager::HasP384Lock(const uint256& txHash) const
 void CInstantSendManager::NoteRefusedForBLSLock(const uint256& block_hash)
 {
     LOCK(cs_refused);
+    if (!m_refused_loaded) {
+        m_refused_for_bls_lock = db.ReadRefusedBlocks();
+        m_refused_loaded = true;
+    }
     // (a block costs its proof of work to be refused here)
     if (m_refused_for_bls_lock.size() < 100 && std::ranges::find(m_refused_for_bls_lock, block_hash) == m_refused_for_bls_lock.end()) {
         m_refused_for_bls_lock.push_back(block_hash);
+        db.WriteRefusedBlocks(m_refused_for_bls_lock);
     }
 }
 
 std::vector<uint256> CInstantSendManager::TakeRefusedForBLSLock()
 {
     LOCK(cs_refused);
+    if (!m_refused_loaded) {
+        m_refused_for_bls_lock = db.ReadRefusedBlocks();
+        m_refused_loaded = true;
+    }
+    if (!m_refused_for_bls_lock.empty()) db.WriteRefusedBlocks({});
     return std::exchange(m_refused_for_bls_lock, {});
 }
 
