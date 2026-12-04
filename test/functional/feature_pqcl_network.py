@@ -130,8 +130,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         object_id = message.inv_id()
         peer.requested.discard(object_id)
         with node.assert_debug_log(expected_log):
-            peer.send_message(msg_inv([CInv(inv_type, object_id)]))
-            peer.wait_until(lambda: object_id in peer.requested)
+            self.announce(node, peer, inv_type, object_id)
             peer.send_message(message)
             if peer.is_connected:
                 try:
@@ -451,8 +450,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         peer.send_message(msg_generic(b"pqclcert", oversized.serialize()))
         peer.sync_with_ping()
         unknown = msg_pqclatt(unlocked_height + 1, 0xabcdef, member, scheme_id, b"\x05" * sig_size)
-        peer.send_message(msg_inv([CInv(MSG_PQCL_ATT, unknown.inv_id())]))
-        peer.wait_until(lambda: unknown.inv_id() in peer.requested)
+        self.announce(node0, peer, MSG_PQCL_ATT, unknown.inv_id())
         peer.send_message(unknown)
         peer.sync_with_ping()
         assert peer.is_connected
@@ -461,8 +459,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.log.info("A peer keeps two certificates waiting for blocks that may not exist, and not for long")
 
         def offer_waiting(cert):
-            peer.send_message(msg_inv([CInv(MSG_PQCL_CERT, cert.inv_id())]))
-            peer.wait_until(lambda: cert.inv_id() in peer.requested)
+            self.announce(node0, peer, MSG_PQCL_CERT, cert.inv_id())
             peer.send_message(cert)
             peer.sync_with_ping()
         for i in range(5):
@@ -477,6 +474,62 @@ class PQCLNetworkTest(PQCLTestFramework):
         offer_waiting(cert)
         assert_equal(node0.pqcl("status")["pending"], 3)
         assert peer.is_connected
+        node0.disconnect_p2ps()
+
+        self.log.info("A peer that chose this node is asked for an attestation after the peers this node chose")
+        # The id of an attestation or a certificate follows from the block: a peer can announce
+        # one before it exists, and need not have it. Whoever the node asks first keeps every
+        # other announcer waiting until the request has run out.
+        serial = iter(range(1000))
+
+        def object_ids(count):
+            return [msg_pqclatt(unlocked_height + 2, 0xfeed00 + next(serial), member, scheme_id).inv_id() for _ in range(count)]
+        early = node0.add_p2p_connection(ObjectPeer())
+        chosen = self.stand_by(node0, ObjectPeer())
+
+        def passes(seconds):
+            self.bump_mocktime(seconds, nodes=[node0])
+            for connection in (early, chosen):
+                connection.sync_with_ping()
+        wanted = object_ids(1)[0]
+        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        passes(1)
+        assert wanted not in early.requested
+        chosen.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        chosen.wait_until(lambda: wanted in chosen.requested)
+        passes(3)
+        assert wanted not in early.requested
+        # The peer it chose does not answer: the other is asked when that request has run out
+        passes(5)
+        early.wait_until(lambda: wanted in early.requested)
+
+        self.log.info("A peer that lets its requests run out is no longer asked")
+        withheld = object_ids(8)
+        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, object_id) for object_id in withheld[:6]]))
+        passes(3)
+        early.wait_until(lambda: set(withheld[:6]) <= early.requested)
+        passes(6)
+        # What it sends when it is asked for something else does not make up for them: it
+        # chooses what it announces, and so what it is asked for
+        unknown_block = msg_pqclatt(unlocked_height + 2, 0xbeef00, member, scheme_id, b"\x05" * sig_size)
+        self.announce(node0, early, MSG_PQCL_ATT, unknown_block.inv_id())
+        early.send_and_ping(unknown_block)
+        self.announce(node0, early, MSG_PQCL_ATT, withheld[6])
+        passes(6)
+        # Eight with the one above, within an hour: what it announces from here on is dropped
+        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, withheld[7])]))
+        passes(3)
+        assert withheld[7] not in early.requested
+        # A peer that answers stays a peer to ask, whatever it is that it sends
+        answering = node0.add_p2p_connection(ObjectPeer())
+        for _ in range(10):
+            unknown_block = msg_pqclatt(unlocked_height + 2, 0xbeef01 + next(serial), member, scheme_id, b"\x05" * sig_size)
+            self.announce(node0, answering, MSG_PQCL_ATT, unknown_block.inv_id())
+            answering.send_and_ping(unknown_block)
+        assert answering.is_connected and early.is_connected
+        # When the hour is over the peer is asked again
+        passes(60 * 60)
+        self.announce(node0, early, MSG_PQCL_ATT, withheld[7])
         node0.disconnect_p2ps()
         self.bump_mocktime(11 * 60, nodes=online)
         self.mine(1, online)
@@ -512,15 +565,13 @@ class PQCLNetworkTest(PQCLTestFramework):
         peer = plain.add_p2p_connection(ObjectPeer())
         on_branch = msg_pqclatt(own_height, int(own_branch[-1], 16), member, scheme_id, b"\x05" * sig_size)
         with plain.assert_debug_log([], unexpected_msgs=["Misbehaving", "invalid CAttestation"]):
-            peer.send_message(msg_inv([CInv(MSG_PQCL_ATT, on_branch.inv_id())]))
-            peer.wait_until(lambda: on_branch.inv_id() in peer.requested)
+            self.announce(plain, peer, MSG_PQCL_ATT, on_branch.inv_id())
             peer.send_message(on_branch)
             peer.sync_with_ping()
         cert = forged()
         cert.height, cert.blockHash = own_height, int(own_branch[-1], 16)
         with plain.assert_debug_log([], unexpected_msgs=["Misbehaving", "invalid CChainLockCert"]):
-            peer.send_message(msg_inv([CInv(MSG_PQCL_CERT, cert.inv_id())]))
-            peer.wait_until(lambda: cert.inv_id() in peer.requested)
+            self.announce(plain, peer, MSG_PQCL_CERT, cert.inv_id())
             peer.send_message(cert)
             peer.sync_with_ping()
         # The same of a block at that height on the chain the node is on is judged, and scored

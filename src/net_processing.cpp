@@ -90,6 +90,17 @@ static constexpr int32_t MAX_PEER_OBJECT_REQUEST_IN_FLIGHT = 100;
 static constexpr int32_t MAX_PEER_OBJECT_ANNOUNCEMENTS = std::max<int32_t>(5000, 2 * MAX_INV_SZ);
 /** How long to delay requesting transactions from non-preferred peers */
 static constexpr auto NONPREF_PEER_TX_DELAY{2s};
+/** How long to delay requesting attestations and ChainLock certificates (MSG_PQCL_ATT,
+ *  MSG_PQCL_CERT) from non-preferred peers, masternode or not, while this node has a preferred
+ *  peer. The ids of these objects follow from the block alone, so a peer can announce them
+ *  before they exist and not answer. A peer this node did not choose must not be asked ahead
+ *  of the peers it did choose. */
+static constexpr auto NONPREF_PEER_PQCL_DELAY{2s};
+/** A peer that lets this many requests for attestations and certificates expire within
+ *  PEER_PQCL_REQUESTS_EXPIRED_WINDOW is not asked for them again until the window is over. What
+ *  it answers in between does not count for it: it chooses what it is asked for. */
+static constexpr int MAX_PEER_PQCL_REQUESTS_EXPIRED{8};
+static constexpr auto PEER_PQCL_REQUESTS_EXPIRED_WINDOW{1h};
 /** How long to delay requesting objects from overloaded peers (see
  *  MAX_PEER_OBJECT_REQUEST_IN_FLIGHT). */
 static constexpr auto OVERLOADED_PEER_OBJECT_DELAY{2s};
@@ -568,6 +579,11 @@ struct CNodeState {
     //! replay the payload it induced a request for, nor bank an unanswered request to spend later.
     unordered_lru_cache<uint256, RequestedObject, StaticSaltedHasher, MAX_RECENT_OBJECT_REQUESTS>
         m_recent_object_requests;
+
+    //! Requests for attestations and certificates that this peer let expire since
+    //! m_pqcl_requests_expired_since (see MAX_PEER_PQCL_REQUESTS_EXPIRED)
+    int m_pqcl_requests_expired{0};
+    std::chrono::microseconds m_pqcl_requests_expired_since{0};
 
     CNodeState(bool is_inbound) : m_is_inbound(is_inbound) {}
 };
@@ -1700,11 +1716,21 @@ bool PeerManagerImpl::AddObjectAnnouncement(const CNode& node, const CInv& inv, 
     //     object types -- including MSG_DSTX (used for the orphan-parent fetch, which wants the
     //     CoinJoin metadata) and the Dash-specific consensus types -- are never delayed, and
     //     neither is anything in masternode mode. This matches the pre-txrequest Dash behavior.
+    //   - NONPREF_PEER_PQCL_DELAY for MSG_PQCL_ATT and MSG_PQCL_CERT announcements from
+    //     non-preferred connections, in masternode mode too, if there is a preferred one.
     //   - OVERLOADED_PEER_OBJECT_DELAY for announcements from peers which have at least
     //     MAX_PEER_OBJECT_REQUEST_IN_FLIGHT requests in flight.
     const bool preferred = state->fPreferredDownload;
+    const bool pqcl_object{inv.type == MSG_PQCL_ATT || inv.type == MSG_PQCL_CERT};
+    if (pqcl_object && state->m_pqcl_requests_expired >= MAX_PEER_PQCL_REQUESTS_EXPIRED &&
+        current_time - state->m_pqcl_requests_expired_since <= PEER_PQCL_REQUESTS_EXPIRED_WINDOW) {
+        // Dropped: this peer announces such objects and does not send them
+        return true;
+    }
     auto delay{0us};
     if (inv.IsMsgTx() && !preferred && m_nodeman == nullptr) delay += NONPREF_PEER_TX_DELAY;
+    // Without a preferred peer there is nobody to ask first, and waiting helps nobody
+    if (pqcl_object && !preferred && m_num_preferred_download_peers > 0) delay += NONPREF_PEER_PQCL_DELAY;
     const bool overloaded = m_object_request.CountInFlight(node.GetId()) >= MAX_PEER_OBJECT_REQUEST_IN_FLIGHT;
     if (overloaded) delay += OVERLOADED_PEER_OBJECT_DELAY;
 
@@ -6985,6 +7011,20 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                                  return m_object_request.GetRequestable(pto->GetId(), current_time, &expired));
     for (const auto& entry : expired) {
         LogPrint(BCLog::NET, "timeout of inflight object %s from peer=%d\n", entry.second.ToString(), entry.first);
+        if (entry.second.type == MSG_PQCL_ATT || entry.second.type == MSG_PQCL_CERT) {
+            LOCK(cs_main);
+            if (CNodeState* const expired_state{State(entry.first)}) {
+                if (expired_state->m_pqcl_requests_expired == 0 ||
+                    current_time - expired_state->m_pqcl_requests_expired_since > PEER_PQCL_REQUESTS_EXPIRED_WINDOW) {
+                    expired_state->m_pqcl_requests_expired = 0;
+                    expired_state->m_pqcl_requests_expired_since = current_time;
+                }
+                if (++expired_state->m_pqcl_requests_expired == MAX_PEER_PQCL_REQUESTS_EXPIRED) {
+                    LogPrint(BCLog::NET, "peer=%d announces attestations and certificates and does not send them: "
+                                         "not asking it for any more for now\n", entry.first);
+                }
+            }
+        }
     }
     // Availability checks need cs_main, tracker updates need m_object_request_mutex. Take each
     // once for the whole batch rather than once per inventory.

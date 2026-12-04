@@ -4,6 +4,10 @@
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 """What the tests of ChainLock certificates (deployment "pqcl") share."""
 
+import time
+
+from test_framework.messages import CInv, msg_inv
+from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework, DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
@@ -48,6 +52,28 @@ class PQCLTestFramework(DashTestFramework):
     def connect_running(self, a, b):
         """connect_nodes() of the Dash framework talks to every masternode, also a stopped one."""
         BitcoinTestFramework.connect_nodes(self, a, b)
+
+    def stand_by(self, node, peer=None, p2p_idx=0):
+        """A peer of the node's own choosing that answers and says nothing. A signer that is cut
+        off from the nodes of the test needs one to attest a height it has no record of."""
+        peer = peer or P2PInterface()
+        send_version = peer.peer_connect_send_version
+
+        def send_version_with_the_clock_of_the_test(services):
+            # A peer of the node's own choosing is a witness of its clock, and this one's is right
+            send_version(services)
+            peer.on_connection_send_msg.nTime = self.mocktime
+        peer.peer_connect_send_version = send_version_with_the_clock_of_the_test
+        return node.add_outbound_p2p_connection(peer, p2p_idx=p2p_idx)
+
+    def announce(self, node, peer, inv_type, object_id):
+        """A peer that the node did not choose announces an attestation or a certificate and
+        waits to be asked for it (`peer.requested`). A node that has peers of its own choosing
+        asks such a peer two seconds later, by its clock, than it would ask one of those."""
+        peer.send_message(msg_inv([CInv(inv_type, object_id)]))
+        peer.sync_with_ping()
+        self.bump_mocktime(3, nodes=[node])
+        peer.wait_until(lambda: object_id in peer.requested)
 
     def ensure_connected(self, a, b):
         """Connect a to b unless they are connected, in either direction."""
@@ -117,8 +143,20 @@ class PQCLTestFramework(DashTestFramework):
                 return node.pqcl("getcert", height)["blockHash"] == block_hash
             except Exception:
                 return False
-        for node in nodes or self.nodes:
-            self.wait_until(lambda: has_cert(node), timeout=timeout)
+        nodes = nodes or self.nodes
+        last_second = [time.time()]
+
+        def all_have_cert():
+            if all(has_cert(node) for node in nodes):
+                return True
+            # A node that has peers of its own choosing asks a peer that chose it for an
+            # attestation or a certificate two seconds after that peer announced it, by the
+            # node's clock, which stands still in a test
+            if time.time() - last_second[0] >= 0.5:
+                last_second[0] = time.time()
+                self.bump_mocktime(1, nodes=nodes)
+            return False
+        self.wait_until(all_have_cert, timeout=timeout)
 
     def mine_until_attested(self, nodes=None, max_blocks=None):
         """Mine until a block gets a certificate; return its hash. The first tip after a signer

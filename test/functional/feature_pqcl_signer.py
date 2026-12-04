@@ -31,7 +31,6 @@ from test_framework.messages import (
     MSG_PQCL_ATT,
     msg_getdata,
     msg_headers,
-    msg_inv,
     msg_pqclatt,
 )
 from test_framework.p2p import P2PInterface
@@ -420,8 +419,7 @@ class PQCLSignerTest(PQCLTestFramework):
         host_node.setnetworkactive(True)
         peer = host_node.add_p2p_connection(AttestationPeer())
         with host_node.assert_debug_log(["ANOTHER SIGNER IS USING KEY " + key_id]):
-            peer.send_message(msg_inv([CInv(MSG_PQCL_ATT, attestation.inv_id())]))
-            peer.wait_until(lambda: attestation.inv_id() in peer.requested)
+            self.announce(host_node, peer, MSG_PQCL_ATT, attestation.inv_id())
             peer.send_message(attestation)
             peer.sync_with_ping()
         assert self.key_info(victim, key_id, host_node)["twinDetected"]
