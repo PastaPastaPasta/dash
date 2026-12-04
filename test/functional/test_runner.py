@@ -121,6 +121,7 @@ BASE_SCRIPTS = [
     'feature_llmq_p384_handover_members.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_lock_delivery.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_lock_identity.py', # NOTE: needs dash_hash to pass
+    'feature_llmq_p384_lock_room.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_reorg_below.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_asset_unlock.py', # NOTE: needs dash_hash to pass
     'feature_llmq_p384_p2p.py', # NOTE: needs dash_hash to pass

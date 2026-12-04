@@ -43,15 +43,18 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
             self.wait_for_chainlocked_block(n, block_hash, timeout=60)
         return block_hash
 
-    def send_to_all(self, txid):
-        """Every node is given the transaction (the nodes' clocks stand still, and relay with them)."""
-        raw = self.nodes[0].getrawtransaction(txid)
+    def send_to_all(self, coin):
+        """A transaction that spends the coin, given to every node (the nodes' clocks stand still, and relay with them)."""
+        node = self.nodes[0]
+        raw = node.createrawtransaction([{'txid': coin[0], 'vout': coin[1]}], {node.getnewaddress(): 0.999})
+        signed = node.signrawtransactionwithwallet(raw)['hex']
+        txid = node.sendrawtransaction(signed)
         for n in self.nodes[1:]:
             try:
-                n.sendrawtransaction(raw)
-            except JSONRPCException:
+                n.sendrawtransaction(signed)
+            except JSONRPCException as e:
                 # (it had it from a neighbour)
-                assert txid in n.getrawmempool()
+                assert txid in n.getrawmempool(), e
         return txid
 
     def scored(self, nodes, log_from):
@@ -75,6 +78,8 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
         self.mine_cycle_quorum()
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", SPORK_OFF)
         self.wait_for_sporks_same()
+        funding = node.sendmany("", {node.getnewaddress(): 1 for _ in range(2)})
+        coins = [(funding, out['n']) for out in node.getrawtransaction(funding, True)['vout'] if out['value'] == 1]
         self.bump_mocktime(10 * 60 + 1)
         while node.getblockcount() < E - 2:
             self.chainlocked_block(self.nodes)
@@ -87,7 +92,7 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
         assert_equal(node.getblockcount(), E - 1)
         behind.invalidateblock(last_bls)
         assert_equal(behind.getblockcount(), E - 2)
-        one_behind = self.send_to_all(node.sendtoaddress(node.getnewaddress(), 1))
+        one_behind = self.send_to_all(coins[0])
         for _ in range(6):
             self.bump_mocktime(1)
             time.sleep(0.5)
@@ -116,7 +121,7 @@ class LLMQP384HandoverMembersTest(LLMQP384HandoverTest):
         cut_at = time.time()
 
         self.log.info("  nothing is locked while two of four have cut")
-        in_between = self.send_to_all(node.sendtoaddress(node.getnewaddress(), 1))
+        in_between = self.send_to_all(coins[1])
         waited = 0
         while waited < self.options.late:
             step = min(5, self.options.late - waited)
