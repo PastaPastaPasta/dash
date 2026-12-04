@@ -594,6 +594,11 @@ RPCHelpMan pqcl_txstatus()
         "key before it, or the block is the freeze block and emptied the slot. Such a block is valid and the\n"
         "fee is paid. Nodes do not keep two such transactions in their mempools, so it takes a block built\n"
         "another way; this command is how to find out.\n"
+        "The answer is read off the masternode list before and after the block, not off the order of the\n"
+        "block's transactions. So it is the same for two transactions of one block that carry the same key\n"
+        "for the same slot (\"applied\" for both, though the first did it), and before the freeze an exit or\n"
+        "a registration whose masternode leaves the list in the same block is reported as \"ignored\": the\n"
+        "list after the block is the same whether it took effect first or not.\n"
         "The transaction is looked up in the mempool, in the block given, or with -txindex.\n",
         {
             {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction"},
