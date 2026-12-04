@@ -1460,6 +1460,34 @@ BOOST_AUTO_TEST_CASE(what_a_refused_update_costs_its_sender)
         check(CTransaction{mtx}, before_freeze, "bad-protx-inputs-hash", scored);
     }
 
+    {
+        // A chain can take registrations of one scheme only (PQCLParams::registrationSchemes).
+        // A key of the other is then refused for its scheme byte, before anything else of it
+        // is looked at, and a key of the chain's scheme is registered as before.
+        const SecureVector seed(SigningKey::SeedSize(Scheme::XMSS), 9);
+        std::string error;
+        TestKey of_other_scheme{SigningKey::GenerateFromSeed(root / "other-scheme", Scheme::XMSS, XMSS_TEST_HEIGHT,
+                                                             {chain_id, HEIGHT}, seed, /*threads=*/2, error),
+                                CAttestationKey{}};
+        BOOST_REQUIRE_MESSAGE(of_other_scheme.signer, error);
+        of_other_scheme.registered = of_other_scheme.signer->Registered();
+        const CTransaction tx{make_tx(by_operator(with_key, of_other_scheme), &operator_key)};
+        Consensus::Params both_schemes{params};
+        both_schemes.pqcl.minXmssHeight = XMSS_TEST_HEIGHT;
+        TxValidationState both_state;
+        BOOST_CHECK_MESSAGE(CheckProUpAttTx(tx, list, HEIGHT, both_schemes, before_freeze, both_state, /*check_sigs=*/true),
+                            both_state.GetRejectReason());
+        Consensus::Params one_scheme{both_schemes};
+        one_scheme.pqcl.registrationSchemes = 0x01;
+        TxValidationState state;
+        BOOST_CHECK(!CheckProUpAttTx(tx, list, HEIGHT, one_scheme, before_freeze, state, /*check_sigs=*/true));
+        BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-proupatt-scheme");
+        BOOST_CHECK(state.GetResult() == unscored);
+        TxValidationState own_state;
+        BOOST_CHECK(CheckProUpAttTx(make_tx(own_registration, &operator_key), list, HEIGHT, one_scheme, before_freeze,
+                                    own_state, /*check_sigs=*/true));
+    }
+
     // By the key in the slot
     const CProUpAttTx rotation{by_key(SINCE)};
     check(make_tx(rotation), frozen, "ok", scored);

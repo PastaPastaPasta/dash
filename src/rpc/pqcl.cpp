@@ -237,6 +237,8 @@ RPCHelpMan pqcl_status()
                  {{RPCResult::Type::STR_HEX, "", "Key id"}}},
                 {RPCResult::Type::STR, "signer", /*optional=*/true,
                  "Masternodes only: outcome of the last attestation attempt"},
+                {RPCResult::Type::NUM, "signerHeight", /*optional=*/true,
+                 "Masternodes only: height of the tip that attempt was about, -1 before the first"},
             }},
         RPCExamples{HelpExampleCli("pqcl", "status")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
@@ -287,7 +289,10 @@ RPCHelpMan pqcl_status()
                 if (key->GetInfo().twin_detected) twins.push_back(key->GetId().ToString());
             }
             ret.pushKV("keysWithTwin", twins);
-            if (node.pqcl_signer) ret.pushKV("signer", node.pqcl_signer->LastStatus());
+            if (node.pqcl_signer) {
+                ret.pushKV("signer", node.pqcl_signer->LastStatus());
+                ret.pushKV("signerHeight", node.pqcl_signer->StatusHeight());
+            }
             return ret;
         },
     };
@@ -600,10 +605,10 @@ RPCHelpMan pqcl_txstatus()
                       {RPCResult::Type::STR_HEX, "keyId", "The key the transaction registers, or the key that leaves"},
                       {RPCResult::Type::NUM, "authType", "0 by the operator key, 1 by the key it replaces, 2 an exit"},
                       {RPCResult::Type::STR, "status",
-                       "\"pending\" (in the mempool), \"applied\" (the block put the key into its slot, or the key "
-                       "left "
-                       "it), \"ignored\" (the block carries the transaction and the slot is as if it did not), "
-                       "\"not-in-active-chain\""},
+                       "\"pending\" (in the mempool), \"applied\" (after the block the slot holds the key since "
+                       "that block; for an exit: the slot held the key before the block and is empty after it, and "
+                       "neither the freeze nor the masternode leaving the list emptied it), \"ignored\" (the block "
+                       "carries the transaction and the slot is as if it did not), \"not-in-active-chain\""},
                       {RPCResult::Type::NUM, "height", /*optional=*/true, "Height of the block"},
                       {RPCResult::Type::STR_HEX, "blockHash", /*optional=*/true, "The block"},
                   }},
@@ -644,17 +649,33 @@ RPCHelpMan pqcl_txstatus()
                 return ret;
             }
             // What the slot held before the block and holds after it
-            auto& dmnman{*Assert(node.chainman)->ActiveEvo().dmnman};
-            const auto slot = [&](const CBlockIndex* block) -> std::pair<uint256, int32_t> {
-                const auto dmn{dmnman.GetListForBlock(block).GetListedMN(payload->proTxHash)};
+            auto& dmnman{*chainman.ActiveEvo().dmnman};
+            const auto prev_list{dmnman.GetListForBlock(pindex->pprev)};
+            const auto list{dmnman.GetListForBlock(pindex)};
+            const auto slot = [&](const CDeterministicMNList& mn_list) -> std::pair<uint256, int32_t> {
+                const auto dmn{mn_list.GetListedMN(payload->proTxHash)};
                 const pqattest::CAttestationKey* const key{dmn ? dmn->pdmnState->attKeys.Get(scheme) : nullptr};
                 return {key != nullptr ? key->GetId() : uint256{}, dmn ? dmn->pdmnState->attKeys.SinceHeight(scheme) : -1};
             };
-            const auto before{slot(pindex->pprev)};
-            const auto after{slot(pindex)};
-            const bool applied{payload->authType == CProUpAttTx::AUTH_EXIT
-                                   ? before.first == payload->key.GetId() && after != before
-                                   : after == std::make_pair(payload->key.GetId(), int32_t{pindex->nHeight})};
+            const auto before{slot(prev_list)};
+            const auto after{slot(list)};
+            bool applied;
+            if (payload->authType == CProUpAttTx::AUTH_EXIT) {
+                // The key was in the slot and the slot is empty, and not because the freeze block
+                // emptied it before it looked at any transaction, or because the masternode left
+                // the list with its keys (before the freeze: which of the two came first in the
+                // block makes no difference to the list, and the exit is reported as ignored)
+                const pqattest::Stages stages{pqattest::GetStages(pindex->pprev, chainman)};
+                const bool voided_at_freeze{stages.freeze == pindex->nHeight &&
+                                            before.second >=
+                                                pindex->nHeight - chainman.GetConsensus().pqcl.freezeContestWindow};
+                const bool left_with_keys{!stages.Frozen(pindex->nHeight) && prev_list.GetMN(payload->proTxHash) != nullptr &&
+                                          list.GetMN(payload->proTxHash) == nullptr};
+                applied = before.first == payload->key.GetId() && after.first.IsNull() && !voided_at_freeze &&
+                          !left_with_keys;
+            } else {
+                applied = after == std::make_pair(payload->key.GetId(), int32_t{pindex->nHeight});
+            }
             ret.pushKV("status", applied ? "applied" : "ignored");
             ret.pushKV("height", pindex->nHeight);
             ret.pushKV("blockHash", block_hash.ToString());

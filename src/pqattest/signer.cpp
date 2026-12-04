@@ -83,20 +83,21 @@ bool Signer::Heartbeat()
     const Consensus::Params& params{m_chainman.GetConsensus()};
     const std::chrono::seconds cycle_time{int64_t{params.pqcl.chainlocks.cycleLength} * params.nPowTargetSpacing};
     const auto now{GetTime<std::chrono::seconds>()};
-    std::chrono::seconds gap{0};
-    {
-        LOCK(m_mutex);
-        if (m_last_look) gap = now - *m_last_look;
-        m_last_look = now;
-    }
+    // The floors are given up before another thread can take this look for its own and find
+    // no gap: under the lock that guards the look
+    LOCK(m_mutex);
+    const std::chrono::seconds gap{m_last_look ? now - *m_last_look : std::chrono::seconds{0}};
+    m_last_look = now;
     if (gap <= cycle_time) return false;
+    const auto keys{m_keystore.All()};
+    if (keys.empty()) return false;
     // A journal says what this process attested. If this process is a snapshot of an earlier
     // one that ran on, the journal it has in memory and on disk is the snapshot's, and so is
     // every floor. Nothing in the process shows that, except the clock when it is put right.
     LogPrintf("pqattest::Signer::%s -- the clock moved %d seconds between two looks %d seconds apart at most: this "
               "node was not running, or its clock was set. No key attests until it has a new floor.\n",
               __func__, gap.count(), HEARTBEAT_INTERVAL.count());
-    for (const auto& key : m_keystore.All()) {
+    for (const auto& key : keys) {
         key->ForgetFloor();
     }
     return true;
@@ -110,6 +111,7 @@ void Signer::Attest(const CBlockIndex& tip)
         if (m_last_status != what)
             LogPrint(BCLog::PQCL, "pqattest::Signer::Attest -- height %d: %s\n", tip.nHeight, what);
         m_last_status = what;
+        m_status_height = tip.nHeight;
     };
     {
         LOCK(m_mutex);
@@ -171,6 +173,12 @@ void Signer::Attest(const CBlockIndex& tip)
         m_last_hash = tip.GetBlockHash();
     }
     status(outcome);
+}
+
+int Signer::StatusHeight()
+{
+    LOCK(m_mutex);
+    return m_status_height;
 }
 
 std::string Signer::LastStatus()

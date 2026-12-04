@@ -6,13 +6,14 @@
 
 #include <arith_uint256.h>
 #include <chain.h>
-#include <coins.h>
 #include <chainparamsbase.h>
+#include <coins.h>
 #include <consensus/params.h>
 #include <logging.h>
 #include <node/blockstorage.h>
 #include <node/caches.h>
 #include <node/utxo_snapshot.h>
+#include <pqattest/deployment.h>
 #include <sync.h>
 #include <threadsafety.h>
 #include <tinyformat.h>
@@ -255,8 +256,10 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
         if (const CBlockIndex* const tip{chainstate->m_chain.Tip()}; tip != nullptr) {
             // What matters is whether attestation data is in the database, not whether the
             // deployment is active at the tip: a node that upgrades after the activation holds
-            // none. A list that does not even parse is not this build's either.
-            bool holds_attestation_data{true};
+            // none. A list that does not even parse is not this build's either, on a chain
+            // where it can hold such data; where it cannot, that is damage like any other and
+            // not this check's to name.
+            bool holds_attestation_data{pqattest::CanActivate(chainman.GetConsensus())};
             try {
                 holds_attestation_data = evo.dmnman->GetListForBlock(tip).HasAttestationData();
             } catch (const std::exception&) {

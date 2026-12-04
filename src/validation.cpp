@@ -1120,13 +1120,29 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     // mined
     // NOTE: we use UTXO here and do NOT allow mempool txes as masternode collaterals
     const CBlockIndex* tip{m_active_chainstate.m_chain.Tip()};
-    if (!CheckSpecialTxForMempool(tx, GetSpecialTxRules(tip, m_active_chainstate.m_chainman), state)) return false;
-    // The next block is the freeze block and empties the slot this update names before the
-    // update is looked at: the block may carry it, and nothing would come of it.
-    if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION && tip != nullptr && pqcl_stages.freeze == next_height &&
-        pqattest::NamesSlotVoidedAtFreeze(tx, m_active_chainstate.Evo().dmnman->GetListForBlock(tip),
-                                          next_height - chainparams.GetConsensus().pqcl.freezeContestWindow)) {
-        return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "proupatt-slot-voided-at-freeze");
+    const bool attestation_update{tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION && tip != nullptr};
+    if (attestation_update) {
+        // An authorisation by an attestation key and a proof of possession do not name the
+        // inputs of the transaction that carries them: a copy of an update with other inputs
+        // has valid signatures and another id. Its signatures cost this node up to twelve
+        // million instructions each, so they are verified last of all, in PolicyScriptChecks():
+        // after every rule that needs none, after the mempool was asked whether it has a place
+        // for the update, and after the input scripts. Whoever gets that far has a valid
+        // transaction but for these signatures, and pays for a failure with its connection.
+        if (!pqattest::CheckProUpAttTx(tx, tip, *m_active_chainstate.Evo().dmnman, chainparams.GetConsensus(),
+                                       {pqcl_stages.Active(next_height), pqcl_stages.Frozen(next_height)}, state,
+                                       /*check_sigs=*/false)) {
+            return false;
+        }
+        // The next block is the freeze block and empties the slot this update names before
+        // the update is looked at: the block may carry it, and nothing would come of it.
+        if (pqcl_stages.freeze == next_height &&
+            pqattest::NamesSlotVoidedAtFreeze(tx, m_active_chainstate.Evo().dmnman->GetListForBlock(tip),
+                                              next_height - chainparams.GetConsensus().pqcl.freezeContestWindow)) {
+            return state.Invalid(TxValidationResult::TX_MEMPOOL_POLICY, "proupatt-slot-voided-at-freeze");
+        }
+    } else if (!CheckSpecialTxForMempool(tx, GetSpecialTxRules(tip, m_active_chainstate.m_chainman), state)) {
+        return false;
     }
 
     if (m_pool.existsProviderTxConflict(tx) || m_pool.IsUnorderableServiceUpdate(tx, *ancestors)) {
@@ -1213,6 +1229,12 @@ bool MemPoolAccept::PolicyScriptChecks(const ATMPArgs& args, Workspace& ws)
     // This is done last to help prevent CPU exhaustion denial-of-service attacks.
     if (!CheckInputScripts(tx, state, m_view, scriptVerifyFlags, true, false, ws.m_precomputed_txdata)) {
         return false; // state filled in by CheckInputScripts
+    }
+
+    // The signatures of an attestation key update, which PreChecks() left for now
+    if (tx.nType == TRANSACTION_PROVIDER_UPDATE_ATTESTATION) {
+        const CBlockIndex* const tip{m_active_chainstate.m_chain.Tip()};
+        if (!CheckSpecialTxForMempool(tx, GetSpecialTxRules(tip, m_active_chainstate.m_chainman), state)) return false;
     }
 
     return true;

@@ -59,6 +59,7 @@ private:
     int m_last_height GUARDED_BY(m_mutex){-1};
     uint256 m_last_hash GUARDED_BY(m_mutex);
     std::string m_last_status GUARDED_BY(m_mutex){"idle"};
+    int m_status_height GUARDED_BY(m_mutex){-1};
     //! The clock at the last Heartbeat()
     std::optional<std::chrono::seconds> m_last_look GUARDED_BY(m_mutex);
 
@@ -94,6 +95,8 @@ public:
 
     /** Why the last attestation attempt ended as it did, for RPC. */
     [[nodiscard]] std::string LastStatus() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! Height of the tip LastStatus() is about, -1 before the first
+    [[nodiscard]] int StatusHeight() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 };
 
 } // namespace pqattest

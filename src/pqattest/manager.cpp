@@ -364,7 +364,7 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
         // not in a cycle of them unless it does not attest.
         auto& seen_members{m_participation[quorum->cycleHeight]};
         if (seen_members.empty()) seen_members.assign(quorum->members.size(), false);
-        seen_members[member] = true;
+        if (static_cast<size_t>(member) < seen_members.size()) seen_members[member] = true;
         while (m_participation.size() > PARTICIPATION_CYCLES)
             m_participation.erase(m_participation.begin());
         if (!set.sigs.emplace(member, attestation.vchSig).second) return ret;

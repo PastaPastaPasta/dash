@@ -586,9 +586,12 @@ std::unique_ptr<SigningKey> SigningKey::Load(const fs::path& dir, const uint256&
     if (key->m_scheme == Scheme::XMSS && !key->OpenTreeFile(error)) {
         LogPrintf("pqattest: %s for key %s, recomputing it\n", error, key->m_id.ToString());
         error.clear();
-        if (!key->BuildTreeFile(threads, error, {}) || !key->OpenTreeFile(error)) {
+        // That the tree could not be computed or written is the machine's doing. A tree that
+        // was computed and is not this key's is the key file's.
+        const bool built{key->BuildTreeFile(threads, error, {})};
+        if (!built || !key->OpenTreeFile(error)) {
             error = strprintf("key %s: %s", key->m_id.ToString(), error);
-            if (environment != nullptr) *environment = true;
+            if (!built && environment != nullptr) *environment = true;
             return nullptr;
         }
     }
