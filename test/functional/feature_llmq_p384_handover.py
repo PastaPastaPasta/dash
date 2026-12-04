@@ -113,6 +113,14 @@ class LLMQP384HandoverTest(DashTestFramework):
             self.empty_block(nodes)
         assert_equal(self.nodes[0].getblockcount(), height)
 
+    def wait_asked(self, peer, inv_hash, timeout=60):
+        """The node asks this peer for the object (requests are scheduled by the node's clock)."""
+        def asked():
+            self.bump_mocktime(1)
+            getdata = peer.last_message.get("getdata")
+            return getdata is not None and inv_hash in [inv.hash for inv in getdata.inv]
+        self.wait_until(asked, timeout=timeout, sleep=0.5)
+
     def lock_bytes(self, node, txid):
         return bytes.fromhex(node.getislocks([txid])[0]['hex'])
 
@@ -474,13 +482,20 @@ class LLMQP384HandoverTest(DashTestFramework):
         assert_equal(self.bls_locks(raced), "retired")
         self.offer(raced, one_short, self.lock_bytes(node, one_short)).peer_disconnect()
         self.wait_until(lambda: self.scheme(raced, one_short) == 'p384tvrf', timeout=30)
-        self.log.info("  with another block E - 1 it has not cut")
+        self.log.info("  with another block E - 1 it has not cut; back on the one it cut at, it has")
         last_bls = raced.getblockhash(E - 1)
         raced.invalidateblock(last_bls)
         assert_equal(raced.getblockcount(), E - 2)
         self.wait_until(lambda: self.bls_locks(raced) == "handover", timeout=20)
+        other_last_bls = self.generateblock(raced, raced.getnewaddress(), [], sync_fun=self.no_op)['hash']
+        assert other_last_bls != last_bls
+        assert_equal(raced.getblockcount(), E - 1)
+        time.sleep(2)
+        assert_equal(self.bls_locks(raced), "handover")
+        raced.invalidateblock(other_last_bls)
         raced.reconsiderblock(last_bls)
         self.wait_until(lambda: raced.getbestblockhash() == node.getbestblockhash(), timeout=30)
+        # (the clock stands still: this is the stored cut, not a minute waited again)
         self.wait_until(lambda: self.bls_locks(raced) == "retired", timeout=20)
 
         self.log.info("Every node is on one chain; ChainLocks come back, and the first one of the exclusive stage is the P-384 quorum's")

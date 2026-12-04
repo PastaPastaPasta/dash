@@ -155,15 +155,22 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
         peer = target.add_p2p_connection(P2PInterface())
         other = target.add_p2p_connection(P2PInterface())
         first = unjudged(live_both)
+        inv_hash = int(lock_id(first), 16)
+        # Two peers announce it. The first is asked; the second is known to have it, and is not
+        # asked while the first one's answer is awaited.
+        peer.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
+        self.wait_asked(peer, inv_hash)
+        other.send_message(msg_inv([CInv(MSG_ISDLOCK, inv_hash)]))
+        other.sync_with_ping()
+        assert "getdata" not in other.last_message
         with target.assert_debug_log([f"islock={lock_id(first)}: the BLS signature it carries cannot be judged",
                                       "the lock of a P-384 quorum alone, before the cut: kept until then"], timeout=30):
             peer.send_message(msg_generic(b"isdlock", first))
         peer.sync_with_ping()
         assert peer.is_connected
         assert_equal(self.scheme(target, live), None)
-        # (the next peer that announces it is asked: its copy may be one the node can judge)
-        other.send_message(msg_inv([CInv(MSG_ISDLOCK, int(lock_id(first), 16))]))
-        other.wait_for_getdata([int(lock_id(first), 16)])
+        # (the other announcer is asked: by the time its copy comes, this node may be able to judge it)
+        self.wait_asked(other, inv_hash)
         self.log.info("  one is kept for a transaction; it goes when the lock with both signatures is installed")
         self.not_looked_at(target, peer, live_alone)
         peer.send_message(msg_generic(b"isdlock", live_both))
@@ -307,7 +314,8 @@ class LLMQP384LockIdentityTest(LLMQP384HandoverTest):
             text = log.read().decode('utf8', errors='replace')
         queued = sum(f"islock={lock_id(lock)}: received islock" in text for lock in failing)
         self.log.info(f"  of {len(failing)} locks of one transaction from one peer, {queued} waited to be verified")
-        # (one at a time: the next is taken when the one before has been looked at)
+        # (one at a time: the next is taken when the one before has been looked at, and the
+        # fifth that fails disconnects the peer)
         assert 1 <= queued <= 5, queued
         assert_equal(self.lock_bytes(target, waiting), genuine)
 
