@@ -196,8 +196,8 @@ public:
 
     void RemoveBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
     void WriteBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
-    void WriteNewISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, std::optional<int> minedHeight)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs_late, !cs_pendingLocks);
+    void WriteNewISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock,
+                        std::optional<int> minedHeight) EXCLUSIVE_LOCKS_REQUIRED(!cs_late, !cs_pendingLocks);
     void AddPendingISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! Whether a verified P-384 lock of this transaction is waiting for the transaction to arrive
@@ -208,7 +208,11 @@ public:
      * together with the BLS quorum's signature, and it is not lost either. One is kept per
      * transaction.
      */
-    enum class Held { KEPT, HAS_ONE, NO_ROOM };
+    enum class Held {
+        KEPT,
+        HAS_ONE,
+        NO_ROOM
+    };
     Held HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! The transactions for which a lock is kept for the cut

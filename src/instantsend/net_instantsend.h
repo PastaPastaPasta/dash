@@ -193,7 +193,8 @@ private:
      * again. A transaction beyond the first few that spend the outputs of one transaction
      * waits behind everything else that is not late.
      */
-    using RelockKey = std::tuple</*behind=*/bool, /*tier=*/size_t, /*group=*/RelockGroup, /*sequence=*/uint64_t, /*rank=*/uint256>;
+    using RelockKey =
+        std::tuple</*behind=*/bool, /*tier=*/size_t, /*group=*/RelockGroup, /*sequence=*/uint64_t, /*rank=*/uint256>;
     struct Relock {
         SteadyClock::time_point started;
         size_t sessions{0};

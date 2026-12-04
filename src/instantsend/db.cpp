@@ -293,7 +293,8 @@ void CInstantSendDb::RemoveArchivedInstantSendLocks(int nUntilHeight)
 
     CDBBatch batch(*db);
     //! Erases the entries of one archive up to the height, with the entry that each has by its hash or txid
-    const auto erase_archived = [&](const std::string_view by_height, const std::string_view by_id) EXCLUSIVE_LOCKS_REQUIRED(cs_db) {
+    const auto erase_archived = [&](const std::string_view by_height,
+                                    const std::string_view by_id) EXCLUSIVE_LOCKS_REQUIRED(cs_db) {
         auto it = std::unique_ptr<CDBIterator>(db->NewIterator());
         auto firstKey = BuildInversedISLockKey(by_height, nUntilHeight, uint256());
         it->Seek(firstKey);

@@ -198,7 +198,8 @@ bool CInstantSendManager::HasWaitingP384Lock(const uint256& txid) const
     });
 }
 
-CInstantSendManager::Held CInstantSendManager::HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, const NodeId from)
+CInstantSendManager::Held CInstantSendManager::HoldForCut(const uint256& hash,
+                                                          const instantsend::InstantSendLockPtr& islock, const NodeId from)
 {
     LOCK(cs_pendingLocks);
     if (std::ranges::any_of(m_held_for_cut, [&](const auto& entry) { return entry.second.islock->txid == islock->txid; })) {
@@ -214,7 +215,8 @@ std::vector<uint256> CInstantSendManager::GetHeldForCutTxids() const
     LOCK(cs_pendingLocks);
     std::vector<uint256> txids;
     txids.reserve(m_held_for_cut.size());
-    for (const auto& [_, held] : m_held_for_cut) txids.push_back(held.islock->txid);
+    for (const auto& [_, held] : m_held_for_cut)
+        txids.push_back(held.islock->txid);
     return txids;
 }
 
@@ -776,7 +778,8 @@ Uint256HashMap<instantsend::InstantSendLockPtr> CInstantSendManager::RemoveConfi
         RemoveNonLockedTx(txid, true);
     }
     // (a lock kept for the cut says nothing new about a transaction under a ChainLock)
-    for (const auto& [_, islock] : removeISLocks) toRemove.push_back(islock->txid);
+    for (const auto& [_, islock] : removeISLocks)
+        toRemove.push_back(islock->txid);
     DropHeldForCut(toRemove);
 
     return removeISLocks;

@@ -510,7 +510,8 @@ void InstantSendSigner::TrySignInstantSendLock(const CTransaction& tx, const Con
     if (IsProviderTx(tx)) return;
     // The input locks of a transaction can be recovered after this member's tip reached the
     // last block before the exclusive stage; the BLS quorum starts no lock for it then.
-    if (Consensus::g_p384_active_at_tip && WITH_LOCK(::cs_main, return llmq::IsBLSSigningOver(llmqType, m_chainman.ActiveTip(), m_chainman))) {
+    if (Consensus::g_p384_active_at_tip &&
+        WITH_LOCK(::cs_main, return llmq::IsBLSSigningOver(llmqType, m_chainman.ActiveTip(), m_chainman))) {
         return;
     }
 
@@ -525,8 +526,8 @@ void InstantSendSigner::TrySignInstantSendLock(const CTransaction& tx, const Con
         }
     }
 
-    LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: got all recovered sigs, creating InstantSendLock, llmqType=%d\n", __func__,
-             tx.GetHash().ToString(), std23::to_underlying(llmqType));
+    LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: got all recovered sigs, creating InstantSendLock, llmqType=%d\n",
+             __func__, tx.GetHash().ToString(), std23::to_underlying(llmqType));
 
     auto id = islock.GetRequestId();
 

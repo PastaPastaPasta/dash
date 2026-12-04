@@ -93,11 +93,13 @@ BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, 
 
 bool IsBLSSigningOver(const Consensus::LLMQType type, const CBlockIndex* tip, const ChainstateManager& chainman)
 {
-    if (tip == nullptr || Consensus::IsLLMQTypeP384(type) || !IsP384DeploymentPossible(chainman.GetConsensus())) return false;
+    if (tip == nullptr || Consensus::IsLLMQTypeP384(type) || !IsP384DeploymentPossible(chainman.GetConsensus()))
+        return false;
     if (GetP384Stage(tip->pprev, chainman) >= P384Stage::EXCLUSIVE) return true;
     const auto& params{chainman.GetConsensus()};
-    return type == params.llmqTypeDIP0024InstantSend && type != params.llmqTypeChainLocks && type != params.llmqTypePlatform &&
-           type != params.llmqTypeMnhf && GetP384Stage(tip, chainman) >= P384Stage::EXCLUSIVE;
+    return type == params.llmqTypeDIP0024InstantSend && type != params.llmqTypeChainLocks &&
+           type != params.llmqTypePlatform && type != params.llmqTypeMnhf &&
+           GetP384Stage(tip, chainman) >= P384Stage::EXCLUSIVE;
 }
 
 bool IsP384ActiveForBlockAfter(const uint256& prev_hash, const ChainstateManager& chainman)
@@ -353,8 +355,10 @@ std::optional<std::string> P384FixedHeightContradiction(const int fixed, const i
 std::optional<bilingual_str> CheckP384SwitchRecords(const ChainstateManager& chainman, CEvoDB& evodb, const CBlockIndex* tip)
 {
     const auto advice{Untranslated(P384RebuildAdvice(chainman))};
-    auto other_parameters{Untranslated("The chain state was built under other parameters of the p384tvrf switch rule than "
-                                             "this node was started with. ") + advice};
+    auto other_parameters{
+        Untranslated("The chain state was built under other parameters of the p384tvrf switch rule than "
+                     "this node was started with. ") +
+        advice};
     uint256 stored;
     const bool have_rule{evodb.Read(DB_P384_RULE, stored)};
     if (!IsP384DeploymentPossible(chainman.GetConsensus())) {

@@ -234,8 +234,10 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
             // signature for the same request. (The cheaper check first.)
             const BLSPart part{CheckBLSPart(*islock)};
             if (part == BLSPart::BAD) {
-                LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries is not valid, peer=%d\n", __func__,
-                         islock->txid.ToString(), hash.ToString(), nodeId);
+                LogPrint(BCLog::INSTANTSEND,
+                         "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries is not valid, "
+                         "peer=%d\n",
+                         __func__, islock->txid.ToString(), hash.ToString(), nodeId);
                 // A forged one ends the peer's turn like a certificate that fails, and is scored once for the batch
                 if (data->batchVerifier.badSources.emplace(nodeId).second) {
                     m_peer_manager->PeerMisbehaving(nodeId, OLD_ACTIVE_SET_FAILURE_MISBEHAVIOR_SCORE);
@@ -250,8 +252,10 @@ std::unique_ptr<NetInstantSend::BatchVerificationData> NetInstantSend::BuildVeri
                 // certificate is verified all the same and kept for the cut, where it is the
                 // lock (ProcessInstantSendLock), and the lock stays wanted from its other
                 // announcers, whose copy this node may be able to judge.
-                LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries cannot be judged, peer=%d\n", __func__,
-                         islock->txid.ToString(), hash.ToString(), nodeId);
+                LogPrint(BCLog::INSTANTSEND,
+                         "NetInstantSend::%s -- txid=%s, islock=%s: the BLS signature it carries cannot be judged, "
+                         "peer=%d\n",
+                         __func__, islock->txid.ToString(), hash.ToString(), nodeId);
             }
         }
         llmq::CRecoveredSig recovered_sig;
@@ -406,7 +410,8 @@ Uint256HashMap<NodeId> NetInstantSend::ApplyVerificationResults(
         }
 
         const bool bls_part_checked{data.bls_part_checked.count(hash) != 0};
-        const bool wanted_still{islock->HasBLSPart() && !bls_part_checked && m_is_manager.GetBLSLocks() != llmq::BLSLocks::RETIRED};
+        const bool wanted_still{islock->HasBLSPart() && !bls_part_checked &&
+                                m_is_manager.GetBLSLocks() != llmq::BLSLocks::RETIRED};
         const bool kept{ProcessInstantSendLock(nodeId, hash, islock, bls_part_checked, pending.verified)};
         if (islock->IsP384() && kept && !wanted_still) {
             // Verified and kept: now it is a lock this node has, and nobody else is asked for
@@ -478,7 +483,9 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
     if (!TakesLock(*islock)) {
         // Not scored: peers that predate this check accept and relay such locks, and a lock made
         // just before the switch of the P-384 deployment can arrive just after it.
-        LogPrint(BCLog::INSTANTSEND, "NetInstantSend -- ISDLOCK txid=%s, islock=%s: a lock of this scheme is not taken at this node's tip, peer=%d\n",
+        LogPrint(BCLog::INSTANTSEND,
+                 "NetInstantSend -- ISDLOCK txid=%s, islock=%s: a lock of this scheme is not taken at this node's tip, "
+                 "peer=%d\n",
                  islock->txid.ToString(), hash.ToString(), from);
         return;
     }
@@ -645,7 +652,8 @@ void NetInstantSend::RemoveOverriddenBLSLocks(const uint256& hash, const instant
     }
 }
 
-bool NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received_hash, const instantsend::InstantSendLockPtr& received,
+bool NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received_hash,
+                                            const instantsend::InstantSendLockPtr& received,
                                             const bool bls_part_checked, const bool taken_before)
 {
     uint256 hash{received_hash};
@@ -728,15 +736,21 @@ bool NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
                 // look up) gives way to the lock of a transaction this node has.
                 for (const uint256& txid : m_is_manager.GetHeldForCutTxids()) {
                     uint256 block_hash{};
-                    if (GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman) != nullptr) continue;
+                    if (GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman) != nullptr)
+                        continue;
                     m_is_manager.DropHeldForCut({txid});
                     held = m_is_manager.HoldForCut(hash, islock, from);
                     break;
                 }
             }
-            LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- txid=%s, islock=%s: the lock of a P-384 quorum alone, before the cut: %s, peer=%d\n",
+            LogPrint(BCLog::INSTANTSEND,
+                     "NetInstantSend::%s -- txid=%s, islock=%s: the lock of a P-384 quorum alone, before the cut: %s, "
+                     "peer=%d\n",
                      __func__, islock->txid.ToString(), hash.ToString(),
-                     held == Held::KEPT ? "kept until then" : held == Held::HAS_ONE ? "one is kept for the transaction" : "no room", from);
+                     held == Held::KEPT      ? "kept until then"
+                     : held == Held::HAS_ONE ? "one is kept for the transaction"
+                                             : "no room",
+                     from);
             return held != Held::NO_ROOM;
         }
         // (the cut came while the lock was verified)
@@ -770,7 +784,8 @@ bool NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& received
         }
         // From the block that names the switch, the P-384 quorum signs what the BLS quorum
         // locked, and a lock that was taken late before everything else
-        if (!islock->IsP384() && mode != llmq::BLSLocks::BINDING) QueueRelock(*tx, late ? RelockGroup::LATE : RelockGroup::ARRIVED);
+        if (!islock->IsP384() && mode != llmq::BLSLocks::BINDING)
+            QueueRelock(*tx, late ? RelockGroup::LATE : RelockGroup::ARRIVED);
         // bump m_mempool counter to make sure newly locked txes are picked up by getblocktemplate
         m_mempool.AddTransactionsUpdated(1);
     }
@@ -918,7 +933,8 @@ bool NetInstantSend::TakesLock(const instantsend::InstantSendLock& islock) const
 bool NetInstantSend::IsUnderChainLock(const uint256& txid)
 {
     uint256 block_hash{};
-    if (GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman) == nullptr || block_hash.IsNull()) return false;
+    if (GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman) == nullptr || block_hash.IsNull())
+        return false;
     const auto height{GetBlockHeight(m_is_manager, m_chainman.ActiveChainstate(), block_hash)};
     if (!height) return false;
     if (m_chainlocks.HasChainLock(*height, block_hash)) return true;
@@ -939,7 +955,8 @@ int NetInstantSend::ChainLockHeightProvenByTip(const CBlockIndex& tip)
         if (const auto cbtx{GetTxPayload<CCbTx>(*block.vtx.front(), /*assert_type=*/false)}; cbtx && tip.nHeight > 0) {
             // (an offset is relative to the parent of the block that carries it)
             const auto proven = [&](const uint32_t height_diff) {
-                return height_diff < static_cast<uint32_t>(tip.nHeight) ? tip.nHeight - static_cast<int>(height_diff) - 1 : -1;
+                return height_diff < static_cast<uint32_t>(tip.nHeight) ? tip.nHeight - static_cast<int>(height_diff) - 1
+                                                                        : -1;
             };
             if (cbtx->nVersion >= CCbTx::Version::CLSIG_AND_BALANCE && cbtx->bestCLSignature.Get().IsValid()) {
                 height = std::max(height, proven(cbtx->bestCLHeightDiff));
@@ -964,7 +981,8 @@ llmq::BLSLocks NetInstantSend::UpdateBLSLocks()
             view.highest_chainlock_height = m_chainlocks.GetHighestChainLockHeight();
             // A node that was not there for the ChainLock, or has restarted since, reads it
             // from its tip (only where that decides)
-            if (view.waited && tip->nHeight > last_bls_block->nHeight && view.highest_chainlock_height <= last_bls_block->nHeight) {
+            if (view.waited && tip->nHeight > last_bls_block->nHeight &&
+                view.highest_chainlock_height <= last_bls_block->nHeight) {
                 view.highest_chainlock_height = std::max(view.highest_chainlock_height, ChainLockHeightProvenByTip(*tip));
             }
         }
@@ -1047,7 +1065,8 @@ void NetInstantSend::BLSLocksChanged()
             QueueRelock(*tx, RelockGroup::UNLOCKED_AT_CUT);
         }
     }
-    LogPrintf("NetInstantSend::%s -- %d transactions hold a BLS lock and no P-384 one, %d are without a lock\n", __func__, count, unlocked);
+    LogPrintf("NetInstantSend::%s -- %d transactions hold a BLS lock and no P-384 one, %d are without a lock\n",
+              __func__, count, unlocked);
 }
 
 void NetInstantSend::ClearRelocks()
@@ -1097,8 +1116,9 @@ void NetInstantSend::QueueRelock(const CTransaction& tx, const RelockGroup group
         // their place, the others wait behind everybody else's
         const auto waiting{m_relock_parents.find(parent)};
         const size_t tier{(waiting == m_relock_parents.end() ? 0 : waiting->second) / RELOCK_PER_PARENT};
-        key = group == RelockGroup::ARRIVED ? RelockKey{true, tier, group, m_relock_sequence++, txid}
-                                            : RelockKey{true, tier, group, 0, (HashWriter{} << m_relock_salt << txid).GetHash()};
+        key = group == RelockGroup::ARRIVED
+                  ? RelockKey{true, tier, group, m_relock_sequence++, txid}
+                  : RelockKey{true, tier, group, 0, (HashWriter{} << m_relock_salt << txid).GetHash()};
     }
     EnqueueRelock(txid, QueuedRelock{.key = key, .parent = parent, .attempts = 0});
 }

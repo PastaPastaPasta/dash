@@ -959,7 +959,8 @@ bool CSigSharesManager::AsyncSignIfMember(Consensus::LLMQType llmqType, const ui
     if (m_mn_activeman.GetProTxHash().IsNull()) return false;
 
     // (no session is started for a share that CreateSigShare would not make)
-    if (Consensus::g_p384_active_at_tip && WITH_LOCK(::cs_main, return IsBLSSigningOver(llmqType, m_chainman.ActiveTip(), m_chainman))) {
+    if (Consensus::g_p384_active_at_tip &&
+        WITH_LOCK(::cs_main, return IsBLSSigningOver(llmqType, m_chainman.ActiveTip(), m_chainman))) {
         return false;
     }
 
@@ -1899,8 +1900,8 @@ std::optional<CSigShare> CSigSharesManager::CreateSigShare(const CQuorum& quorum
         // there gets no share either. The last block before the stage still gets its BLS
         // ChainLock: its shares are made while it is the tip.
         if (WITH_LOCK(::cs_main, return IsBLSSigningOver(quorum.params.type, m_chainman.ActiveTip(), m_chainman))) {
-            LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- the BLS quorums of type %d have stopped signing. id=%s\n", __func__,
-                     std23::to_underlying(quorum.params.type), id.ToString());
+            LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- the BLS quorums of type %d have stopped signing. id=%s\n",
+                     __func__, std23::to_underlying(quorum.params.type), id.ToString());
             return std::nullopt;
         }
     }
