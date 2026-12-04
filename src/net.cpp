@@ -4773,7 +4773,8 @@ CNode::CNode(NodeId idIn,
 
     for (const auto& msg : ALL_NET_MESSAGE_TYPES) {
         // Counted with the other unknown messages where the P-384 deployment cannot activate
-        if (!Consensus::P384KnownToPeers() && (msg == NetMsgType::QBP384SHARES || msg == NetMsgType::P384CLSIG || msg == NetMsgType::MNAUTHP384)) {
+        if (!Consensus::P384KnownToPeers() && (msg == NetMsgType::QBP384SHARES || msg == NetMsgType::QP384SESANN || msg == NetMsgType::QP384SHARE ||
+                                               msg == NetMsgType::P384CLSIG || msg == NetMsgType::MNAUTHP384)) {
             continue;
         }
         mapRecvBytesPerMsgType[msg] = 0;

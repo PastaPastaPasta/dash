@@ -78,6 +78,8 @@ static_assert(std::ranges::all_of(std::array{
     NetMsgType::QGETSIGSHARES,
     NetMsgType::QBSIGSHARES,
     NetMsgType::QBP384SHARES,
+    NetMsgType::QP384SESANN,
+    NetMsgType::QP384SHARE,
     NetMsgType::QSIGREC,
     NetMsgType::QSIGSHARE,
     NetMsgType::QGETDATA,
@@ -121,6 +123,8 @@ const static std::string netMessageTypesViolateBlocksOnly[] = {
     NetMsgType::QGETDATA,
     NetMsgType::QGETSIGSHARES,
     NetMsgType::QJUSTIFICATION,
+    NetMsgType::QP384SESANN,
+    NetMsgType::QP384SHARE,
     NetMsgType::QPCOMMITMENT,
     NetMsgType::QSENDRECSIGS,
     NetMsgType::QSIGREC,
@@ -240,7 +244,10 @@ std::string CInv::ToString() const
 bool NetMessageViolatesBlocksOnly(const std::string& msg_type)
 {
     // an unknown message where the P-384 deployment cannot activate
-    if (msg_type == NetMsgType::QBP384SHARES && !Consensus::P384Possible()) return false;
+    if ((msg_type == NetMsgType::QBP384SHARES || msg_type == NetMsgType::QP384SESANN || msg_type == NetMsgType::QP384SHARE) &&
+        !Consensus::P384Possible()) {
+        return false;
+    }
     return netMessageTypesViolateBlocksOnlySet.find(msg_type) != netMessageTypesViolateBlocksOnlySet.end();
 }
 

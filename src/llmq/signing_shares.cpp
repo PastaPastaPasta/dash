@@ -1381,22 +1381,31 @@ bool CSigSharesManager::SendMessages()
     for (auto& pnode : snap.Nodes()) {
 
         if (const auto it1 = sigSessionAnnouncements.find(pnode->GetId()); it1 != sigSessionAnnouncements.end()) {
+            // (the sessions of the P-384 quorums go out in their own message)
             std::vector<CSigSesAnn> msgs;
+            std::vector<CSigSesAnn> p384_msgs;
             msgs.reserve(it1->second.size());
-            for (auto& sigSesAnn : it1->second) {
-                LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::SendMessages -- QSIGSESANN signHash=%s, sessionId=%d, node=%d\n",
-                         sigSesAnn.buildSignHash().ToString(), sigSesAnn.getSessionId(), pnode->GetId());
-                msgs.emplace_back(sigSesAnn);
-                if (msgs.size() == MAX_MSGS_CNT_QSIGSESANN) {
+            const auto push = [&](const bool p384) {
+                if (p384) {
+                    m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QP384SESANN, Using<VectorFormatter<P384SigSesAnnFormatter>>(p384_msgs)));
+                    p384_msgs.clear();
+                } else {
                     m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QSIGSESANN, msgs));
                     msgs.clear();
-                    didSend = true;
                 }
-            }
-            if (!msgs.empty()) {
-                m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QSIGSESANN, msgs));
                 didSend = true;
+            };
+            for (auto& sigSesAnn : it1->second) {
+                const bool p384{Consensus::UsesP384Form(sigSesAnn.getLlmqType())};
+                LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::SendMessages -- %s signHash=%s, sessionId=%d, node=%d\n",
+                         p384 ? NetMsgType::QP384SESANN : NetMsgType::QSIGSESANN,
+                         sigSesAnn.buildSignHash().ToString(), sigSesAnn.getSessionId(), pnode->GetId());
+                auto& batch{p384 ? p384_msgs : msgs};
+                batch.emplace_back(sigSesAnn);
+                if (batch.size() == MAX_MSGS_CNT_QSIGSESANN) push(p384);
             }
+            if (!msgs.empty()) push(false);
+            if (!p384_msgs.empty()) push(true);
         }
 
         if (const auto it = sigSharesToRequest.find(pnode->GetId()); it != sigSharesToRequest.end()) {
@@ -1479,20 +1488,27 @@ bool CSigSharesManager::SendMessages()
         auto lt = sigSharesToSend.find(pnode->GetId());
         if (lt != sigSharesToSend.end()) {
             std::vector<CSigShare> msgs;
-            for (auto& sigShare : lt->second) {
-                LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::SendMessages -- QSIGSHARE signHash=%s, node=%d\n",
-                         sigShare.GetSignHash().ToString(), pnode->GetId());
-                msgs.emplace_back(std::move(sigShare));
-                if (msgs.size() == MAX_MSGS_SIG_SHARES) {
+            std::vector<CSigShare> p384_msgs;
+            const auto push = [&](const bool p384) {
+                if (p384) {
+                    m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QP384SHARE, Using<VectorFormatter<P384SigShareFormatter>>(p384_msgs)));
+                    p384_msgs.clear();
+                } else {
                     m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QSIGSHARE, msgs));
                     msgs.clear();
-                    didSend = true;
                 }
-            }
-            if (!msgs.empty()) {
-                m_connman.PushMessage(pnode, NetMsg::Make(NetMsgType::QSIGSHARE, msgs));
                 didSend = true;
+            };
+            for (auto& sigShare : lt->second) {
+                const bool p384{Consensus::UsesP384Form(sigShare.getLlmqType())};
+                LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::SendMessages -- %s signHash=%s, node=%d\n",
+                         p384 ? NetMsgType::QP384SHARE : NetMsgType::QSIGSHARE, sigShare.GetSignHash().ToString(), pnode->GetId());
+                auto& batch{p384 ? p384_msgs : msgs};
+                batch.emplace_back(std::move(sigShare));
+                if (batch.size() == MAX_MSGS_SIG_SHARES) push(p384);
             }
+            if (!msgs.empty()) push(false);
+            if (!p384_msgs.empty()) push(true);
         }
     }
 

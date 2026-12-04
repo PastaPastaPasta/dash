@@ -267,24 +267,36 @@ BOOST_AUTO_TEST_CASE(sig_shares)
     // a share says which commitment of its quorum it is for: the hash of the verification vector
     const uint256 commitment{tvrf::LazyPoints{quorum.dealing.vvec}.Hash()};
     const llmq::CSigShare share{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, 2, tvrf::LazyPartialEval{quorum.Eval(2)}, commitment};
-    const auto bytes{Ser(share)};
+    // (in the message of its own: the share of a BLS quorum in QSIGSHARE is what it was)
+    DataStream share_stream{};
+    share_stream << Using<llmq::P384SigShareFormatter>(share);
+    const std::vector<uint8_t> bytes{UCharCast(share_stream.data()), UCharCast(share_stream.data()) + share_stream.size()};
     BOOST_CHECK_EQUAL(bytes.size(), 1 + 32 + 2 + 32 + 32 + 113 + 32);
-    const auto read{Deser<llmq::CSigShare>(bytes)};
+    llmq::CSigShare read;
+    share_stream >> Using<llmq::P384SigShareFormatter>(read);
+    BOOST_CHECK(share_stream.empty());
     BOOST_REQUIRE(read.p384Share != nullptr);
+    const llmq::CSigShare bls_share{LLMQType::LLMQ_TEST, quorum_hash, id, msg_hash, 2, CBLSLazySignature{}};
+    BOOST_CHECK_EQUAL(Ser(bls_share).size(), 1 + 32 + 2 + 32 + 32 + 96);
+    BOOST_CHECK_EQUAL(Ser(llmq::CSigShare{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, 2, CBLSLazySignature{}}).size(), 1 + 32 + 2 + 32 + 32 + 96);
     BOOST_CHECK(Ser(*read.p384Share) == Ser(*share.p384Share));
     BOOST_CHECK(read.p384Commitment == commitment);
     // so does the announcement of a session, and that of a BLS quorum is what it was
     const llmq::CSigSesAnn ann{7, LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, commitment};
-    BOOST_CHECK_EQUAL(Ser(ann).size(), 1 + 1 + 32 + 32 + 32 + 32);
-    BOOST_CHECK(Deser<llmq::CSigSesAnn>(Ser(ann)).getP384Commitment() == commitment);
+    DataStream ann_stream{};
+    ann_stream << Using<llmq::P384SigSesAnnFormatter>(ann);
+    BOOST_CHECK_EQUAL(ann_stream.size(), 1U + 1 + 32 + 32 + 32 + 32);
+    llmq::CSigSesAnn ann_read;
+    ann_stream >> Using<llmq::P384SigSesAnnFormatter>(ann_read);
+    BOOST_CHECK(ann_stream.empty() && ann_read.getP384Commitment() == commitment && ann_read.getSessionId() == 7);
     BOOST_CHECK_EQUAL(Ser(llmq::CSigSesAnn{7, LLMQType::LLMQ_TEST, quorum_hash, id, msg_hash}).size(), 1 + 1 + 32 + 32 + 32);
+    // QSIGSESANN has one form, whatever quorum type it names
+    BOOST_CHECK_EQUAL(Ser(ann).size(), 1 + 1 + 32 + 32 + 32);
     BOOST_CHECK_EQUAL(read.getQuorumMember(), 2);
     BOOST_CHECK(read.GetSignHash() == llmq::SignHash(LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash).Get());
     BOOST_CHECK(!Parses<llmq::CSigShare>({bytes.begin(), bytes.end() - 1}));
-    // the same bytes under a BLS type are not a share: 113 bytes where a 96-byte signature goes
-    auto as_bls{bytes};
-    as_bls[0] = 100;
-    BOOST_CHECK(!Parses<llmq::CSigShare>(as_bls));
+    // the bytes are not a share in QSIGSHARE: 145 bytes where a 96-byte signature goes
+    BOOST_CHECK(!Parses<llmq::CSigShare>(bytes));
 
     // a batch of P-384 shares in its own wire form
     llmq::CBatchedSigShares batch;

@@ -287,6 +287,10 @@ inline constexpr const char* QGETSIGSHARES{"qgetsigs"};
 inline constexpr const char* QBSIGSHARES{"qbsigs"};
 /** Batched signature shares of P-384 quorums: the P-384 form of QBSIGSHARES. */
 inline constexpr const char* QBP384SHARES{"qbp384sigs"};
+/** The announcement of a signing session of a P-384 quorum: the P-384 form of QSIGSESANN. */
+inline constexpr const char* QP384SESANN{"qp384sesann"};
+/** Signature shares of P-384 quorums that are sent unasked: the P-384 form of QSIGSHARE. */
+inline constexpr const char* QP384SHARE{"qp384share"};
 inline constexpr const char* QSIGREC{"qsigrec"};
 inline constexpr const char* QSIGSHARE{"qsigshare"};
 inline constexpr const char* QGETDATA{"qgetdata"};
@@ -372,6 +376,8 @@ inline const std::array ALL_NET_MESSAGE_TYPES{std::to_array<std::string>({
     NetMsgType::QGETSIGSHARES,
     NetMsgType::QBSIGSHARES,
     NetMsgType::QBP384SHARES,
+    NetMsgType::QP384SESANN,
+    NetMsgType::QP384SHARE,
     NetMsgType::QSIGREC,
     NetMsgType::QSIGSHARE,
     NetMsgType::QGETDATA,

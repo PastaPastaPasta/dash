@@ -292,7 +292,7 @@ class P384DormantTest(DashTestFramework):
 
         self.log.info("Its messages, its inventory type, its commands and its deployment entry are unknown there")
         peer = node.add_p2p_connection(P2PInterface())
-        for name in (b"p384clsig", b"qbp384sigs", b"mnauthp384"):
+        for name in (b"p384clsig", b"qbp384sigs", b"qp384sesann", b"qp384share", b"mnauthp384"):
             peer.send_message(msg_generic(name, junk))
         peer.send_message(msg_isdlock(nVersion=2, inputs=[COutPoint(1, 0)], txid=2, cycleHash=int(tip, 16), sig=junk))
         peer.sync_with_ping()

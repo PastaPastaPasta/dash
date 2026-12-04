@@ -109,7 +109,7 @@ class LLMQP384P2PTest(DashTestFramework):
 
     def session(self, session_id, request_id, msg_hash, commitment=None):
         """Announces a signing session, as a member does before it sends shares for it."""
-        return msg_generic(b"qsigsesann", ser_compact_size(1) + bytes([session_id, LLMQ_P384_CHAINLOCKS]) +
+        return msg_generic(b"qp384sesann", ser_compact_size(1) + bytes([session_id, LLMQ_P384_CHAINLOCKS]) +
                            ser_uint256(int(self.quorum_hash, 16)) + request_id + msg_hash +
                            (self.commitment if commitment is None else commitment))
 

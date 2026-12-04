@@ -99,29 +99,40 @@ public:
         return key.first;
     }
 
+    //! The share of a BLS quorum, as it travels in QSIGSHARE. The share of a P-384 quorum has
+    //! its own message (QP384SHARE) and its own form (P384SigShareFormatter).
     template <typename Stream>
     void Serialize(Stream& s) const
     {
-        s << llmqType << quorumHash << quorumMember << id << msgHash;
-        if (Consensus::UsesP384Form(llmqType)) {
-            s << *Assert(p384Share) << p384Commitment;
-        } else {
-            s << sigShare;
-        }
+        s << llmqType << quorumHash << quorumMember << id << msgHash << sigShare;
     }
     template <typename Stream>
     void Unserialize(Stream& s)
     {
-        s >> llmqType >> quorumHash >> quorumMember >> id >> msgHash;
-        if (Consensus::UsesP384Form(llmqType)) {
-            tvrf::LazyPartialEval eval;
-            s >> eval >> p384Commitment;
-            p384Share = std::make_shared<const tvrf::LazyPartialEval>(eval);
-        } else {
-            s >> sigShare;
-        }
+        s >> llmqType >> quorumHash >> quorumMember >> id >> msgHash >> sigShare;
         UpdateKey();
     }
+    template <typename Stream>
+    void SerializeP384(Stream& s) const
+    {
+        s << llmqType << quorumHash << quorumMember << id << msgHash << *Assert(p384Share) << p384Commitment;
+    }
+    template <typename Stream>
+    void UnserializeP384(Stream& s)
+    {
+        tvrf::LazyPartialEval eval;
+        s >> llmqType >> quorumHash >> quorumMember >> id >> msgHash >> eval >> p384Commitment;
+        p384Share = std::make_shared<const tvrf::LazyPartialEval>(eval);
+        UpdateKey();
+    }
+};
+
+//! The wire form of a CSigShare in QP384SHARE
+struct P384SigShareFormatter {
+    template <typename Stream>
+    void Ser(Stream& s, const CSigShare& share) { share.SerializeP384(s); }
+    template <typename Stream>
+    void Unser(Stream& s, CSigShare& share) { share.UnserializeP384(s); }
 };
 
 // Batch entries are keyed by sender as well as SigShareKey. QSIGSHARE is accepted from any peer, so two peers can
@@ -156,10 +167,21 @@ public:
     }
     [[nodiscard]] const uint256& getP384Commitment() const { return p384Commitment; }
 
+    //! The announcement of a session of a BLS quorum, as it travels in QSIGSESANN. The one of
+    //! a P-384 quorum has its own message (QP384SESANN) and its own form (P384SigSesAnnFormatter).
     SERIALIZE_METHODS(CSigSesAnn, obj)
     {
         READWRITE(VARINT(obj.sessionId), obj.llmqType, obj.quorumHash, obj.id, obj.msgHash);
-        if (Consensus::UsesP384Form(obj.llmqType)) READWRITE(obj.p384Commitment);
+    }
+    template <typename Stream>
+    void SerializeP384(Stream& s) const
+    {
+        s << VARINT(sessionId) << llmqType << quorumHash << id << msgHash << p384Commitment;
+    }
+    template <typename Stream>
+    void UnserializeP384(Stream& s)
+    {
+        s >> VARINT(sessionId) >> llmqType >> quorumHash >> id >> msgHash >> p384Commitment;
     }
 
     [[nodiscard]] std::string ToString() const;
@@ -210,6 +232,14 @@ public:
 
     [[nodiscard]] size_t Count() const { return sigShares.size() + p384Shares.size(); }
     [[nodiscard]] std::string ToInvString() const;
+};
+
+//! The wire form of a CSigSesAnn in QP384SESANN
+struct P384SigSesAnnFormatter {
+    template <typename Stream>
+    void Ser(Stream& s, const CSigSesAnn& ann) { ann.SerializeP384(s); }
+    template <typename Stream>
+    void Unser(Stream& s, CSigSesAnn& ann) { ann.UnserializeP384(s); }
 };
 
 //! The wire form of a CBatchedSigShares in QBP384SHARES

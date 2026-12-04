@@ -2089,6 +2089,8 @@ inline bool IsQuorumPriorityMessage(const std::string& msg_type)
     if (msg_type == NetMsgType::QSIGSHARE ||
         msg_type == NetMsgType::QBSIGSHARES ||
         msg_type == NetMsgType::QBP384SHARES ||
+        msg_type == NetMsgType::QP384SESANN ||
+        msg_type == NetMsgType::QP384SHARE ||
         msg_type == NetMsgType::QSIGSHARESINV ||
         msg_type == NetMsgType::QGETSIGSHARES ||
         msg_type == NetMsgType::QSIGSESANN ||

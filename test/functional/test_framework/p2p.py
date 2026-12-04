@@ -181,6 +181,8 @@ MESSAGEMAP = {
     b"p384clsig": msg_p384clsig,
     b"platformban": msg_platformban,
     b"qbp384sigs": None,
+    b"qp384sesann": None,
+    b"qp384share": None,
     b"qbsigs": None,
     b"qcomplaint": None,
     b"qcontrib": None,

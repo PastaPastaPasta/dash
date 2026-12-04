@@ -78,8 +78,11 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
     }
 
     if (m_shares_manager == nullptr) return;
-    // An unknown message where the P-384 deployment cannot activate
-    if (msg_type == NetMsgType::QBP384SHARES && !Consensus::P384Possible()) return;
+    // The messages of the P-384 quorums have their own names, so that the messages of the BLS
+    // quorums are what they were, byte for byte. They are unknown messages where the P-384
+    // deployment cannot activate.
+    const bool p384_message{msg_type == NetMsgType::QBP384SHARES || msg_type == NetMsgType::QP384SESANN || msg_type == NetMsgType::QP384SHARE};
+    if (p384_message && !Consensus::P384Possible()) return;
 
     // The shares of a P-384 quorum come from its members, over connections on which they have
     // proved a masternode key. From anybody else they are not read; the sender is scored lightly,
@@ -89,15 +92,23 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
         LogPrint(BCLog::LLMQ_SIGS, "NetSigning::%s -- P-384 shares in %s from a peer that is no masternode, peer=%d\n", __func__, msg_type, pfrom.GetId());
         m_peer_manager->PeerMisbehaving(pfrom.GetId(), 10, "P-384 shares from a peer that is no masternode");
     };
-    if (msg_type == NetMsgType::QBP384SHARES && sender.IsNull()) {
+    if ((msg_type == NetMsgType::QBP384SHARES || msg_type == NetMsgType::QP384SHARE) && sender.IsNull()) {
         refuse_stranger();
         return;
     }
+    // A quorum type in the message of the other scheme: nobody sends that by mistake
+    const auto wrong_scheme = [&](const Consensus::LLMQType type) {
+        if (Consensus::UsesP384Form(type) == p384_message) return false;
+        LogPrint(BCLog::LLMQ_SIGS, "NetSigning::%s -- llmqType[%d] in %s from peer=%d\n", __func__, std23::to_underlying(type), msg_type, pfrom.GetId());
+        BanNode(pfrom.GetId());
+        return true;
+    };
 
-    if (m_sporkman.IsSporkActive(SPORK_21_QUORUM_ALL_CONNECTED) && msg_type == NetMsgType::QSIGSHARE) {
+    if (m_sporkman.IsSporkActive(SPORK_21_QUORUM_ALL_CONNECTED) && (msg_type == NetMsgType::QSIGSHARE || msg_type == NetMsgType::QP384SHARE)) {
         std::vector<CSigShare> receivedSigShares;
         try {
-            if (!UnserializeVectorWithMaxSize(vRecv, receivedSigShares, CSigSharesManager::MAX_MSGS_SIG_SHARES)) {
+            if (!(p384_message ? UnserializeVectorWithMaxSize<P384SigShareFormatter>(vRecv, receivedSigShares, CSigSharesManager::MAX_MSGS_SIG_SHARES)
+                               : UnserializeVectorWithMaxSize(vRecv, receivedSigShares, CSigSharesManager::MAX_MSGS_SIG_SHARES))) {
                 throw std::ios_base::failure("QSIGSHARE vector size too large");
             }
         } catch (const std::ios_base::failure& e) {
@@ -107,10 +118,7 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
             throw;
         }
 
-        if (sender.IsNull() && std::ranges::any_of(receivedSigShares, [](const auto& share) { return Consensus::UsesP384Form(share.getLlmqType()); })) {
-            refuse_stranger();
-            return;
-        }
+        if (std::ranges::any_of(receivedSigShares, [&](const auto& share) { return wrong_scheme(share.getLlmqType()); })) return;
         for (const auto& sigShare : receivedSigShares) {
             // The LLMQ type comes straight off the wire as an unvalidated uint8_t. Reject types
             // this chain doesn't register before touching ProcessMessageSigShare(): the quorum
@@ -129,10 +137,11 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
         }
     }
 
-    if (msg_type == NetMsgType::QSIGSESANN) {
+    if (msg_type == NetMsgType::QSIGSESANN || msg_type == NetMsgType::QP384SESANN) {
         std::vector<CSigSesAnn> msgs;
         try {
-            if (!UnserializeVectorWithMaxSize(vRecv, msgs, CSigSharesManager::MAX_MSGS_CNT_QSIGSESANN)) {
+            if (!(p384_message ? UnserializeVectorWithMaxSize<P384SigSesAnnFormatter>(vRecv, msgs, CSigSharesManager::MAX_MSGS_CNT_QSIGSESANN)
+                               : UnserializeVectorWithMaxSize(vRecv, msgs, CSigSharesManager::MAX_MSGS_CNT_QSIGSESANN))) {
                 throw std::ios_base::failure("QSIGSESANN vector size too large");
             }
         } catch (const std::ios_base::failure& e) {
@@ -141,6 +150,7 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
             BanNode(pfrom.GetId());
             throw;
         }
+        if (std::ranges::any_of(msgs, [&](const auto& ann) { return wrong_scheme(ann.getLlmqType()); })) return;
         if (!std::ranges::all_of(msgs, [this, &pfrom](const auto& ann) {
                 return m_shares_manager->ProcessMessageSigSesAnn(pfrom, ann);
             })) {
