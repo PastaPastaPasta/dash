@@ -388,7 +388,42 @@ static bool IsCurrentForFeeEstimation(Chainstate& active_chainstate) EXCLUSIVE_L
     return true;
 }
 
-void Chainstate::RemoveStaleAttestationUpdates(CTxMemPool& pool, gsl::not_null<const CBlockIndex*> tip, bool after_reorg)
+void Chainstate::SetAttestationUpdateAside(const CTransactionRef& tx)
+{
+    AssertLockHeld(::cs_main);
+    if (tx->nType != TRANSACTION_PROVIDER_UPDATE_ATTESTATION) return;
+    const size_t size{tx->GetTotalSize()};
+    // Beyond the bound an update is dropped, and comes back when its wallet sends it again
+    if (m_attestation_updates_aside_bytes + size > MAX_DISCONNECTED_TX_POOL_BYTES) return;
+    m_attestation_updates_aside_bytes += size;
+    m_attestation_updates_aside.push_back(tx);
+}
+
+void Chainstate::ReofferAttestationUpdates()
+{
+    AssertLockHeld(::cs_main);
+    AssertLockHeld(m_mempool->cs);
+    if (m_attestation_updates_aside.empty()) return;
+    // As in MaybeUpdateMempoolForReorg: the notification that moves the list comes after this
+    m_special_tx.UpdatedMNListTip(m_chain.Tip());
+    auto offered{std::exchange(m_attestation_updates_aside, {})};
+    m_attestation_updates_aside_bytes = 0;
+    // From the top after each one that went in: one of them may spend what another pays back
+    for (bool accepted{true}; accepted;) {
+        accepted = false;
+        for (auto it{offered.begin()}; it != offered.end(); ++it) {
+            if (AcceptToMemoryPool(*this, *it, GetTime(), /*bypass_limits=*/false, /*test_accept=*/false).m_result_type ==
+                MempoolAcceptResult::ResultType::VALID) {
+                offered.erase(it);
+                accepted = true;
+                break;
+            }
+        }
+    }
+}
+
+void Chainstate::RemoveStaleAttestationUpdates(CTxMemPool& pool, gsl::not_null<const CBlockIndex*> tip, bool after_reorg,
+                                               bool set_aside)
 {
     AssertLockHeld(::cs_main);
     AssertLockHeld(pool.cs);
@@ -404,14 +439,17 @@ void Chainstate::RemoveStaleAttestationUpdates(CTxMemPool& pool, gsl::not_null<c
     const pqattest::PendingUpdateCheck check{mn_list, height, params, {stages.Active(height), stages.Frozen(height)},
                                              stages.freeze == height ? height - params.pqcl.freezeContestWindow
                                                                      : std::numeric_limits<int>::max()};
-    pool.removeAttestationUpdatesIf([&](const CTxMemPoolEntry& entry) {
-        return check.IsStale(entry.GetTx(), after_reorg ? &entry.validForProTxKey : nullptr);
+    pool.removeAttestationUpdatesIf([&](const CTxMemPoolEntry& entry) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        const bool stale{check.IsStale(entry.GetTx(), after_reorg ? &entry.validForProTxKey : nullptr)};
+        if (stale && set_aside) SetAttestationUpdateAside(entry.GetSharedTx());
+        return stale;
     });
 }
 
 void Chainstate::MaybeUpdateMempoolForReorg(
     DisconnectedBlockTransactions& disconnectpool,
-    bool fAddToMempool)
+    bool fAddToMempool,
+    bool set_updates_aside)
 {
     if (!m_mempool) return;
 
@@ -425,8 +463,9 @@ void Chainstate::MaybeUpdateMempoolForReorg(
     }
     // A pending attestation key update that the new tip made impossible goes before the
     // transactions of the disconnected blocks come back: it would hold its slot's one place
-    // against the transaction that made it possible, and both would be gone.
-    if (m_chain.Tip()) RemoveStaleAttestationUpdates(*m_mempool, m_chain.Tip(), /*after_reorg=*/true);
+    // against the transaction that made it possible, and both would be gone. On a tip that
+    // the node only passes, what goes is set aside for the tip it ends on.
+    if (m_chain.Tip()) RemoveStaleAttestationUpdates(*m_mempool, m_chain.Tip(), /*after_reorg=*/true, set_updates_aside);
     std::vector<uint256> vHashUpdate;
     {
         // disconnectpool is ordered so that the front is the most recently-confirmed
@@ -445,6 +484,7 @@ void Chainstate::MaybeUpdateMempoolForReorg(
                 // If the transaction doesn't make it in to the mempool, remove any
                 // transactions that depend on it (which would now be orphans).
                 m_mempool->removeRecursive(**it, MemPoolRemovalReason::REORG);
+                if (set_updates_aside) SetAttestationUpdateAside(*it);
             } else if (m_mempool->exists((*it)->GetHash())) {
                 vHashUpdate.push_back((*it)->GetHash());
             }
@@ -3672,7 +3712,7 @@ bool Chainstate::ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew,
         // A pending attestation key update that no block on this tip can include with effect any
         // more would keep its slot in the mempool to itself. Not while a reorganisation is on
         // its way: what a block in the middle of the new branch makes of an update says nothing
-        // about the tip the node ends on, and MaybeUpdateMempoolForReorg judges there.
+        // about the tip the node ends on, and ActivateBestChainStep judges there.
         if (!reorganising) RemoveStaleAttestationUpdates(*m_mempool, pindexNew, /*after_reorg=*/false);
         disconnectpool.removeForBlock(blockConnecting.vtx);
     }
@@ -3882,8 +3922,12 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
     if (fBlocksDisconnected) {
         // If any blocks were disconnected, disconnectpool may be non empty.  Add
         // any disconnected transactions back to the mempool.
-        MaybeUpdateMempoolForReorg(disconnectpool, true);
+        MaybeUpdateMempoolForReorg(disconnectpool, true, /*set_updates_aside=*/m_chain.Tip() != pindexMostWork);
     }
+    // The tip this node was on its way to, in this step or since blocks were disconnected by
+    // InvalidateBlock or MarkConflictingBlock: the updates that a tip on the way had no place
+    // for are judged here
+    if (m_mempool && m_chain.Tip() == pindexMostWork) ReofferAttestationUpdates();
     if (m_mempool) m_mempool->check(this->CoinsTip(), this->m_chain.Height() + 1);
 
     CheckForkWarningConditions();
@@ -4173,7 +4217,8 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* pinde
         // transactions back to the mempool if disconnecting was successful,
         // and we're not doing a very deep invalidation (in which case
         // keeping the mempool up to date is probably futile anyway).
-        MaybeUpdateMempoolForReorg(disconnectpool, /* fAddToMempool = */ (++disconnected <= 10) && ret);
+        MaybeUpdateMempoolForReorg(disconnectpool, /* fAddToMempool = */ (++disconnected <= 10) && ret,
+                                   /*set_updates_aside=*/true);
         if (!ret) return false;
         assert(invalid_walk_tip->pprev == m_chain.Tip());
 
@@ -4341,7 +4386,7 @@ bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *
 
     // DisconnectTip will add transactions to disconnectpool; try to add these
     // back to the mempool.
-        MaybeUpdateMempoolForReorg(disconnectpool, true);
+        MaybeUpdateMempoolForReorg(disconnectpool, true, /*set_updates_aside=*/true);
     } // m_mempool.cs
 
     // The resulting new best tip may not be in setBlockIndexCandidates anymore, so

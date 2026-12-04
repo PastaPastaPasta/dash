@@ -873,9 +873,10 @@ class PQCLNetworkTest(PQCLTestFramework):
         # The exit names a key that is not in the slot on this tip. It goes, and the rotation
         # that the block had comes back: one place per slot, and it is the rotation's.
         assert_equal(plain.getrawmempool(), [rotation])
+        # The fork block was a tip on the node's way: with the block back, the exit is too
         plain.reconsiderblock(rotation_block)
         assert_equal(plain.getbestblockhash(), rotation_block)
-        assert_equal(plain.getrawmempool(), [])
+        assert_equal(plain.getrawmempool(), [exit_tx])
         assert exit_tx in node0.getrawmempool()
         plain.setnetworkactive(True)
         for i in range(len(self.nodes)):

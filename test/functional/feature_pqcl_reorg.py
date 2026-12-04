@@ -24,6 +24,17 @@ After each step the mempool of the node that holds the wallet and of a node that
 is compared with the mempool of a node that was set up anew on the new branch and was then
 given every transaction the others had: those that waited first, then those of the blocks
 that were disconnected.
+
+A node comes to the other branch in one of three ways (--path):
+
+- branch: it is handed the blocks in their order, and reorganises when the branch is the
+  longer one;
+- invalidate: it has the other branch as far as its own goes, and its own is then declared
+  invalid, as a ChainLock for the other branch does it. The node goes by way of the fork
+  block, where its mempool is made to agree with that tip, to the other branch;
+- headers: it has the headers of the branch and gets its blocks from the top down, as when
+  they are fetched from several peers. It reorganises to the first block that has more work
+  than its tip and goes on from there.
 """
 
 import shutil
@@ -45,6 +56,11 @@ SPECIAL_TX_HEAD = (5, 6)
 
 class PQCLReorgTest(PQCLTestFramework):
     CYCLE = CYCLE
+
+    def add_options(self, parser):
+        super().add_options(parser)
+        parser.add_argument("--path", dest="path", default="branch", choices=["branch", "invalidate", "headers"],
+                            help="How a node comes to the other branch (default: %(default)s)")
 
     def set_test_params(self):
         # node 0: wallet of every key. node 1 follows it. node 2 builds the other branch.
@@ -109,6 +125,7 @@ class PQCLReorgTest(PQCLTestFramework):
         node0, follower, builder, _ = self.nodes
         self.sync_mempools([node0, follower])
         old_height = node0.getblockcount()
+        old_first = node0.getblockhash(fork_height + 1)
         assert_greater_than(new_height, old_height)
         assert_greater_than(old_height, fork_height)
         # Parents ahead of their children
@@ -139,8 +156,22 @@ class PQCLReorgTest(PQCLTestFramework):
             assert_equal(len(self.transactions(builder, branch[-1])), len(include.get(height, [])))
         assert_equal(builder.getblockcount(), new_height)
         for node in (node0, follower):
-            for block_hash in branch:
-                node.submitblock(builder.getblock(block_hash, 0))
+            if self.options.path == "invalidate":
+                known = branch[:old_height - fork_height]
+                for block_hash in known:
+                    node.submitblock(builder.getblock(block_hash, 0))
+                # Of two tips with the same work a node stays on the one it saw first
+                assert_equal(node.getblockhash(fork_height + 1), old_first)
+                node.invalidateblock(old_first)
+                assert_equal(node.getbestblockhash(), known[-1])
+            if self.options.path == "headers":
+                for block_hash in branch:
+                    node.submitheader(builder.getblockheader(block_hash, False))
+                for block_hash in reversed(branch):
+                    node.submitblock(builder.getblock(block_hash, 0))
+            else:
+                for block_hash in branch:
+                    node.submitblock(builder.getblock(block_hash, 0))
             assert_equal(node.getbestblockhash(), branch[-1])
             node.syncwithvalidationinterfacequeue()
 
