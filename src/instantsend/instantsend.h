@@ -39,6 +39,9 @@ struct PendingISLockFromPeer {
     InstantSendLockPtr islock;
     //! Verified and announced while it waited for its transaction, so peers may still request it
     bool verified{false};
+    //! The other peers that delivered this lock while it waited. What one peer sent next to it
+    //! decides how much that peer gets verified, not whether this lock is.
+    std::vector<NodeId> also_from{};
 };
 
 struct PendingISLockEntry : PendingISLockFromPeer {
@@ -72,6 +75,9 @@ private:
     Uint256HashMap<instantsend::PendingISLockFromPeer> pendingInstantSendLocks GUARDED_BY(cs_pendingLocks);
     // Tried to verify but there is no tx yet
     Uint256HashMap<instantsend::PendingISLockFromPeer> pendingNoTxInstantSendLocks GUARDED_BY(cs_pendingLocks);
+    //! Verified locks of a P-384 quorum alone, received before this node takes such a lock
+    //! (llmq::BLSLocks): kept until it does, see HoldForCut
+    Uint256HashMap<instantsend::PendingISLockFromPeer> m_held_for_cut GUARDED_BY(cs_pendingLocks);
     // Regtest-only: when false, FetchPendingLocks() hands out nothing so tests can queue a deterministic batch
     bool m_fetch_pending_active GUARDED_BY(cs_pendingLocks){true};
 
@@ -93,15 +99,12 @@ private:
     mutable Mutex cs_timingsTxSeen;
     Uint256HashMap<SteadyClock::time_point> timingsTxSeen GUARDED_BY(cs_timingsTxSeen);
 
-    //! What BLS locks are worth by the tip of the active chain. Written under cs_main with the tip.
+    //! Whether this node still takes the locks of BLS quorums, see llmq::BLSLocks. Written under cs_main.
     std::atomic<llmq::BLSLocks> m_bls_locks{llmq::BLSLocks::BINDING};
-    //! Blocks that were refused for a BLS lock, to be looked at again once such locks bind nothing
-    mutable Mutex cs_refused;
-    std::vector<uint256> m_refused_for_bls_lock GUARDED_BY(cs_refused);
-    //! Whether m_refused_for_bls_lock holds what the database has
-    bool m_refused_loaded GUARDED_BY(cs_refused){false};
-    //! Transactions whose BLS lock SetBLSLocks removed, and which are without a lock since
-    std::vector<uint256> m_unlocked_at_handover GUARDED_BY(cs_refused);
+    //! Transactions whose BLS lock was taken late, see MarkLateBLSLock
+    mutable Mutex cs_late;
+    mutable Uint256HashSet m_late_bls_locks GUARDED_BY(cs_late);
+    static constexpr size_t MAX_LATE_BLS_LOCKS{10000};
 
     mutable Mutex cs_height_cache;
     static constexpr size_t MAX_BLOCK_HEIGHT_CACHE{16384};
@@ -132,50 +135,33 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingLocks);
     bool HasTxForLock(const uint256& islockHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 
-    /**
-     * With the tip. Where the next block becomes one of the exclusive stage, the BLS locks that
-     * were taken while that stage was named are removed with it: a node that was past this
-     * block when one of them was made never took it, and what a node holds must not differ
-     * between nodes for good. (The ones that were taken before are kept: every node has them.)
-     */
-    void SetBLSLocks(llmq::BLSLocks mode) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused, !cs_pendingLocks);
-    //! The transactions that lost their lock that way since this was last asked
-    [[nodiscard]] std::vector<uint256> TakeUnlockedAtHandover() EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
+    void SetBLSLocks(llmq::BLSLocks mode) { m_bls_locks = mode; }
     [[nodiscard]] llmq::BLSLocks GetBLSLocks() const { return m_bls_locks; }
 
-    //! Whether the transaction holds a lock that binds at the tip: the next block and the mempool are held to it
-    bool IsLocked(const uint256& txHash) const;
+    //! Whether the transaction holds a lock that is shown to whoever asks. (A lock binds from
+    //! when it is taken until its transaction is under a ChainLock, whichever quorum made it,
+    //! shown or not: see MarkLateBLSLock.)
+    bool IsLocked(const uint256& txHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
     /**
-     * Whether the transaction holds a lock that somebody can act on: one that binds now and
-     * will go on binding. Between the block that names the start of the exclusive stage of the
-     * P-384 deployment and that start, that is the lock of the P-384 quorum only.
+     * The BLS lock of this transaction was taken with the tip at the last block before the
+     * exclusive stage or above. The BLS quorums have stopped signing by then, so an honest lock
+     * that arrives now was held back, and the nodes that have passed the cut do not take it.
+     * It binds like any lock, and the transaction is shown as locked only once it holds the
+     * lock of the P-384 quorum: nobody acts on a lock that part of the network refuses.
      */
-    bool IsLockFinal(const uint256& txHash) const;
+    void MarkLateBLSLock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
+    void ForgetLateBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_late);
     //! Whether the transaction holds the lock of a P-384 quorum
     bool HasP384Lock(const uint256& txHash) const;
+    instantsend::InstantSendLockPtr GetInstantSendLockByInput(const COutPoint& outpoint) const { return db.GetInstantSendLockByInput(outpoint); }
     bool IsWaitingForTx(const uint256& txHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx) const;
+    std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> ConflictingISLockIfAny(const CTransaction& tx) const;
     /**
-     * A lock on another transaction that spends an input of `tx`. `bls_binds` says whether the
-     * lock of a BLS quorum counts: by the tip if it is not given, and by the block's own place in
-     * its chain where a block is validated. (A block is connected on the tip, so the two agree
-     * there. The BLS locks that were taken while the start of the exclusive stage was named are
-     * gone from the database when a block of that stage is next: CInstantSendDb::IsHandoverLock.)
+     * One of these peers' certificates failed: what else they delivered is not verified on
+     * their account. A lock that another peer delivered as well stays; one that nobody else
+     * delivered is dropped unverified, and is then a lock this node does not have.
      */
-    instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx, std::optional<bool> bls_binds = std::nullopt) const;
-    struct Conflict {
-        uint256 islock_hash;
-        uint256 txid;
-        bool p384;
-        //! the lock of a BLS quorum that goes with the last block before the exclusive stage
-        bool handover;
-    };
-    std::optional<Conflict> ConflictingISLockIfAny(const CTransaction& tx, std::optional<bool> bls_binds = std::nullopt) const;
-    //! A block was refused for a BLS lock only that goes with the last block before the
-    //! exclusive stage. Kept, also across a restart, until ForgetRefusedForBLSLock.
-    void NoteRefusedForBLSLock(const uint256& block_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
-    [[nodiscard]] std::vector<uint256> GetRefusedForBLSLock() EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
-    void ForgetRefusedForBLSLock(const std::vector<uint256>& block_hashes) EXCLUSIVE_LOCKS_REQUIRED(!cs_refused);
-    //! The unverified P-384 locks that wait from these peers are not verified: one of theirs failed
     void DropPendingP384LocksFrom(const std::set<NodeId>& peers) EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     //! The transactions that hold the lock of a BLS quorum and none of a P-384 quorum
     [[nodiscard]] std::vector<uint256> GetBLSLockedTxids() const { return db.GetBLSLockedTxids(); }
@@ -198,12 +184,21 @@ public:
     //! Whether a verified P-384 lock of this transaction is waiting for the transaction to arrive
     bool HasWaitingP384Lock(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     /**
-     * Removes every lock of a BLS quorum, installed or waiting, and returns how many. For when
-     * a ChainLock holds a block that the exclusive stage of the P-384 deployment follows: no
-     * chain on which such a lock binds can become the active one any more. Until then they are
-     * kept without effect (BLSLocks::RETIRED), for a reorganisation to below that block.
+     * A verified lock of a P-384 quorum alone, at a node that still takes the locks of BLS
+     * quorums: it is not installed, since until the cut a lock of the P-384 quorum binds only
+     * together with the BLS quorum's signature, and it is not lost either. Returns whether it
+     * is kept (there is room, and no other is kept for the transaction).
      */
-    size_t RetireBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    bool HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    //! Whether such a lock is kept for the transaction
+    bool IsHeldForCut(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    //! The cut has come: those locks go to the queue of the locks that are processed
+    size_t ReleaseHeldForCut() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    //! The cut has come: a lock of a BLS quorum that was not verified by now is not taken
+    size_t DropUnverifiedBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    //! Every transaction that is tracked without a lock is asked about again
+    void RetryAllNonLocked() EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingRetry);
 
     bool PreVerifyIsLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from) const;
 

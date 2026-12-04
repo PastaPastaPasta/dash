@@ -737,14 +737,6 @@ public:
     /** Remove invalidity status from a block and its descendants. */
     void ResetBlockFailureFlags(CBlockIndex* pindex, bool ignore_chainlocks = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-    /**
-     * The same for a block that was refused for a reason that holds no more, as if the block
-     * and what was built on it had only just arrived: among chains of equal work, the one this
-     * node has built on since keeps its precedence over what was seen first and refused. Nothing
-     * is done for a block with an ancestor that has failed since.
-     */
-    void ReconsiderRefusedBlock(CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
-
     /** Replay blocks that aren't fully applied to the database. */
     bool ReplayBlocks();
     /** Ensures we have a genesis block in the block tree, possibly writing one to disk. */

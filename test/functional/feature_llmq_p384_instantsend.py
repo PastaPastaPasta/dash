@@ -170,15 +170,16 @@ class LLMQP384InstantSendTest(DashTestFramework):
         assert_equal((stages(node)['exclusive_height'], stages(node)['exclusive_height_final']), (EXCLUSIVE_HEIGHT, False))
         txid = node.sendtoaddress(node.getnewaddress(), 1)
         self.wait_for_instantlock(txid)
-        # reported as locked only with the lock that binds from the switch
-        for n in self.nodes:
-            assert_equal(scheme(n, txid), 'p384tvrf')
-        self.wait_until(lambda: all(scheme(n, self.before_naming) == 'p384tvrf' for n in self.nodes), timeout=60)
+        # locked by the BLS quorum, and then by the P-384 quorum with the BLS quorum's signature in the lock
+        self.wait_until(lambda: all(scheme(n, locked) == 'p384tvrf' for n in self.nodes for locked in (txid, self.before_naming)), timeout=60)
+        assert_equal(bytes.fromhex(node.getislocks([txid])[0]['hex'])[0], 3)
 
-        empty_block()
+        last = empty_block()
         assert_equal(node.getblockcount(), EXCLUSIVE_HEIGHT - 1)
+        # the cut: the ChainLock of the last block before the exclusive stage
+        self.wait_for_chainlocked_block_all_nodes(last)
         for n in self.nodes:
-            assert_equal(stages(n)['bls_instantsend_locks'], "retired")
+            self.wait_until(lambda: stages(n)['bls_instantsend_locks'] == "retired", timeout=20)
             assert_equal(stages(n)['exclusive_height_final'], True)
             for locked in (txid, self.before_naming):
                 assert_equal(scheme(n, locked), 'p384tvrf')

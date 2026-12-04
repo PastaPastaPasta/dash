@@ -19,6 +19,7 @@
 #include <optional>
 #include <set>
 #include <thread>
+#include <tuple>
 #include <vector>
 
 class ChainstateManager;
@@ -71,7 +72,7 @@ public:
     void Stop() override;
     void Interrupt() override { workInterrupt(); };
 
-    void WorkThreadMain();
+    void WorkThreadMain() EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
 
 protected:
     // -- CValidationInterface
@@ -85,7 +86,8 @@ protected:
         EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     void BlockDisconnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindexDisconnected) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
-    void NotifyChainLock(const CBlockIndex* pindex, const std::shared_ptr<const chainlock::ChainLockSig>& clsig) override;
+    void NotifyChainLock(const CBlockIndex* pindex, const std::shared_ptr<const chainlock::ChainLockSig>& clsig) override
+        EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
 
 private:
     struct BatchVerificationData;
@@ -97,7 +99,7 @@ private:
     std::unique_ptr<BatchVerificationData> BuildVerificationBatch(const Consensus::LLMQParams& llmq_params,
                                                                   int signOffset, bool ban,
                                                                   const std::vector<instantsend::PendingISLockEntry>& pend);
-    Uint256HashSet ApplyVerificationResults(
+    Uint256HashMap<NodeId> ApplyVerificationResults(
         const Consensus::LLMQParams& llmq_params, bool ban,
         BatchVerificationData& data,
         const std::vector<instantsend::PendingISLockEntry>& pend) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
@@ -105,13 +107,22 @@ private:
     void ProcessPendingISLocks(std::vector<instantsend::PendingISLockEntry>&& locks_to_process) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     void ProcessPendingISLocksOfType(Consensus::LLMQType llmqType, std::vector<instantsend::PendingISLockEntry>&& locks_to_process)
         EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
-    void ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock)
-        EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    /**
+     * @param bls_part_checked The signature of the BLS quorum that the lock carries was verified
+     * @param taken_before The lock was verified before and waited for its transaction
+     */
+    void ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock,
+                                bool bls_part_checked, bool taken_before) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    enum class BLSPart { GOOD, BAD, UNKNOWN };
+    //! The signature of the BLS quorum in a lock that carries one next to the certificate
+    BLSPart CheckBLSPart(const instantsend::InstantSendLock& islock);
     void RemoveMempoolConflictsForLock(const uint256& hash, const instantsend::InstantSendLock& islock);
 
-    Uint256HashSet ProcessPendingInstantSendLocks(
+    Uint256HashMap<NodeId> ProcessPendingInstantSendLocks(
         const Consensus::LLMQParams& llmq_params, int signOffset, bool ban,
         const std::vector<instantsend::PendingISLockEntry>& pend) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    //! The BLS lock of another transaction on an input of a lock of the P-384 quorum goes, after the cut
+    void RemoveOverriddenBLSLocks(const uint256& hash, const instantsend::InstantSendLock& islock);
 
     void ResolveBlockConflicts(const uint256& islockHash, const instantsend::InstantSendLock& islock);
 
@@ -120,17 +131,14 @@ private:
     void HandleFullyConfirmedBlock(const CBlockIndex* pindex);
     //! Whether this node takes a lock of this scheme at its tip
     bool TakesLock(const instantsend::InstantSendLock& islock) const;
-    /**
-     * What BLS locks are worth changed with the tip (llmq::BLSLocks): see the definition for
-     * what follows each change.
-     */
+    //! Whether this node still takes the locks of BLS quorums (llmq::BLSLocks), from the tip
+    //! and the ChainLocks it holds now
+    llmq::BLSLocks UpdateBLSLocks() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    //! Looks whether that has changed, and does what follows a change: see the definition
     void BLSLocksChanged() EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
-    //! The blocks that were refused for a BLS lock are blocks like any other once those locks
-    //! bind nothing: called by the work thread
-    void ReconsiderRefusedBlocks();
-    std::atomic<bool> m_reconsider_refused{false};
     //! A transaction that holds a BLS lock is to get the lock of the P-384 quorum. Only a masternode signs.
-    void QueueRelock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
+    //! `arrived`: its BLS lock was taken after the block that names the switch, and it waits behind the ones before
+    void QueueRelock(const CTransaction& tx, bool arrived) EXCLUSIVE_LOCKS_REQUIRED(!m_relock_mutex);
     /**
      * Sign for queued transactions, a bounded number of signing sessions at a time: every
      * member starts the same sessions with every other, and a peer drops what goes beyond its
@@ -148,20 +156,42 @@ private:
     CTxMemPool& m_mempool;
     const CMasternodeSync& m_mn_sync;
 
+    /**
+     * The place of a transaction in the queue. Every member computes it alike and nobody can
+     * choose it: the transactions that were locked before the block that names the switch come
+     * first, in the order of the hash of that block's hash and their id; the ones locked since
+     * follow in the order in which their locks arrived. A transaction beyond the first few that
+     * spend the outputs of one transaction waits behind everything else of its kind.
+     */
+    using RelockKey = std::tuple</*tier=*/size_t, /*arrived=*/bool, /*sequence=*/uint64_t, /*rank=*/uint256>;
     struct Relock {
         SteadyClock::time_point started;
         size_t sessions{0};
         int attempts{0};
         //! When the lock was seen: the sessions go on counting for a while at the peers
         std::optional<SteadyClock::time_point> locked;
+        RelockKey key;
+        uint256 parent;
+    };
+    struct QueuedRelock {
+        RelockKey key;
+        uint256 parent;
+        int attempts{0};
     };
     mutable Mutex m_relock_mutex;
-    //! Transactions waiting to be signed for, in the order in which every member takes them
-    std::set<uint256> m_relock_queue GUARDED_BY(m_relock_mutex);
-    //! How often each of them was signed for without a lock
-    Uint256HashMap<int> m_relock_attempts GUARDED_BY(m_relock_mutex);
+    //! Transactions waiting to be signed for, in the order in which they are taken
+    std::map<RelockKey, uint256> m_relock_queue GUARDED_BY(m_relock_mutex);
+    Uint256HashMap<QueuedRelock> m_relock_queued GUARDED_BY(m_relock_mutex);
+    //! How many waiting transactions spend outputs of one transaction
+    Uint256HashMap<size_t> m_relock_parents GUARDED_BY(m_relock_mutex);
+    uint64_t m_relock_sequence GUARDED_BY(m_relock_mutex){0};
+    //! The hash of the block that names the switch, for the order of what was locked before it
+    uint256 m_relock_salt GUARDED_BY(m_relock_mutex);
     //! Transactions that are being signed for
     Uint256HashMap<Relock> m_relocking GUARDED_BY(m_relock_mutex);
+    void ClearRelocks() EXCLUSIVE_LOCKS_REQUIRED(m_relock_mutex);
+    void EnqueueRelock(const uint256& txid, const QueuedRelock& queued) EXCLUSIVE_LOCKS_REQUIRED(m_relock_mutex);
+    void DequeueRelock(const uint256& txid) EXCLUSIVE_LOCKS_REQUIRED(m_relock_mutex);
     //! The value of llmq::BLSLocks that was acted on last
     std::atomic<llmq::BLSLocks> m_seen_bls_locks{llmq::BLSLocks::BINDING};
 

@@ -159,7 +159,7 @@ void TxToJSON(const CTransaction& tx, const uint256 hashBlock, const  CTxMemPool
         }
     }
 
-    bool fLocked = isman.IsLockFinal(txid);
+    bool fLocked = isman.IsLocked(txid);
     entry.pushKV("instantlock", fLocked || chainLock);
     entry.pushKV("instantlock_internal", fLocked);
     entry.pushKV("chainlock", chainLock);
@@ -898,7 +898,7 @@ static RPCHelpMan getassetunlockstatuses()
                    !mempooled.empty() && !nSpecificCoreHeight.has_value()) {
             obj.pushKV("status", "mempooled");
             obj.pushKV("instantlock", std::any_of(mempooled.begin(), mempooled.end(),
-                                                  [&](const uint256& txid) { return isman.IsLockFinal(txid); }));
+                                                  [&](const uint256& txid) { return isman.IsLocked(txid); }));
         } else {
             obj.pushKV("status", "unknown");
         }

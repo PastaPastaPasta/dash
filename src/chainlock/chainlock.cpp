@@ -64,6 +64,14 @@ int32_t Chainlocks::GetBestChainLockHeight() const
     return bestChainLock.getHeight();
 }
 
+int32_t Chainlocks::GetHighestChainLockHeight() const
+{
+    LOCK(cs);
+    int32_t height{std::max({bestChainLock.getHeight(), m_last_bls_chainlock.getHeight(), m_shadow_p384_chainlock.getHeight()})};
+    for (const auto& [_, clsig] : m_held) height = std::max(height, clsig.getHeight());
+    return height;
+}
+
 bool Chainlocks::HasChainLock(int nHeight, const uint256& blockHash) const
 {
     LOCK(cs);

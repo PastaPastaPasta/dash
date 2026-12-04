@@ -194,37 +194,48 @@ P384Stage GetP384BaseStage(const CBlockIndex* pindexPrev, const ChainstateManage
 P384Stage GetP384StageAtHeight(int height, const CBlockIndex* pindexTip, const ChainstateManager& chainman);
 
 /**
- * The quorum type that signs InstantSend locks under the rules for the block after `pindexPrev`:
- * the BLS type until the exclusive stage, the P-384 type from then on. InstantSend has no
- * shadow stage: a lock per transaction from both schemes would double its signing work.
+ * The quorum type that locks transactions alone under the rules for the block after
+ * `pindexPrev`: the BLS type until the exclusive stage, the P-384 type from then on. (Between
+ * the block that names that stage and its start the P-384 type locks what the BLS type has
+ * locked, see BLSLocks.)
  */
 Consensus::LLMQType GetInstantSendLLMQType(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 
 /**
- * What the locks of the BLS quorums are worth on this node, by its tip. The P-384 deployment
- * ends them: from the first block of its exclusive stage (height E) only locks of the P-384
- * quorums count. E is named a switch period ahead and is final with block E - 1.
+ * What a node does with the InstantSend locks of the BLS quorums. The P-384 deployment ends
+ * them: from the first block of its exclusive stage (height E) the P-384 quorums lock alone.
+ * E is named a switch period ahead and is final with block E - 1.
  *
- * Three properties hold across that (see the DIP, "Locks at the switch"): whether a block is
- * valid does not depend on a lock that one node holds and another, a few blocks ahead or
- * behind, never will; whoever was shown a lock and acted on it does not lose the payment to an
- * attack cheaper than today's; and nothing a BLS quorum signs once the chain has reached E - 1
- * binds anybody.
+ * A lock of a BLS quorum that a node holds binds every block and the mempool at any time, as
+ * it does without this deployment, until its transaction has the lock of a P-384 quorum or is
+ * in a block that a ChainLock holds. What changes is which locks a node takes, and that does
+ * not follow from the node's own tip: nodes a block apart would then take different locks.
+ * (See the DIP, "Locks at the switch".)
  */
 enum class BLSLocks : uint8_t {
     //! As ever: no height E is named at the tip.
     BINDING,
-    //! E is named and the next block is below it. BLS locks are taken and bind as ever, and the
-    //! P-384 quorums lock every transaction that holds one. A transaction is reported as locked
-    //! only with the P-384 lock, the one that still binds from E.
+    //! E is named, and the node has not both connected block E - 1 (with which E is final) and
+    //! seen a ChainLock for that block or a later one. BLS locks are taken as ever. The P-384
+    //! quorums lock every transaction that holds one, and such a lock carries the BLS quorum's
+    //! signature: a lock of the P-384 quorums alone is not taken.
     HANDOVER,
-    //! The next block is of the exclusive stage. BLS locks are not taken, bind nothing and are
-    //! not reported. They are kept: a reorganisation to below E - 1 puts them back in force.
+    //! The node has connected block E - 1 and holds a ChainLock for it or for a later block (or,
+    //! where no ChainLock comes, its tip is BLS_LOCKS_CUT_DEPTH blocks past E - 1). No BLS lock
+    //! is taken any more; the ones held go on binding. The P-384 quorums lock alone.
     RETIRED,
 };
 
-/** What BLS InstantSend locks are worth for a node whose tip is `tip`. */
-BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman);
+//! How far past block E - 1 the tip of a node that has seen no ChainLock for it must be before
+//! the node stops taking BLS locks. The BLS quorums stop signing at block E - 1, so by then the
+//! locks they made have long been relayed.
+static constexpr int BLS_LOCKS_CUT_DEPTH{8};
+
+/**
+ * What a node with this tip, whose highest verified ChainLock (of either scheme, its block
+ * known or not) is for `highest_chainlock_height`, does with BLS InstantSend locks.
+ */
+BLSLocks GetBLSLocks(const CBlockIndex* tip, const ChainstateManager& chainman, int highest_chainlock_height);
 
 /** The BLS quorum type that holds the same role as a P-384 quorum type on this chain. */
 Consensus::LLMQType GetBLSTwin(Consensus::LLMQType p384_type, const Consensus::Params& params);

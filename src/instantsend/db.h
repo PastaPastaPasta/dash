@@ -43,9 +43,6 @@ private:
     mutable Uint256LruHashMap<uint256, 10000> txidCache GUARDED_BY(cs_db);
 
     mutable unordered_lru_cache<COutPoint, uint256, SaltedOutpointHasher, 10000> outpointCache GUARDED_BY(cs_db);
-    //! The transactions whose BLS lock was taken while the start of the exclusive stage of the
-    //! P-384 deployment was named: see MarkHandoverLock. Kept in the database and read at startup.
-    Uint256HashSet m_handover_txids GUARDED_BY(cs_db);
     void WriteInstantSendLockMined(CDBBatch& batch, const uint256& hash, int nHeight) EXCLUSIVE_LOCKS_REQUIRED(cs_db);
 
     void RemoveInstantSendLockMined(CDBBatch& batch, const uint256& hash, int nHeight) EXCLUSIVE_LOCKS_REQUIRED(cs_db);
@@ -97,9 +94,8 @@ public:
      * a BLS quorum on the same transaction: it says the same and is the one that goes on binding.
      * @param hash The hash of the InstantSend Lock
      * @param islock The InstantSend Lock object itself
-     * @param handover The lock of a BLS quorum, taken while the start of the exclusive stage was named: see IsHandoverLock
      */
-    void WriteNewInstantSendLock(const uint256& hash, const InstantSendLockPtr& islock, bool handover = false) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
+    void WriteNewInstantSendLock(const uint256& hash, const InstantSendLockPtr& islock) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /**
      * This method updates a DB entry for an InstantSend Lock from being not included in a block to being included in a block
      * @param hash The hash of the InstantSend Lock
@@ -112,29 +108,6 @@ public:
      * @return returns an unordered_map of the hash of the IS Locks and a pointer object to the IS Locks for all IS Locks which were removed
      */
     Uint256HashMap<InstantSendLockPtr> RemoveConfirmedInstantSendLocks(int nUntilHeight) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
-    /**
-     * Removes every lock that was signed by a BLS quorum, mined or not, and returns the ids of
-     * their transactions. For when the exclusive stage of the P-384 deployment has started for good.
-     */
-    std::vector<uint256> RemoveBLSInstantSendLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
-    /**
-     * The BLS lock of this transaction was taken while the start of the exclusive stage was
-     * named (llmq::BLSLocks::HANDOVER). Such a lock was never something to act on, and nodes
-     * that had passed the last block before the stage when it was made will never hold it. So
-     * it binds like any BLS lock while this node's tip is below that block and is removed when
-     * the tip gets there (RemoveHandoverLocks), whereas a lock that was taken before is kept and
-     * binds every block below the stage. The mark is written with the lock
-     * (WriteNewInstantSendLock) and goes with it.
-     */
-    bool IsHandoverLock(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
-    //! The height that was named has been withdrawn: the locks are ordinary locks
-    //! The blocks that were refused for a BLS lock while the locks of that scheme are about
-    //! to stop binding: kept with the locks, so that a restart does not leave them failed
-    void WriteRefusedBlocks(const std::vector<uint256>& block_hashes) EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
-    std::vector<uint256> ReadRefusedBlocks() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
-    void ClearHandoverLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
-    //! Removes those locks, and returns their transactions
-    std::vector<uint256> RemoveHandoverLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /** The transactions that hold the lock of a BLS quorum and no lock of a P-384 quorum. */
     std::vector<uint256> GetBLSLockedTxids() const EXCLUSIVE_LOCKS_REQUIRED(!cs_db);
     /**

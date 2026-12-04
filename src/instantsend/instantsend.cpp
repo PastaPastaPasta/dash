@@ -45,6 +45,13 @@ void CInstantSendManager::EnqueueInstantSendLock(NodeId from, const uint256& has
     }
 
     LOCK(cs_pendingLocks);
+    if (const auto it{pendingInstantSendLocks.find(hash)}; it != pendingInstantSendLocks.end()) {
+        auto& pending{it->second};
+        if (pending.node_id != from && std::ranges::find(pending.also_from, from) == pending.also_from.end()) {
+            pending.also_from.push_back(from);
+        }
+        return;
+    }
     if (pendingInstantSendLocks.size() >= MAX_PENDING_INSTANTSEND_LOCKS) {
         // Drop instead of growing the queue without bound. A peer cannot pin
         // unbounded memory with unverified islocks; honest islocks are re-relayed.
@@ -116,7 +123,7 @@ bool CInstantSendManager::PreVerifyIsLock(const uint256& hash, const instantsend
 void CInstantSendManager::WriteNewISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock,
                                          std::optional<int> minedHeight)
 {
-    db.WriteNewInstantSendLock(hash, islock, /*handover=*/!islock->IsP384() && m_bls_locks == llmq::BLSLocks::HANDOVER);
+    db.WriteNewInstantSendLock(hash, islock);
     if (minedHeight.has_value()) {
         db.WriteInstantSendLockMined(hash, *minedHeight);
     }
@@ -152,13 +159,46 @@ bool CInstantSendManager::HasWaitingP384Lock(const uint256& txid) const
     });
 }
 
-size_t CInstantSendManager::RetireBLSLocks()
+bool CInstantSendManager::HoldForCut(const uint256& hash, const instantsend::InstantSendLockPtr& islock, const NodeId from)
 {
-    size_t removed{db.RemoveBLSInstantSendLocks().size()};
     LOCK(cs_pendingLocks);
-    removed += std::erase_if(pendingInstantSendLocks, [](const auto& entry) { return !entry.second.islock->IsP384(); });
-    removed += std::erase_if(pendingNoTxInstantSendLocks, [](const auto& entry) { return !entry.second.islock->IsP384(); });
-    return removed;
+    if (m_held_for_cut.size() >= MAX_PENDING_INSTANTSEND_LOCKS) return false;
+    if (std::ranges::any_of(m_held_for_cut, [&](const auto& entry) { return entry.second.islock->txid == islock->txid; })) {
+        return false;
+    }
+    m_held_for_cut.try_emplace(hash, instantsend::PendingISLockFromPeer{.node_id = from, .islock = islock, .verified = true, .also_from = {}});
+    return true;
+}
+
+bool CInstantSendManager::IsHeldForCut(const uint256& txid) const
+{
+    LOCK(cs_pendingLocks);
+    return std::ranges::any_of(m_held_for_cut, [&](const auto& entry) { return entry.second.islock->txid == txid; });
+}
+
+size_t CInstantSendManager::ReleaseHeldForCut()
+{
+    LOCK(cs_pendingLocks);
+    const size_t count{m_held_for_cut.size()};
+    for (auto& [hash, held] : m_held_for_cut) {
+        pendingInstantSendLocks.try_emplace(hash, std::move(held)).first->second.verified = true;
+    }
+    m_held_for_cut.clear();
+    return count;
+}
+
+size_t CInstantSendManager::DropUnverifiedBLSLocks()
+{
+    LOCK(cs_pendingLocks);
+    return std::erase_if(pendingInstantSendLocks, [](const auto& entry) { return !entry.second.verified && !entry.second.islock->IsP384(); });
+}
+
+void CInstantSendManager::RetryAllNonLocked()
+{
+    LOCK2(cs_nonLocked, cs_pendingRetry);
+    for (const auto& [txid, info] : nonLockedTxs) {
+        if (info.tx) pendingRetryTxs.emplace(txid);
+    }
 }
 
 void CInstantSendManager::TransactionIsRemoved(const CTransactionRef& tx)
@@ -171,12 +211,6 @@ void CInstantSendManager::TransactionIsRemoved(const CTransactionRef& tx)
     instantsend::InstantSendLockPtr islock = GetInstantSendLockByTxid(tx->GetHash());
 
     if (islock == nullptr) {
-        RemoveNonLockedTx(tx->GetHash(), false, /*keepMined=*/!tx->IsPlatformTransfer());
-        return;
-    }
-    if (!islock->IsP384() && m_bls_locks == llmq::BLSLocks::RETIRED) {
-        // A BLS lock without effect is kept as it is: on a chain below the exclusive stage it is
-        // in force, and there the nodes that never left that chain hold it too
         RemoveNonLockedTx(tx->GetHash(), false, /*keepMined=*/!tx->IsPlatformTransfer());
         return;
     }
@@ -398,9 +432,17 @@ bool CInstantSendManager::AlreadyHave(const CInv& inv) const
         return true;
     }
 
-    return WITH_LOCK(cs_pendingLocks, return pendingInstantSendLocks.count(inv.hash) != 0 ||
-                                             pendingNoTxInstantSendLocks.count(inv.hash) != 0) ||
-           db.KnownInstantSendLock(inv.hash);
+    {
+        LOCK(cs_pendingLocks);
+        if (const auto it{pendingInstantSendLocks.find(inv.hash)}; it != pendingInstantSendLocks.end()) {
+            // A lock of a P-384 quorum that waits for its verification is not one this node
+            // has: what its sender sent next to it can leave it unverified, and then the other
+            // peers that announce it are the ones to ask (see DropPendingP384LocksFrom)
+            return it->second.verified || !it->second.islock->IsP384();
+        }
+        if (pendingNoTxInstantSendLocks.count(inv.hash) != 0 || m_held_for_cut.count(inv.hash) != 0) return true;
+    }
+    return db.KnownInstantSendLock(inv.hash);
 }
 
 bool CInstantSendManager::GetInstantSendLockByHash(const uint256& hash, instantsend::InstantSendLock& ret) const
@@ -444,58 +486,24 @@ bool CInstantSendManager::IsLocked(const uint256& txHash) const
         return false;
     }
 
-    const auto islock{db.GetInstantSendLockByTxid(txHash)};
-    return islock != nullptr && (islock->IsP384() || m_bls_locks != llmq::BLSLocks::RETIRED);
+    if (!db.KnownInstantSendLock(db.GetInstantSendLockHashByTxid(txHash))) return false;
+    LOCK(cs_late);
+    if (m_late_bls_locks.empty() || m_late_bls_locks.count(txHash) == 0) return true;
+    if (!HasP384Lock(txHash)) return false;
+    m_late_bls_locks.erase(txHash);
+    return true;
 }
 
-void CInstantSendManager::SetBLSLocks(const llmq::BLSLocks mode)
+void CInstantSendManager::MarkLateBLSLock(const uint256& txid)
 {
-    const llmq::BLSLocks before{m_bls_locks.exchange(mode)};
-    if (mode == llmq::BLSLocks::BINDING) {
-        // No height is named at this tip: the BLS locks that were taken while one was are locks
-        // like the others again, and a block that was refused for one stays refused. Here and
-        // not when somebody gets to look at the tip: which locks a node holds as temporary must
-        // follow from the tips it had, not from what it saw of them.
-        db.ClearHandoverLocks();
-        LOCK(cs_refused);
-        if (!m_refused_loaded) {
-            m_refused_for_bls_lock = db.ReadRefusedBlocks();
-            m_refused_loaded = true;
-        }
-        if (!m_refused_for_bls_lock.empty()) {
-            m_refused_for_bls_lock.clear();
-            db.WriteRefusedBlocks({});
-        }
-        return;
-    }
-    if (before != llmq::BLSLocks::RETIRED && mode == llmq::BLSLocks::RETIRED) {
-        if (const auto removed{db.RemoveHandoverLocks()}; !removed.empty()) {
-            LogPrintf("CInstantSendManager::%s -- the next block is of the exclusive stage of p384tvrf: %d BLS locks of the time since that was named are removed\n", __func__, removed.size());
-            LOCK(cs_refused);
-            m_unlocked_at_handover.insert(m_unlocked_at_handover.end(), removed.begin(), removed.end());
-        }
-        // A BLS lock that waits for its verification or for its transaction is not installed any
-        // more, and must not clear the way for its transaction either
-        LOCK(cs_pendingLocks);
-        std::erase_if(pendingInstantSendLocks, [](const auto& entry) { return !entry.second.islock->IsP384(); });
-        std::erase_if(pendingNoTxInstantSendLocks, [](const auto& entry) { return !entry.second.islock->IsP384(); });
-    }
+    LOCK(cs_late);
+    if (m_late_bls_locks.size() < MAX_LATE_BLS_LOCKS) m_late_bls_locks.insert(txid);
 }
 
-std::vector<uint256> CInstantSendManager::TakeUnlockedAtHandover()
+void CInstantSendManager::ForgetLateBLSLocks()
 {
-    LOCK(cs_refused);
-    return std::exchange(m_unlocked_at_handover, {});
-}
-
-bool CInstantSendManager::IsLockFinal(const uint256& txHash) const
-{
-    if (!IsInstantSendEnabled()) {
-        return false;
-    }
-
-    const auto islock{db.GetInstantSendLockByTxid(txHash)};
-    return islock != nullptr && (islock->IsP384() || m_bls_locks == llmq::BLSLocks::BINDING);
+    LOCK(cs_late);
+    m_late_bls_locks.clear();
 }
 
 bool CInstantSendManager::HasP384Lock(const uint256& txHash) const
@@ -504,43 +512,18 @@ bool CInstantSendManager::HasP384Lock(const uint256& txHash) const
     return islock != nullptr && islock->IsP384();
 }
 
-void CInstantSendManager::NoteRefusedForBLSLock(const uint256& block_hash)
-{
-    LOCK(cs_refused);
-    if (!m_refused_loaded) {
-        m_refused_for_bls_lock = db.ReadRefusedBlocks();
-        m_refused_loaded = true;
-    }
-    // (a block costs its proof of work to be refused here)
-    if (m_refused_for_bls_lock.size() < 100 && std::ranges::find(m_refused_for_bls_lock, block_hash) == m_refused_for_bls_lock.end()) {
-        m_refused_for_bls_lock.push_back(block_hash);
-        db.WriteRefusedBlocks(m_refused_for_bls_lock);
-    }
-}
-
-std::vector<uint256> CInstantSendManager::GetRefusedForBLSLock()
-{
-    LOCK(cs_refused);
-    if (!m_refused_loaded) {
-        m_refused_for_bls_lock = db.ReadRefusedBlocks();
-        m_refused_loaded = true;
-    }
-    return m_refused_for_bls_lock;
-}
-
-void CInstantSendManager::ForgetRefusedForBLSLock(const std::vector<uint256>& block_hashes)
-{
-    LOCK(cs_refused);
-    if (std::erase_if(m_refused_for_bls_lock, [&](const uint256& hash) { return std::ranges::find(block_hashes, hash) != block_hashes.end(); }) > 0) {
-        db.WriteRefusedBlocks(m_refused_for_bls_lock);
-    }
-}
-
 void CInstantSendManager::DropPendingP384LocksFrom(const std::set<NodeId>& peers)
 {
     LOCK(cs_pendingLocks);
-    std::erase_if(pendingInstantSendLocks, [&](const auto& entry) {
-        return !entry.second.verified && entry.second.islock->IsP384() && peers.count(entry.second.node_id) != 0;
+    std::erase_if(pendingInstantSendLocks, [&](auto& entry) {
+        auto& pending{entry.second};
+        if (pending.verified || !pending.islock->IsP384()) return false;
+        std::erase_if(pending.also_from, [&](const NodeId id) { return peers.count(id) != 0; });
+        if (peers.count(pending.node_id) == 0) return false;
+        if (pending.also_from.empty()) return true;
+        pending.node_id = pending.also_from.front();
+        pending.also_from.erase(pending.also_from.begin());
+        return false;
     });
 }
 
@@ -563,16 +546,15 @@ bool CInstantSendManager::IsWaitingForTx(const uint256& txHash) const
     return false;
 }
 
-instantsend::InstantSendLockPtr CInstantSendManager::GetConflictingLock(const CTransaction& tx, std::optional<bool> bls_binds) const
+instantsend::InstantSendLockPtr CInstantSendManager::GetConflictingLock(const CTransaction& tx) const
 {
     if (!IsInstantSendEnabled()) {
         return nullptr;
     }
 
-    const bool bls_counts{bls_binds.value_or(m_bls_locks != llmq::BLSLocks::RETIRED)};
     for (const auto& outpoint : instantsend::GetLockInputs(tx)) {
         auto otherIsLock = db.GetInstantSendLockByInput(outpoint);
-        if (!otherIsLock || (!otherIsLock->IsP384() && !bls_counts)) {
+        if (!otherIsLock) {
             continue;
         }
 
@@ -583,12 +565,12 @@ instantsend::InstantSendLockPtr CInstantSendManager::GetConflictingLock(const CT
     return nullptr;
 }
 
-std::optional<CInstantSendManager::Conflict> CInstantSendManager::ConflictingISLockIfAny(const CTransaction& tx,
-                                                                                        std::optional<bool> bls_binds) const
+std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> CInstantSendManager::ConflictingISLockIfAny(
+    const CTransaction& tx) const
 {
-    const auto islock = GetConflictingLock(tx, bls_binds);
+    const auto islock = GetConflictingLock(tx);
     if (!islock) return std::nullopt;
-    return Conflict{::SerializeHash(*islock), islock->txid, islock->IsP384(), !islock->IsP384() && db.IsHandoverLock(islock->txid)};
+    return std::make_pair(::SerializeHash(*islock), islock->txid);
 }
 
 void CInstantSendManager::RemoveConflictingISLocksByTx(const CTransaction& tx)

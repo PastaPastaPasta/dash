@@ -10,7 +10,6 @@
 #include <chainparamsbase.h>
 #include <consensus/params.h>
 #include <logging.h>
-#include <instantsend/instantsend.h>
 #include <llmq/p384_stage.h>
 #include <node/blockstorage.h>
 #include <node/caches.h>
@@ -248,9 +247,6 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
             }
             if (chainstate == &chainman.ActiveChainstate()) {
                 Consensus::g_p384_active_at_tip = llmq::IsP384DeploymentActive(&tip, chainman);
-                // (what is done before the next tip, the mempool that is loaded for one, is held
-                // to the locks that bind at this tip)
-                if (chainstate->m_isman != nullptr) chainstate->m_isman->SetBLSLocks(llmq::GetBLSLocks(&tip, chainman));
             }
         }
     }

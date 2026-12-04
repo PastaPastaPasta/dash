@@ -478,8 +478,8 @@ BOOST_AUTO_TEST_CASE(instantsend_lock)
     BOOST_CHECK_EQUAL(v1.size(), 1 + 1 + 2 * 36 + 32 + 32 + 96);
     BOOST_CHECK(Ser(Deser<instantsend::InstantSendLock>(v1)) == v1);
 
-    lock.nVersion = instantsend::InstantSendLock::P384_VERSION;
-    lock.p384Cert = quorum.Cert(1, 2);
+    const CBLSLazySignature bls_sig{lock.sig};
+    lock.SetP384(quorum.Cert(1, 2));
     const auto v2{Ser(lock)};
     BOOST_CHECK_EQUAL(v2.size(), 1 + 1 + 2 * 36 + 32 + 32 + (1 + 1 + 2 * 113));
     const auto read{Deser<instantsend::InstantSendLock>(v2)};
@@ -494,6 +494,41 @@ BOOST_AUTO_TEST_CASE(instantsend_lock)
     wrong_version = v1;
     wrong_version[0] = 2;
     BOOST_CHECK(!Parses<instantsend::InstantSendLock>(wrong_version));
+
+    // A lock has the form of the bytes it was read from, and keeps it: a thread that is deciding
+    // about a block from before the deployment hashes and writes it as what it is
+    {
+        const Consensus::P384FormsScope before_the_deployment{false};
+        BOOST_CHECK(read.IsP384());
+        BOOST_CHECK(Ser(read) == v2);
+        BOOST_CHECK(::SerializeHash(read) == ::SerializeHash(lock));
+        // (what is read there is read without the forms)
+        BOOST_CHECK(!Parses<instantsend::InstantSendLock>(v2));
+    }
+
+    // with the signature of the BLS quorum for the same request
+    const uint256 bls_cycle_hash{GetRandHash()};
+    lock.SetP384WithBLS(tvrf::LazyCertificate{lock.p384Cert}, bls_cycle_hash, bls_sig);
+    const auto v3{Ser(lock)};
+    BOOST_CHECK_EQUAL(v3.size(), v2.size() + 32 + 96);
+    const auto both{Deser<instantsend::InstantSendLock>(v3)};
+    BOOST_CHECK(both.IsP384() && both.HasBLSPart());
+    BOOST_CHECK(both.p384Cert == lock.p384Cert);
+    BOOST_CHECK(both.blsCycleHash == bls_cycle_hash);
+    BOOST_CHECK(both.sig == bls_sig);
+    BOOST_CHECK(Ser(both) == v3);
+    BOOST_CHECK(!read.HasBLSPart());
+    // the version says which of the two it is
+    wrong_version = v3;
+    wrong_version[0] = 2;
+    BOOST_CHECK(!Parses<instantsend::InstantSendLock>(wrong_version));
+    wrong_version = v2;
+    wrong_version[0] = 3;
+    BOOST_CHECK(!Parses<instantsend::InstantSendLock>(wrong_version));
+    // and the certificate alone is the same lock without it
+    instantsend::InstantSendLock alone{both};
+    alone.SetP384(tvrf::LazyCertificate{both.p384Cert});
+    BOOST_CHECK(Ser(alone) == v2);
 }
 
 BOOST_AUTO_TEST_CASE(ehf_signal)

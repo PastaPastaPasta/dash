@@ -361,8 +361,19 @@ void InstantSendSigner::HandleNewInstantSendLockRecoveredSig(const llmq::CRecove
     islock->cycleHash = GetCycleHash(*quorum_base, llmq_params->dkgInterval);
     if (recoveredSig.IsP384()) {
         if (!Assume(recoveredSig.p384Cert != nullptr)) return;
-        islock->nVersion = InstantSendLock::P384_VERSION;
-        islock->p384Cert = *recoveredSig.p384Cert;
+        // Until the cut the lock of the P-384 quorum goes out with the signature of the BLS
+        // quorum that locked the transaction: it binds a node that never had that lock, and it
+        // cannot say anything that the BLS quorum did not say. After the cut it stands alone.
+        const auto held{m_isman.GetInstantSendLockByTxid(islock->txid)};
+        if (held != nullptr && held->IsP384()) return;
+        if (m_isman.GetBLSLocks() == llmq::BLSLocks::RETIRED) {
+            islock->SetP384(*recoveredSig.p384Cert);
+        } else if (held != nullptr && held->inputs == islock->inputs) {
+            islock->SetP384WithBLS(*recoveredSig.p384Cert, held->cycleHash, held->sig);
+        } else {
+            // (the BLS lock went meanwhile, with a ChainLock on its transaction)
+            return;
+        }
     } else {
         islock->sig = recoveredSig.sig;
     }
@@ -371,7 +382,14 @@ void InstantSendSigner::HandleNewInstantSendLockRecoveredSig(const llmq::CRecove
 
 Consensus::LLMQType InstantSendSigner::SigningLLMQType() const
 {
-    return WITH_LOCK(::cs_main, return llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman));
+    // (dormancy) nothing is read where the deployment is not active
+    if (!Consensus::g_p384_active_at_tip) return Params().GetConsensus().llmqTypeDIP0024InstantSend;
+    const Consensus::LLMQType type{WITH_LOCK(::cs_main, return llmq::GetInstantSendLLMQType(m_chainman.ActiveTip(), m_chainman))};
+    // The BLS quorums stop with the last block before the exclusive stage, and the P-384 quorums
+    // lock alone from the cut (llmq::BLSLocks). In between nothing new is locked: a lock made
+    // then could contradict a BLS lock that a node still takes.
+    if (Consensus::IsLLMQTypeP384(type) && m_isman.GetBLSLocks() != llmq::BLSLocks::RETIRED) return Consensus::LLMQType::LLMQ_NONE;
+    return type;
 }
 
 void InstantSendSigner::ProcessTx(const CTransaction& tx, bool fRetroactive, const Consensus::Params& params)
@@ -403,13 +421,15 @@ void InstantSendSigner::ProcessTx(const CTransaction& tx, bool fRetroactive, con
     // block after we retroactively locked all transactions.
     if (!IsInstantSendMempoolSigningEnabled() && !fRetroactive) return;
 
-    if (!TrySignInputLocks(tx, fRetroactive, SigningLLMQType(), params)) {
+    const Consensus::LLMQType llmqType{SigningLLMQType()};
+    if (llmqType == Consensus::LLMQType::LLMQ_NONE) return;
+    if (!TrySignInputLocks(tx, fRetroactive, llmqType, params)) {
         return;
     }
 
     // We might have received all input locks before we got the corresponding TX. In this case, we have to sign the
     // islock now instead of waiting for the input locks.
-    TrySignInstantSendLock(tx, SigningLLMQType());
+    TrySignInstantSendLock(tx, llmqType);
 }
 
 void InstantSendSigner::RelockWithP384(const CTransaction& tx)
@@ -420,9 +440,9 @@ void InstantSendSigner::RelockWithP384(const CTransaction& tx)
         return;
     }
     if (IsProviderTx(tx) || GetLockInputs(tx).empty()) return;
-    // a lock of the P-384 quorum on another transaction that spends one of the inputs
-    if (const auto conflicting{m_isman.GetConflictingLock(tx, /*bls_binds=*/false)}) {
-        LogPrintf("%s -- txid=%s: conflicts with the P-384 lock of %s\n", __func__, tx.GetHash().ToString(), conflicting->txid.ToString());
+    // a lock on another transaction that spends one of the inputs
+    if (const auto conflicting{m_isman.GetConflictingLock(tx)}) {
+        LogPrintf("%s -- txid=%s: conflicts with the lock of %s\n", __func__, tx.GetHash().ToString(), conflicting->txid.ToString());
         return;
     }
     if (!TrySignInputLocks(tx, /*fRetroactive=*/true, llmqType, params)) {

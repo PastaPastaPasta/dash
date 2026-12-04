@@ -130,6 +130,9 @@ public:
     [[nodiscard]] chainlock::ChainLockSig GetBestChainLock() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     [[nodiscard]] int32_t GetBestChainLockHeight() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! The greatest height that a verified ChainLock of either scheme names, whatever its role
+    //! and whether or not its block is known: that a quorum has signed for a block there. -1 if none.
+    [[nodiscard]] int32_t GetHighestChainLockHeight() const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     [[nodiscard]] bool HasChainLock(int nHeight, const uint256& blockHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 

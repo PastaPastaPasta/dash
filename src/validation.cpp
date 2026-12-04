@@ -874,7 +874,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     if (auto conflictLockOpt = m_isman ? m_isman->ConflictingISLockIfAny(tx) : std::nullopt; conflictLockOpt.has_value()) {
-        const uint256& conflict_txid{conflictLockOpt->txid};
+        auto& [_, conflict_txid] = conflictLockOpt.value();
 
         GetMainSignals().NotifyInstantSendDoubleSpendAttempt(ptx, m_pool.get(conflict_txid), conflict_txid);
         LogPrintf("ERROR: AcceptToMemoryPool : Transaction %s conflicts with locked TX %s\n", hash.ToString(), conflict_txid.ToString());
@@ -2969,15 +2969,10 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     if (m_isman != nullptr && !m_chainman.IsInitialBlockDownload()) {
         // Require other nodes to comply, send them some data in case they are missing it.
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
-        // Which locks a block is held to follows from its own place in its chain, not from where
-        // this node's tip is: the lock of a BLS quorum binds a block below the exclusive stage of
-        // the P-384 deployment and none of that stage. The lock of a P-384 quorum binds every block.
-        const bool bls_locks_bind{llmq::GetP384Stage(pindex->pprev, m_chainman) < llmq::P384Stage::EXCLUSIVE};
         for (const auto& tx : block.vtx) {
             if (!instantsend::HasLockInputs(*tx)) continue;
-            if (auto conflictLockOpt = m_isman->ConflictingISLockIfAny(*tx, bls_locks_bind)) {
-                const uint256& conflict_islock_hash{conflictLockOpt->islock_hash};
-                const uint256& conflict_txid{conflictLockOpt->txid};
+            if (auto conflictLockOpt = m_isman->ConflictingISLockIfAny(*tx)) {
+                auto [conflict_islock_hash, conflict_txid] = conflictLockOpt.value();
                 if (has_chainlock) {
                     LogPrint(BCLog::ALL, "ConnectBlock(DASH): chain-locked transaction %s overrides islock %s\n", tx->GetHash().ToString(), conflict_islock_hash.ToString());
                     m_isman->RemoveConflictingISLocksByTx(*tx);
@@ -2985,11 +2980,6 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
                     // The node which relayed this should switch to correct chain.
                     // TODO: relay instantsend data/proof.
                     LogPrintf("ERROR: ConnectBlock(DASH): transaction %s conflicts with transaction lock %s\n", tx->GetHash().ToString(), conflict_txid.ToString());
-                    if (conflictLockOpt->handover && !fJustCheck) {
-                        // Such a lock goes with the last block before the exclusive stage, and
-                        // this block is looked at again then (see NetInstantSend::BLSLocksChanged)
-                        m_isman->NoteRefusedForBLSLock(pindex->GetBlockHash());
-                    }
                     return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "conflict-tx-lock");
                 }
             }
@@ -3361,11 +3351,6 @@ void Chainstate::UpdateTip(const CBlockIndex* pindexNew)
     }
 
     Consensus::g_p384_active_at_tip = llmq::IsP384DeploymentActive(pindexNew, m_chainman);
-    if (m_isman != nullptr) {
-        // With the tip and not after it: the next block and the mempool are held to the locks
-        // that bind at this tip
-        m_isman->SetBLSLocks(llmq::GetBLSLocks(pindexNew, m_chainman));
-    }
 
     // New best block
     if (m_mempool) {
@@ -4347,24 +4332,6 @@ bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *
         (void)m_chainman.GetNotifications().blockTip(GetSynchronizationState(m_chainman.IsInitialBlockDownload()), *pindex->pprev);
     }
     return true;
-}
-
-void Chainstate::ReconsiderRefusedBlock(CBlockIndex* pindex)
-{
-    AssertLockHeld(cs_main);
-    if (pindex == nullptr || pindex->IsValid() || m_chain.Contains(pindex)) return;
-    // It was refused on a valid parent. If an ancestor has failed since, somebody else made it
-    // fail (an operator, a ChainLock), and that is not undone here.
-    for (const CBlockIndex* ancestor{pindex->pprev}; ancestor != nullptr && !m_chain.Contains(ancestor); ancestor = ancestor->pprev) {
-        if (ancestor->nStatus & BLOCK_FAILED_MASK) return;
-    }
-    for (auto& [_, block_index] : m_blockman.m_block_index) {
-        if (block_index.IsValid() || block_index.GetAncestor(pindex->nHeight) != pindex) continue;
-        // (the sets of candidates are ordered by this)
-        for (Chainstate* chainstate : m_chainman.GetAll()) chainstate->setBlockIndexCandidates.erase(&block_index);
-        block_index.nSequenceId = m_chainman.nBlockSequenceId++;
-    }
-    ResetBlockFailureFlags(pindex);
 }
 
 void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex, bool ignore_chainlocks) {

@@ -190,7 +190,7 @@ UniValue blockToJSON(BlockManager& blockman, const CBlock& block, const CBlockIn
                 const CTxUndo* txundo = (have_undo && i > 0) ? &blockUndo.vtxundo.at(i - 1) : nullptr;
                 UniValue objTx(UniValue::VOBJ);
                 TxToUniv(*tx, /*block_hash=*/uint256(), /*entry=*/objTx, /*include_hex=*/true, /*serialize_flags=*/0, txundo, verbosity);
-                bool fLocked = isman.IsLockFinal(tx->GetHash());
+                bool fLocked = isman.IsLocked(tx->GetHash());
                 objTx.pushKV("instantlock", fLocked || result["chainlock"].get_bool());
                 objTx.pushKV("instantlock_internal", fLocked);
                 txs.push_back(std::move(objTx));
@@ -1692,7 +1692,7 @@ const std::vector<RPCResult> RPCHelpForDeployment{
     {RPCResult::Type::OBJ, "stages", /*optional=*/true, "the stages of the p384tvrf deployment (only for that deployment, once it is active)",
     {
         {RPCResult::Type::STR, "stage", "the stage whose rules apply to the next block: \"keys\", \"dkg\", \"shadow\" or \"exclusive\""},
-        {RPCResult::Type::STR, "bls_instantsend_locks", "what an InstantSend lock of a BLS quorum is worth for the next block: \"binding\"; \"handover\" (the start of the exclusive stage is named: such a lock binds, and a transaction is reported as locked only with the lock of the P-384 quorum); or \"retired\" (it binds nothing)"},
+        {RPCResult::Type::STR, "bls_instantsend_locks", "whether this node takes an InstantSend lock of a BLS quorum, by the block and the ChainLocks it holds: \"binding\" (yes, and the start of the exclusive stage is not named); \"handover\" (yes, and the P-384 quorums sign what the BLS quorums lock); \"retired\" (not any more: the last block before the exclusive stage is under a ChainLock or buried). A lock that was taken binds until its transaction has the P-384 quorum's lock or is under a ChainLock"},
         {RPCResult::Type::NUM, "keys_height", "first block at which masternodes can register P-384 operator keys"},
         {RPCResult::Type::NUM, "dkg_height", "first block at which the P-384 quorum types run their DKG"},
         {RPCResult::Type::NUM, "signing_height", "first block at which P-384 quorums sign next to the BLS quorums"},
@@ -1762,7 +1762,7 @@ UniValue DeploymentInfo(const CBlockIndex* blockindex, const CMNHFManager::Signa
     if (p384_activation && softforks.exists(p384_name)) {
         UniValue stages(UniValue::VOBJ);
         stages.pushKV("stage", std::string{llmq::ToString(llmq::GetP384Stage(blockindex, chainman))});
-        const llmq::BLSLocks bls_locks{llmq::GetBLSLocks(blockindex, chainman)};
+        const llmq::BLSLocks bls_locks{llmq::GetBLSLocks(blockindex, chainman, chainman.ActiveChainstate().m_chainlocks.GetHighestChainLockHeight())};
         stages.pushKV("bls_instantsend_locks", bls_locks == llmq::BLSLocks::BINDING ? "binding" : bls_locks == llmq::BLSLocks::HANDOVER ? "handover" : "retired");
         stages.pushKV("keys_height", *p384_activation);
         stages.pushKV("dkg_height", *p384_activation + consensus.nP384DkgDelay);
