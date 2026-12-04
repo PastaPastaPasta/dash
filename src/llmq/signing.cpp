@@ -14,6 +14,7 @@
 #include <dbwrapper.h>
 #include <evo/evochainstate.h>
 #include <streams.h>
+#include <util/std23.h>
 #include <validation.h>
 
 #include <algorithm>
@@ -165,6 +166,12 @@ void CRecoveredSigsDb::WriteRecoveredSig(const llmq::CRecoveredSig& recSig)
                     uint8_t{1});
     }
 
+    if (recSig.IsP384()) {
+        // by quorum, for SetP384Commitment
+        batch.Write(std::make_tuple(std::string("rs_q"), recSig.getLlmqType(), recSig.getQuorumHash(), recSig.GetHash()),
+                    std::make_pair(recSig.getId(), recSig.getMsgHash()));
+    }
+
     // store by object hash
     auto k3 = std::make_tuple(std::string("rs_h"), recSig.GetHash());
     batch.Write(k3, std::make_tuple(recSig.getLlmqType(), recSig.getId(), curTime));
@@ -187,11 +194,60 @@ void CRecoveredSigsDb::WriteRecoveredSig(const llmq::CRecoveredSig& recSig)
     hasSigForHashCache.insert(recSig.GetHash(), true);
 }
 
+size_t CRecoveredSigsDb::SetP384Commitment(Consensus::LLMQType llmqType, const uint256& quorumHash, const uint256& vvecHash)
+{
+    LOCK(cs_cache);
+    const auto marker{std::make_tuple(std::string("rs_c"), llmqType, quorumHash)};
+    std::pair<uint256, uint32_t> held;
+    const bool have{db->Read(marker, held)};
+    if (have && held.first == vvecHash) return 0;
+
+    CDBBatch batch(*db);
+    batch.Write(marker, std::make_pair(vvecHash, static_cast<uint32_t>(GetTime<std::chrono::seconds>().count())));
+    size_t removed{0};
+    if (have) {
+        const bool platform{Params().GetConsensus().IsPlatformLLMQType(llmqType)};
+        std::unique_ptr<CDBIterator> cursor{db->NewIterator()};
+        auto key{std::make_tuple(std::string("rs_q"), llmqType, quorumHash, uint256{})};
+        for (cursor->Seek(key); cursor->Valid(); cursor->Next()) {
+            if (!cursor->GetKey(key) || std::get<0>(key) != "rs_q" || std::get<1>(key) != llmqType || std::get<2>(key) != quorumHash) break;
+            std::pair<uint256, uint256> request;
+            if (!cursor->GetValue(request)) continue;
+            const auto& [id, msg_hash]{request};
+            const uint256& hash{std::get<3>(key)};
+            const uint256 sign_hash{SignHash(llmqType, quorumHash, id, msg_hash).Get()};
+            if (platform) {
+                batch.Erase(std::make_pair(std::string("rs_p"), hash));
+                batch.Erase(std::make_tuple(std::string("rs_m"), llmqType, id, msg_hash));
+            } else {
+                // (only if it is still the signature of this quorum that is held for the id)
+                if (CRecoveredSig by_id; ReadRecoveredSig(llmqType, id, by_id) && by_id.GetHash() == hash) {
+                    if (uint32_t written; db->Read(std::make_tuple(std::string("rs_r"), llmqType, id, msg_hash), written)) {
+                        batch.Erase(std::make_tuple(std::string("rs_t"), htobe32_internal(written), llmqType, id));
+                    }
+                    batch.Erase(std::make_tuple(std::string("rs_r"), llmqType, id));
+                    batch.Erase(std::make_tuple(std::string("rs_r"), llmqType, id, msg_hash));
+                    hasSigForIdCache.erase(std::make_pair(llmqType, id));
+                }
+            }
+            batch.Erase(std::make_tuple(std::string("rs_h"), hash));
+            batch.Erase(std::make_tuple(std::string("rs_s"), sign_hash));
+            batch.Erase(key);
+            hasSigForHashCache.erase(hash);
+            hasSigForSessionCache.erase(sign_hash);
+            ++removed;
+        }
+    }
+    db->WriteBatch(batch);
+    return removed;
+}
+
 void CRecoveredSigsDb::RemoveRecoveredSig(CDBBatch& batch, Consensus::LLMQType llmqType, const uint256& id)
 {
     AssertLockHeld(cs_cache);
     CRecoveredSig recSig;
     if (!ReadRecoveredSig(llmqType, id, recSig)) return;
+    if (recSig.IsP384()) batch.Erase(std::make_tuple(std::string("rs_q"), llmqType, recSig.getQuorumHash(), recSig.GetHash()));
     batch.Erase(std::make_tuple(std::string("rs_r"), llmqType, id));
     batch.Erase(std::make_tuple(std::string("rs_r"), llmqType, id, recSig.getMsgHash()));
     hasSigForIdCache.erase(std::make_pair(llmqType, id));
@@ -221,6 +277,7 @@ void CRecoveredSigsDb::CleanupOldPlatformSigs(int64_t maxAge)
         const auto& hash = std::get<2>(key);
         CRecoveredSig rec_sig;
         if (db->Read(std::make_pair(std::string("rs_p"), hash), rec_sig)) {
+            if (rec_sig.IsP384()) batch.Erase(std::make_tuple(std::string("rs_q"), rec_sig.getLlmqType(), rec_sig.getQuorumHash(), hash));
             batch.Erase(std::make_pair(std::string("rs_p"), hash));
             batch.Erase(std::make_tuple(std::string("rs_m"), rec_sig.getLlmqType(), rec_sig.getId(), rec_sig.getMsgHash()));
         }
@@ -300,6 +357,26 @@ void CRecoveredSigsDb::MigrateLegacyMarkers(const std::string& prefix)
     db->WriteBatch(batch);
 }
 
+void CRecoveredSigsDb::CleanupOldP384Commitments(int64_t maxAge)
+{
+    AssertLockHeld(cs_cache);
+    // A quorum signs for a day or two and its signatures are kept for `maxAge`: there are few
+    // of these records, and they are looked through once an hour
+    const int64_t now{GetTime<std::chrono::seconds>().count()};
+    if (now - m_p384_commitments_cleaned < 3600) return;
+    m_p384_commitments_cleaned = now;
+    std::unique_ptr<CDBIterator> cursor{db->NewIterator()};
+    auto key{std::make_tuple(std::string("rs_c"), static_cast<Consensus::LLMQType>(0), uint256{})};
+    CDBBatch batch(*db);
+    for (cursor->Seek(key); cursor->Valid(); cursor->Next()) {
+        if (!cursor->GetKey(key) || std::get<0>(key) != "rs_c") break;
+        std::pair<uint256, uint32_t> held;
+        // twice the age of a signature: a signature of the quorum outlives its record otherwise
+        if (cursor->GetValue(held) && now - held.second > 2 * maxAge) batch.Erase(key);
+    }
+    db->WriteBatch(batch);
+}
+
 void CRecoveredSigsDb::CleanupOldMarkers(int64_t maxAge)
 {
     AssertLockHeld(cs_cache);
@@ -335,6 +412,7 @@ void CRecoveredSigsDb::CleanupOldRecoveredSigs(int64_t maxAge)
     MigrateLegacyMarkers("rs_s");
     CleanupOldMarkers(maxAge);
     CleanupOldPlatformSigs(maxAge);
+    CleanupOldP384Commitments(maxAge);
     std::unique_ptr<CDBIterator> cursor{db->NewIterator()};
     auto start = std::make_tuple(std::string("rs_t"), uint32_t{0}, static_cast<Consensus::LLMQType>(0), uint256{});
     const auto end_time = static_cast<uint32_t>(GetTime<std::chrono::seconds>().count() - maxAge);
@@ -687,6 +765,14 @@ void CSigningManager::Cleanup()
 {
     db.CleanupOldRecoveredSigs(m_max_recsigs_age);
     db.CleanupOldVotes(m_max_recsigs_age);
+}
+
+void CSigningManager::P384CommitmentMined(Consensus::LLMQType llmqType, const uint256& quorumHash, const uint256& vvecHash)
+{
+    if (const size_t removed{db.SetP384Commitment(llmqType, quorumHash, vvecHash)}; removed > 0) {
+        LogPrintf("CSigningManager::%s -- quorum %s of type %d has another commitment than its %d recovered signatures were made under: they are removed\n",
+                  __func__, quorumHash.ToString(), std23::to_underlying(llmqType), removed);
+    }
 }
 
 void CSigningManager::RegisterRecoveredSigsListener(CRecoveredSigsListener* l)

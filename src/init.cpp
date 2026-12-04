@@ -2292,6 +2292,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
         node.peerman->AddExtraHandler(std::move(net_quorum));
     }
     node.peerman->AddExtraHandler(std::make_unique<llmq::NetFinalCommitments>(node.peerman.get(), chainman));
+    // (the Evo state is closed before the LLMQ context goes)
+    chainman.ActiveEvo().quorum_block_processor->SetP384CommitmentListener(
+        [&sigman = *node.llmq_ctx->sigman](Consensus::LLMQType type, const uint256& quorum_hash, const uint256& vvec_hash) {
+            sigman.P384CommitmentMined(type, quorum_hash, vvec_hash);
+        });
 
     if (node.active_ctx) {
         node.peerman->AddExtraHandler(std::make_unique<llmq::NetDKG>(

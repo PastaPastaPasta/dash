@@ -262,12 +262,20 @@ BOOST_AUTO_TEST_CASE(sig_shares)
     const TestQuorum quorum;
     const uint256 quorum_hash{GetRandHash()}, id{GetRandHash()}, msg_hash{GetRandHash()};
 
-    const llmq::CSigShare share{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, 2, tvrf::LazyPartialEval{quorum.Eval(2)}};
+    // a share says which commitment of its quorum it is for: the hash of the verification vector
+    const uint256 commitment{tvrf::LazyPoints{quorum.dealing.vvec}.Hash()};
+    const llmq::CSigShare share{LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, 2, tvrf::LazyPartialEval{quorum.Eval(2)}, commitment};
     const auto bytes{Ser(share)};
-    BOOST_CHECK_EQUAL(bytes.size(), 1 + 32 + 2 + 32 + 32 + 113);
+    BOOST_CHECK_EQUAL(bytes.size(), 1 + 32 + 2 + 32 + 32 + 113 + 32);
     const auto read{Deser<llmq::CSigShare>(bytes)};
     BOOST_REQUIRE(read.p384Share != nullptr);
     BOOST_CHECK(Ser(*read.p384Share) == Ser(*share.p384Share));
+    BOOST_CHECK(read.p384Commitment == commitment);
+    // so does the announcement of a session, and that of a BLS quorum is what it was
+    const llmq::CSigSesAnn ann{7, LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash, commitment};
+    BOOST_CHECK_EQUAL(Ser(ann).size(), 1 + 1 + 32 + 32 + 32 + 32);
+    BOOST_CHECK(Deser<llmq::CSigSesAnn>(Ser(ann)).getP384Commitment() == commitment);
+    BOOST_CHECK_EQUAL(Ser(llmq::CSigSesAnn{7, LLMQType::LLMQ_TEST, quorum_hash, id, msg_hash}).size(), 1 + 1 + 32 + 32 + 32);
     BOOST_CHECK_EQUAL(read.getQuorumMember(), 2);
     BOOST_CHECK(read.GetSignHash() == llmq::SignHash(LLMQType::LLMQ_P384_CHAINLOCKS, quorum_hash, id, msg_hash).Get());
     BOOST_CHECK(!Parses<llmq::CSigShare>({bytes.begin(), bytes.end() - 1}));

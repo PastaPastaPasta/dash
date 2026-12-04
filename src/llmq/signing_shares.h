@@ -57,6 +57,11 @@ public:
     CBLSLazySignature sigShare;
     //! The share of a member of a P-384 quorum, used in place of sigShare
     std::shared_ptr<const tvrf::LazyPartialEval> p384Share;
+    //! The commitment of the quorum that a P-384 share is for: the hash of its verification
+    //! vector. A reorganisation can mine another commitment for the same quorum hash, with other
+    //! key shares; a share says which one it was made under, so that a node whose chain has the
+    //! other one sets it aside instead of taking it for a forgery.
+    uint256 p384Commitment;
 
     SigShareKey key;
 
@@ -70,10 +75,11 @@ public:
                     quorumMember(_quorumMember),
                     sigShare(_sigShare) {};
     CSigShare(Consensus::LLMQType _llmqType, const uint256& _quorumHash, const uint256& _id, const uint256& _msgHash,
-              uint16_t _quorumMember, const tvrf::LazyPartialEval& p384_share) :
+              uint16_t _quorumMember, const tvrf::LazyPartialEval& p384_share, const uint256& p384_commitment) :
         CSigBase(_llmqType, _quorumHash, _id, _msgHash),
         quorumMember(_quorumMember),
-        p384Share(std::make_shared<const tvrf::LazyPartialEval>(p384_share))
+        p384Share(std::make_shared<const tvrf::LazyPartialEval>(p384_share)),
+        p384Commitment(p384_commitment)
     {
     }
 
@@ -98,7 +104,7 @@ public:
     {
         s << llmqType << quorumHash << quorumMember << id << msgHash;
         if (Consensus::UsesP384Form(llmqType)) {
-            s << *Assert(p384Share);
+            s << *Assert(p384Share) << p384Commitment;
         } else {
             s << sigShare;
         }
@@ -109,7 +115,7 @@ public:
         s >> llmqType >> quorumHash >> quorumMember >> id >> msgHash;
         if (Consensus::UsesP384Form(llmqType)) {
             tvrf::LazyPartialEval eval;
-            s >> eval;
+            s >> eval >> p384Commitment;
             p384Share = std::make_shared<const tvrf::LazyPartialEval>(eval);
         } else {
             s >> sigShare;
@@ -133,10 +139,13 @@ class CSigSesAnn : virtual public CSigBase
 {
 private:
     uint32_t sessionId{UNINITIALIZED_SESSION_ID};
+    //! For a P-384 quorum: the commitment the sender's shares of this session are for, see CSigShare
+    uint256 p384Commitment;
 
 public:
     CSigSesAnn(uint32_t _sessionId, Consensus::LLMQType _llmqType, const uint256& _quorumHash, const uint256& _id,
-               const uint256& _msgHash) : CSigBase(_llmqType, _quorumHash, _id, _msgHash), sessionId(_sessionId) {};
+               const uint256& _msgHash, const uint256& p384_commitment = {}) :
+        CSigBase(_llmqType, _quorumHash, _id, _msgHash), sessionId(_sessionId), p384Commitment(p384_commitment) {};
     // ONLY FOR SERIALIZATION
     CSigSesAnn() = default;
 
@@ -145,10 +154,12 @@ public:
     [[nodiscard]] auto getSessionId() const {
         return sessionId;
     }
+    [[nodiscard]] const uint256& getP384Commitment() const { return p384Commitment; }
 
     SERIALIZE_METHODS(CSigSesAnn, obj)
     {
         READWRITE(VARINT(obj.sessionId), obj.llmqType, obj.quorumHash, obj.id, obj.msgHash);
+        if (Consensus::UsesP384Form(obj.llmqType)) READWRITE(obj.p384Commitment);
     }
 
     [[nodiscard]] std::string ToString() const;
@@ -600,11 +611,11 @@ public:
     std::vector<std::shared_ptr<CRecoveredSig>> ProcessPendingSigShares(
         const std::vector<CSigShare>& sigSharesToProcess,
         const std::unordered_map<std::pair<Consensus::LLMQType, uint256>, CQuorumCPtr, StaticSaltedHasher>& quorums)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs);
+        EXCLUSIVE_LOCKS_REQUIRED(!cs, !cs_pendingSigns);
 
 private:
     [[nodiscard]] std::shared_ptr<CRecoveredSig> ProcessSigShare(const CSigShare& sigShare, const CQuorumCPtr& quorum)
-        EXCLUSIVE_LOCKS_REQUIRED(!cs);
+        EXCLUSIVE_LOCKS_REQUIRED(!cs, !cs_pendingSigns);
     [[nodiscard]] std::shared_ptr<CRecoveredSig> TryRecoverSig(const CQuorum& quorum, const uint256& id,
                                                                const uint256& msgHash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
@@ -619,6 +630,19 @@ private:
         EXCLUSIVE_LOCKS_REQUIRED(cs);
 
     void RemoveSigSharesForSession(const uint256& signHash) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    //! Whether the share is held already. A P-384 share of another commitment of its quorum
+    //! than the held one is not the held one.
+    bool IsStored(const CSigShare& sigShare) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    /**
+     * The shares held for a request of a P-384 quorum are those of one commitment. If they are
+     * of another one than `quorum` has (a reorganisation mined another commitment for the quorum
+     * hash), they are dropped, the sessions with the peers start over under this commitment, with
+     * every share asked for again.
+     * @param[out] sign_again the request, if this node had signed it and is to sign it again
+     * @return whether shares were dropped
+     */
+    bool DropSharesOfOtherCommitment(const uint256& signHash, const CQuorumCPtr& quorum,
+                                     std::optional<std::pair<uint256, uint256>>& sign_again) EXCLUSIVE_LOCKS_REQUIRED(cs);
 
 public:
     void RemoveNodesIf(std::function<bool(NodeId)> predicate) EXCLUSIVE_LOCKS_REQUIRED(!cs);

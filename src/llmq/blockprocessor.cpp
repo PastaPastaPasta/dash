@@ -511,6 +511,8 @@ bool CQuorumBlockProcessor::ProcessCommitment(Chainstate& chainstate, int nHeigh
         return true;
     }
 
+    if (qc.IsP384() && m_p384_commitment_listener) m_p384_commitment_listener(qc.llmqType, quorumHash, qc.quorumVvecHash);
+
     bool rotation_enabled = IsQuorumRotationEnabled(llmq_params, pQuorumBaseBlockIndex);
 
     if (rotation_enabled) {

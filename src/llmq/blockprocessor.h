@@ -122,6 +122,8 @@ private:
         const CBlockIndex* base;
         NodeId from;
     };
+    using P384CommitmentListener = std::function<void(Consensus::LLMQType, const uint256&, const uint256&)>;
+    P384CommitmentListener m_p384_commitment_listener;
     mutable Mutex m_pending_mutex;
     //! By commitment hash, and the order they came in
     std::map<uint256, PendingCommitment> m_pending GUARDED_BY(m_pending_mutex);
@@ -233,6 +235,14 @@ public:
     static constexpr size_t MAX_PENDING_COMMITMENTS_PER_PEER{48};
     //! Whether a commitment with this hash waits to be verified
     bool HasPendingCommitment(const uint256& hash) const EXCLUSIVE_LOCKS_REQUIRED(!m_pending_mutex);
+
+    /**
+     * Called, with ::cs_main held, each time a block that mines the commitment of a P-384 quorum
+     * is connected: (type, quorum hash, hash of the verification vector). What a node keeps
+     * that was made under a quorum's key is tied to that hash, since a reorganisation can mine
+     * another commitment for the same quorum hash. Set once, before blocks are connected.
+     */
+    void SetP384CommitmentListener(P384CommitmentListener listener) { m_p384_commitment_listener = std::move(listener); }
 
     bool ProcessBlock(Chainstate& chainstate, const CBlock& block, gsl::not_null<const CBlockIndex*> pindex, BlockValidationState& state,
                       bool fJustCheck, bool fBLSChecks)

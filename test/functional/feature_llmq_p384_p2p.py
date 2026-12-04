@@ -10,7 +10,10 @@ them as a peer would: ChainLocks, recovered signatures and batches of shares.
 """
 
 import random
+import signal
 import struct
+import subprocess
+import time
 
 from test_framework.messages import (
     CInv,
@@ -72,10 +75,12 @@ class LLMQP384P2PTest(DashTestFramework):
             self.shares[index] = int(info['secretKeyShare'], 16)
             self.member_nodes[index] = mn.get_node(self)
         assert_equal(sorted(self.shares), list(range(self.llmq_size)))
+        self.commitment = self.commitment_id(node, self.quorum_hash)
 
         self.test_shares_from_a_peer()
         self.test_recovered_sigs_from_a_peer()
         self.test_chainlocks_from_a_peer()
+        self.test_what_a_stranger_can_make_a_node_spend()
         self.test_shares_across_a_replaced_commitment()
 
     # ---- helpers ----
@@ -93,10 +98,20 @@ class LLMQP384P2PTest(DashTestFramework):
         quorum_hash = int(self.quorum_hash, 16) if quorum_hash is None else quorum_hash
         return msg_generic(b"qsigrec", bytes([LLMQ_P384_CHAINLOCKS]) + ser_uint256(quorum_hash) + request_id + msg_hash + cert)
 
-    def session(self, session_id, request_id, msg_hash):
+    def commitment_id(self, node, quorum_hash):
+        """What a member's shares say they are for: the hash of the verification vector of the
+        commitment that the chain has for the quorum."""
+        mined_in = node.quorum('info', LLMQ_P384_CHAINLOCKS, quorum_hash)['minedBlock']
+        [commitment] = [tx['qcTx']['commitment'] for tx in node.getblock(mined_in, 2)['tx']
+                        if tx['type'] == 6 and tx['qcTx']['commitment']['llmqType'] == LLMQ_P384_CHAINLOCKS and
+                        tx['qcTx']['commitment']['quorumHash'] == quorum_hash]
+        return ser_uint256(int(commitment['quorumVvecHash'], 16))
+
+    def session(self, session_id, request_id, msg_hash, commitment=None):
         """Announces a signing session, as a member does before it sends shares for it."""
         return msg_generic(b"qsigsesann", ser_compact_size(1) + bytes([session_id, LLMQ_P384_CHAINLOCKS]) +
-                           ser_uint256(int(self.quorum_hash, 16)) + request_id + msg_hash)
+                           ser_uint256(int(self.quorum_hash, 16)) + request_id + msg_hash +
+                           (self.commitment if commitment is None else commitment))
 
     def share_batch(self, session_id, shares, msgtype=b"qbp384sigs"):
         data = ser_compact_size(1) + bytes([session_id]) + ser_compact_size(len(shares))
@@ -444,30 +459,135 @@ class LLMQP384P2PTest(DashTestFramework):
 
     # ---- a quorum whose commitment a reorganisation replaces ----
 
-    def build_commitment(self, version, quorum_hash, members):
+    # ---- costs ----
+
+    def count_instructions(self, node, action):
+        """The user-space instructions the node executes while `action` runs. All threads but the
+        one that reads the sockets: it checksums what it reads, and it spins on the socket of a
+        peer that is being disconnected."""
+        perf = subprocess.Popen(["perf", "stat", "--per-thread", "-x,", "-e", "instructions:u", "-p", str(node.process.pid)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        time.sleep(0.3)
+        try:
+            action()
+        finally:
+            perf.send_signal(signal.SIGINT)
+            _, err = perf.communicate()
+        counts = [line.split(',') for line in err.splitlines() if 'instructions' in line]
+        return sum(int(fields[1]) for fields in counts if len(fields) > 2 and fields[1].isdigit() and not fields[0].startswith("d-net-"))
+
+    def test_what_a_stranger_can_make_a_node_spend(self):
+        """A peer that has proved no masternode key sends P-384 objects of the largest quorum's
+        size to a masternode with the deployment in its signing stage. Nothing of them is
+        decompressed before a check that costs nothing has passed, and what a connection can
+        make the node verify is one evaluation."""
+        if subprocess.run(["perf", "stat", "-e", "instructions:u", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode != 0:
+            self.log.warning("perf stat is not available: the costs of a stranger's messages are not measured")
+            return
+        self.log.info("What a peer without a masternode key can make a node spend on P-384 objects")
+        node = self.member_nodes[1]
+        point = p384.point_to_bytes(p384.G)
+        evaluation = point + b'\x01' * 16 + (1).to_bytes(48, 'big')
+
+        def certificate(signers, size=None):
+            size = size or signers
+            bits = sum(1 << i for i in range(signers)).to_bytes((size + 7) // 8, 'little')
+            return ser_compact_size(size) + bits + evaluation * signers
+
+        def bitset(size):
+            return ser_compact_size(size) + b'\xff' * ((size + 7) // 8)
+
+        def rand():
+            return random.randbytes(32)
+
+        quorum = ser_uint256(int(self.quorum_hash, 16))
+        large = certificate(400)
+        fitting = certificate(self.llmq_threshold, self.llmq_size)
+        outpoint = ser_compact_size(1) + rand() + bytes(4)
+        # name: (message name, payload maker, messages sent, whether the peer is disconnected for
+        # them, the most the burst may cost: in M instructions, or a name whose cost it is compared with)
+        cases = {
+            "ping": (b"ping", lambda: random.randbytes(8), 50, False, None),
+            "recovered signature, BLS, unknown quorum": (b"qsigrec", lambda: bytes([LLMQ_TEST]) + rand() + rand() + rand() + bytes(96), 50, False, None),
+            "recovered signature, P-384, unknown quorum": (b"qsigrec", lambda: bytes([LLMQ_P384_CHAINLOCKS]) + rand() + rand() + rand() + fitting, 50, False,
+                                                           "recovered signature, BLS, unknown quorum"),
+            "recovered signature, P-384, 400 evaluations": (b"qsigrec", lambda: bytes([LLMQ_P384_CHAINLOCKS]) + quorum + rand() + rand() + large, 50, True, 5),
+            # one evaluation is verified, with the public share of its signer derived for it
+            "recovered signature, P-384, of the quorum, signed by nobody": (b"qsigrec", lambda: bytes([LLMQ_P384_CHAINLOCKS]) + quorum + rand() + rand() + fitting, 50, True, 60),
+            "lock, BLS, unknown cycle": (b"isdlock", lambda: bytes([1]) + outpoint + rand() + rand() + bytes(96), 50, False, None),
+            "lock, P-384, unknown cycle, 400 evaluations": (b"isdlock", lambda: bytes([2]) + outpoint + rand() + rand() + large, 50, False, "lock, BLS, unknown cycle"),
+            "commitment, P-384, not asked for, 400 members": (b"qfcommit", lambda: struct.pack("<H", 5) + bytes([LLMQ_P384_CHAINLOCKS]) + rand() + bitset(400) + bitset(400) +
+                                                              ser_compact_size(400) + point * 400 + large + ser_compact_size(400) + bytes(96) * 400, 20, True, 15),
+            "share batch, P-384": (b"qbp384sigs", lambda: ser_compact_size(1) + bytes([1]) + ser_compact_size(32) + (bytes(2) + evaluation) * 32, 20, True, 5),
+            "ChainLock, P-384, not asked for": (b"p384clsig", lambda: struct.pack("<i", 1000) + rand() + large, 20, True, 5),
+        }
+        measured = {}
+        for name, (message, payload, count, banned, _) in cases.items():
+            # the least of three bursts, each from a peer of its own: the node does other work too
+            for _ in range(3):
+                peer = node.add_p2p_connection(P2PInterface())
+                messages = [msg_generic(message, payload()) for _ in range(count)]
+
+                def exchange():
+                    try:
+                        for m in messages:
+                            peer.send_message(m)
+                        if banned:
+                            peer.wait_for_disconnect(timeout=30)
+                        else:
+                            peer.sync_with_ping(timeout=30)
+                    except IOError:
+                        pass  # disconnected while it was still sending
+                measured[name] = min(self.count_instructions(node, exchange), measured.get(name, float('inf')))
+                assert_equal(peer.is_connected, not banned)
+                node.disconnect_p2ps()
+            self.log.info(f"  {name}: {count} messages of {len(messages[0].data)} bytes, {measured[name] / 1e6:.1f} M instructions, "
+                          f"{'disconnected' if banned else 'still connected'}")
+        for name, (_, _, _, _, bound) in cases.items():
+            if bound is None:
+                continue
+            # what is dropped without a score costs what the BLS form of it costs; what is refused
+            # costs a stated number of instructions for the whole connection
+            most = 3 * measured[bound] + 5e6 if isinstance(bound, str) else bound * 1e6
+            assert measured[name] <= most, f"{name}: {measured[name] / 1e6:.1f} M instructions, more than {most / 1e6:.1f} M"
+
+    def build_commitment(self, version, quorum_hash, members, dealing=None, bad_certificate=False):
         """A final commitment that every member signed, for a quorum key that the test dealt."""
-        coefficients = [random.randrange(1, p384.N) for _ in range(self.llmq_threshold)]
-        vvec, shares = tvrf.deal(coefficients, self.llmq_size)
+        vvec, shares = dealing or tvrf.deal([random.randrange(1, p384.N) for _ in range(self.llmq_threshold)], self.llmq_size)
         vvec_bytes = b''.join(p384.point_to_bytes(point) for point in vvec)
         vvec_hash = hash256(ser_compact_size(self.llmq_threshold) + vvec_bytes)
         all_members = ser_compact_size(self.llmq_size) + bytes([(1 << self.llmq_size) - 1])
         commitment_hash = hash256(bytes([LLMQ_P384_CHAINLOCKS]) + ser_uint256(int(quorum_hash, 16)) + all_members +
                                   p384.point_to_bytes(vvec[0]) + vvec_hash)
-        cert = tvrf.ser_certificate(self.llmq_size, {index: tvrf.evaluate(shares[index], commitment_hash, random.randrange(1, p384.N))
-                                                     for index in range(self.llmq_threshold)})
+        evals = {index: tvrf.evaluate(shares[index], commitment_hash, random.randrange(1, p384.N))
+                 for index in range(self.llmq_threshold)}
+        if bad_certificate:
+            # the last evaluation is another member's
+            evals[self.llmq_threshold - 1] = tvrf.evaluate(shares[self.llmq_threshold], commitment_hash, random.randrange(1, p384.N))
+        cert = tvrf.ser_certificate(self.llmq_size, evals)
         sigs = b''.join(tvrf.ecdsa_sign(int(mn.keyOperatorP384, 16), commitment_hash, random.randrange(1, p384.N)) for mn in members)
         data = struct.pack("<H", version) + bytes([LLMQ_P384_CHAINLOCKS]) + ser_uint256(int(quorum_hash, 16))
         data += all_members + all_members + ser_compact_size(self.llmq_threshold) + vvec_bytes + cert
         data += ser_compact_size(self.llmq_size) + sigs
-        return data, vvec, shares
+        return data, vvec, shares, vvec_hash
+
+    def offer_commitment(self, peer, commitment):
+        commitment_inv = int.from_bytes(hash256(commitment), 'little')
+        peer.last_message.pop("getdata", None)
+        peer.send_message(msg_inv([CInv(MSG_QUORUM_FINAL_COMMITMENT, commitment_inv)]))
+        peer.wait_for_getdata([commitment_inv])
+        peer.send_message(msg_generic(b"qfcommit", commitment))
 
     def test_shares_across_a_replaced_commitment(self):
-        """The network mines a commitment for a quorum, a member takes shares for a request, and a
-        reorganisation then mines another commitment for the same quorum hash, with another quorum
-        key. The member uses the quorum that its chain has now, and the shares it holds from before
-        do not keep the request from being recovered."""
+        """The network mines a commitment for a quorum, members take shares and recover a
+        signature, and a reorganisation then mines another commitment for the same quorum hash,
+        with another quorum key. What a node holds that was made under the first key goes: it
+        uses the quorum that its chain has now, recovers the open request and the one it had
+        recovered, and takes the new signature of a request whose old signature it held, also
+        across a restart. Nobody is banned for what fitted the commitment it was made under."""
         node = self.nodes[0]
-        self.log.info("A reorganisation mines another commitment for the same quorum while a signing session is open")
+        threshold, size = self.llmq_threshold, self.llmq_size
+        self.log.info("A reorganisation mines another commitment for the same quorum while signing sessions are open")
         # No ChainLock may hold the block that is to go
         node.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 4070908800)
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 0)
@@ -476,7 +596,7 @@ class LLMQP384P2PTest(DashTestFramework):
         omitter = self.mninfo[0]
         omitter.get_node(self).quorum('dkgsimerror', 'commit-omit', 100)
         quorum_hash = self.mine_quorum(llmq_type_name="llmq_p384_chainlocks", llmq_type=LLMQ_P384_CHAINLOCKS,
-                                       expected_commitments=self.llmq_size - 1)
+                                       expected_commitments=size - 1)
         omitter.get_node(self).quorum('dkgsimerror', 'commit-omit', 0)
         node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
         self.wait_for_sporks_same()
@@ -485,35 +605,70 @@ class LLMQP384P2PTest(DashTestFramework):
         first_block = first['minedBlock']
         [first_commitment] = [tx['qcTx']['commitment'] for tx in node.getblock(first_block, 2)['tx']
                               if tx['type'] == 6 and tx['qcTx']['commitment']['llmqType'] == LLMQ_P384_CHAINLOCKS]
-        assert_equal(first_commitment['signersCount'], self.llmq_size - 1)
+        assert_equal(first_commitment['signersCount'], size - 1)
+        first_id = self.commitment_id(node, quorum_hash)
         members = [next(mn for mn in self.mninfo if mn.proTxHash == m['proTxHash']) for m in first['members']]
         first_shares = [int(mn.get_node(self).quorum('info', LLMQ_P384_CHAINLOCKS, quorum_hash, True)['secretKeyShare'], 16)
                         for mn in members]
-        receiver = next(mn for mn in members if mn is not omitter).get_node(self)
+        receiver_mn, restarted_mn = [mn for mn in members if mn is not omitter][:2]
+        receiver, restarted = receiver_mn.get_node(self), restarted_mn.get_node(self)
 
         self.quorum_hash = quorum_hash
-        request_id, msg_hash = self.new_request()
-        sign_hash = self.sign_hash(request_id, msg_hash)
+        open_request, recovered_request = self.new_request(), self.new_request()
 
-        def shares_message(shares, indexes):
-            return self.share_batch(1, [(i, tvrf.evaluate(shares[i], sign_hash, random.randrange(1, p384.N))) for i in indexes])
+        def shares_message(session_id, shares, request, indexes):
+            sign_hash = self.sign_hash(*request)
+            return self.share_batch(session_id, [(i, tvrf.evaluate(shares[i], sign_hash, random.randrange(1, p384.N))) for i in indexes])
 
+        def recsig(n, request):
+            return bytes.fromhex(n.quorum("getrecsig", LLMQ_P384_CHAINLOCKS, request[0][::-1].hex(), request[1][::-1].hex())['sig'])
+
+        self.log.info("  under the first commitment a member holds shares of one request and recovers another")
         peer = self.member_peer(receiver)
-        peer.send_message(self.session(1, request_id, msg_hash))
-        peer.send_message(shares_message(first_shares, range(self.llmq_threshold - 1)))
-        peer.sync_with_ping()
+        peer.send_message(self.session(1, *open_request, commitment=first_id))
+        peer.send_message(shares_message(1, first_shares, open_request, range(threshold - 1)))
+        peer.send_message(self.session(2, *recovered_request, commitment=first_id))
+        peer.send_message(shares_message(2, first_shares, recovered_request, range(threshold)))
+        self.wait_until(lambda: self.has_recsig(receiver, *recovered_request), timeout=20)
         assert peer.is_connected
-        assert not self.has_recsig(receiver, request_id, msg_hash)
+        assert not self.has_recsig(receiver, *open_request)
+        first_recsig = recsig(receiver, recovered_request)
+        # another member has that signature too, from a peer
+        other_peer = restarted.add_p2p_connection(P2PInterface())
+        other_peer.send_message(self.recovered_sig(*recovered_request, first_recsig))
+        self.wait_until(lambda: self.has_recsig(restarted, *recovered_request), timeout=20)
 
-        # On the receiver the block with the commitment goes, and a commitment that all five signed takes its place
-        second_commitment, second_vvec, second_shares = self.build_commitment(first_commitment['version'], quorum_hash, members)
+        self.log.info("  the block with the commitment goes on both, and commitments that all five signed are offered")
+        second_dealing = tvrf.deal([random.randrange(1, p384.N) for _ in range(threshold)], size)
+        second_commitment, second_vvec, second_shares, second_id = self.build_commitment(first_commitment['version'], quorum_hash, members, second_dealing)
         receiver.invalidateblock(first_block)
-        commitment_inv = int.from_bytes(hash256(second_commitment), 'little')
-        peer.last_message.pop("getdata", None)
-        peer.send_message(msg_inv([CInv(MSG_QUORUM_FINAL_COMMITMENT, commitment_inv)]))
-        peer.wait_for_getdata([commitment_inv])
-        peer.send_message(msg_generic(b"qfcommit", second_commitment))
-        peer.sync_with_ping()
+        restarted.invalidateblock(first_block)
+
+        # What the commitments relayed for one quorum may cost is bounded. Members that sign anew
+        # each time, here with a certificate that fails, use it up: twice the quorum's size of
+        # member signatures are verified, and then no relayed commitment with a new one
+        crafted_dealing = tvrf.deal([random.randrange(1, p384.N) for _ in range(threshold)], size)
+        for _ in range(2):
+            crafted = self.build_commitment(first_commitment['version'], quorum_hash, members, crafted_dealing, bad_certificate=True)[0]
+            sender = restarted.add_p2p_connection(P2PInterface())
+            with restarted.assert_debug_log(["CQuorumBlockProcessor::VerifyPendingCommitment -- commitment for quorum", "is not valid"], timeout=20):
+                self.offer_commitment(sender, crafted)
+            sender.wait_for_disconnect()
+        sender = restarted.add_p2p_connection(P2PInterface())
+        with restarted.assert_debug_log([f"is not verified: relayed commitments for this quorum have had {2 * size} member signatures and "
+                                         f"{2 * (threshold - 1)} evaluations verified, and it has {size} and {threshold} new ones"], timeout=20):
+            self.offer_commitment(sender, second_commitment)
+        sender.sync_with_ping()
+        assert sender.is_connected
+        # (it is not to hear of the other member's blocks before it has been down)
+        restarted.setnetworkactive(False)
+        self.wait_until(lambda: restarted.getconnectioncount() == 0)
+
+        # The other member takes it, on a thread of its own, and mines it
+        receiver.disconnect_p2ps()
+        peer = self.member_peer(receiver)
+        with receiver.assert_debug_log(["CQuorumBlockProcessor::VerifyPendingCommitment -- received commitment for quorum"], timeout=20):
+            self.offer_commitment(peer, second_commitment)
         assert peer.is_connected
         second_block = self.generate(receiver, 1, sync_fun=self.no_op)[0]
         self.generate(receiver, 8, sync_fun=self.no_op)
@@ -521,21 +676,62 @@ class LLMQP384P2PTest(DashTestFramework):
         assert_equal(second['minedBlock'], second_block)
         assert_equal(second['quorumPublicKey'], p384.point_to_bytes(second_vvec[0]).hex())
         assert second['quorumPublicKey'] != first['quorumPublicKey']
+        assert_equal(self.commitment_id(receiver, quorum_hash), second_id)
 
-        # Shares of the quorum as it is now. With the first of them the receiver holds a threshold
-        # of shares, the lowest of which are the two from before and make no certificate. Left in
-        # place they would be taken again with every share that follows.
-        peer = self.member_peer(receiver)
-        peer.send_message(self.session(1, request_id, msg_hash))
-        with receiver.assert_debug_log([f"own certificate is invalid, dropping {self.llmq_threshold - 1} of {self.llmq_threshold} shares"]):
-            peer.send_message(shares_message(second_shares, range(self.llmq_threshold - 1, self.llmq_size)))
-            self.wait_until(lambda: self.has_recsig(receiver, request_id, msg_hash), timeout=20)
-        assert peer.is_connected
-        recsig = receiver.quorum("getrecsig", LLMQ_P384_CHAINLOCKS, request_id[::-1].hex(), msg_hash[::-1].hex())
-        _, evals = tvrf.parse_certificate(bytes.fromhex(recsig['sig']))
-        assert_equal(sorted(evals), list(range(self.llmq_threshold - 1, self.llmq_size))[:self.llmq_threshold])
-        assert tvrf.verify_certificate(second_vvec, self.llmq_size, sign_hash, bytes.fromhex(recsig['sig']))
+        self.log.info("  the signature recovered under the first commitment is gone, and the request is not taken for signed")
+        assert not self.has_recsig(receiver, *recovered_request)
+
+        self.log.info("  a session of the first commitment is set aside, and its sender is not banned")
         receiver.disconnect_p2ps()
+        old_chain_peer = self.member_peer(receiver)
+        with receiver.assert_debug_log(["session of another commitment of quorum"], timeout=20):
+            old_chain_peer.send_message(self.session(1, *self.new_request(), commitment=first_id))
+        old_chain_peer.send_message(shares_message(1, first_shares, open_request, range(threshold)))
+        old_chain_peer.sync_with_ping()
+        assert old_chain_peer.is_connected
+        receiver.disconnect_p2ps()
+
+        self.log.info("  shares of the quorum as it is now: the held shares of the first commitment are dropped, and both requests are recovered")
+        peer = self.member_peer(receiver)
+        peer.send_message(self.session(1, *open_request, commitment=second_id))
+        with receiver.assert_debug_log([f"has another commitment than the {threshold - 1} shares held"]):
+            peer.send_message(shares_message(1, second_shares, open_request, range(threshold - 1, size)))
+            self.wait_until(lambda: self.has_recsig(receiver, *open_request), timeout=20)
+        assert peer.is_connected
+        _, evals = tvrf.parse_certificate(recsig(receiver, open_request))
+        assert_equal(sorted(evals), list(range(threshold - 1, size))[:threshold])
+        assert tvrf.verify_certificate(second_vvec, size, self.sign_hash(*open_request), recsig(receiver, open_request))
+
+        peer.send_message(self.session(2, *recovered_request, commitment=second_id))
+        peer.send_message(shares_message(2, second_shares, recovered_request, range(threshold)))
+        self.wait_until(lambda: self.has_recsig(receiver, *recovered_request), timeout=20)
+        assert peer.is_connected
+        second_recsig = recsig(receiver, recovered_request)
+        assert second_recsig != first_recsig
+        assert tvrf.verify_certificate(second_vvec, size, self.sign_hash(*recovered_request), second_recsig)
+
+        self.log.info("  a member that held the first signature and was down in between takes the second")
+        assert self.has_recsig(restarted, *recovered_request)
+        self.stop_node(restarted_mn.nodeIdx)
+        self.start_masternode(restarted_mn)
+        assert self.has_recsig(restarted, *recovered_request)
+        # (a node that starts has no failed blocks: it is on the chain with the first commitment
+        # again, and leaves it for one with more work)
+        self.generate(receiver, 2, sync_fun=self.no_op)
+        with restarted.assert_debug_log(["has another commitment than its 1 recovered signatures were made under"], timeout=30):
+            for height in range(receiver.getblockheader(second_block)['height'], receiver.getblockcount() + 1):
+                restarted.submitblock(receiver.getblock(receiver.getblockhash(height), 0))
+        assert_equal(restarted.getbestblockhash(), receiver.getbestblockhash())
+        assert not self.has_recsig(restarted, *recovered_request)
+        other_peer = restarted.add_p2p_connection(P2PInterface())
+        other_peer.send_message(self.recovered_sig(*recovered_request, second_recsig))
+        self.wait_until(lambda: self.has_recsig(restarted, *recovered_request), timeout=20)
+        assert other_peer.is_connected
+        assert_equal(recsig(restarted, recovered_request), second_recsig)
+        # the first one is a certificate of nothing now
+        self.expect_ban(restarted, self.recovered_sig(*self.new_request(), first_recsig), "banning")
+        receiver.disconnect_p2ps()
+        restarted.disconnect_p2ps()
 
 
 if __name__ == '__main__':

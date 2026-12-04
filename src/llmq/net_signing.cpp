@@ -470,9 +470,12 @@ void NetSigning::ProcessPendingSigShares(
         // what goes on from here may be stored, and a stored share is taken as verified when a
         // certificate is built. The question is asked once per share, here, and every P-384 share
         // that is left is verified below, whatever the answer has become by then.
+        // Nor is one that was received for another commitment of its quorum than the chain has
+        // now: it is not for this quorum key, and its sender is not to blame for that.
         std::erase_if(v, [&](const CSigShare& sigShare) {
             return Consensus::IsLLMQTypeP384(sigShare.getLlmqType()) &&
-                   m_sig_manager.HasRecoveredSigForSigning(sigShare.getLlmqType(), sigShare.getId(), sigShare.getMsgHash());
+                   (m_sig_manager.HasRecoveredSigForSigning(sigShare.getLlmqType(), sigShare.getId(), sigShare.getMsgHash()) ||
+                    quorums.at(std::make_pair(sigShare.getLlmqType(), sigShare.getQuorumHash()))->qc->quorumVvecHash != sigShare.p384Commitment);
         });
         for (const auto& sigShare : v) {
             if (Consensus::IsLLMQTypeP384(sigShare.getLlmqType())) {

@@ -182,6 +182,17 @@ public:
     bool GetRecoveredSig(Consensus::LLMQType llmqType, const uint256& id, const uint256& msgHash, CRecoveredSig& ret) const;
     void WriteRecoveredSig(const CRecoveredSig& recSig) EXCLUSIVE_LOCKS_REQUIRED(!cs_cache);
     void TruncateRecoveredSig(Consensus::LLMQType llmqType, const uint256& id) EXCLUSIVE_LOCKS_REQUIRED(!cs_cache);
+    /**
+     * The chain has mined the commitment with this verification vector hash for a P-384 quorum.
+     * The recovered signatures of a P-384 quorum are certificates under the key of one
+     * commitment. If those held for the quorum were made under another one (a reorganisation
+     * mined another commitment for the quorum hash), they are removed in the same write that
+     * records the new commitment: they do not verify any more, and held, they would make the node
+     * take the request for signed and refuse its signature under the key the chain has.
+     * @return how many were removed
+     */
+    size_t SetP384Commitment(Consensus::LLMQType llmqType, const uint256& quorumHash, const uint256& vvecHash)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_cache);
 
     void CleanupOldRecoveredSigs(int64_t maxAge) EXCLUSIVE_LOCKS_REQUIRED(!cs_cache);
 
@@ -195,6 +206,8 @@ public:
 private:
     void MigrateLegacyMarkers(const std::string& prefix) EXCLUSIVE_LOCKS_REQUIRED(cs_cache);
     void CleanupOldMarkers(int64_t maxAge) EXCLUSIVE_LOCKS_REQUIRED(cs_cache);
+    void CleanupOldP384Commitments(int64_t maxAge) EXCLUSIVE_LOCKS_REQUIRED(cs_cache);
+    int64_t m_p384_commitments_cleaned GUARDED_BY(cs_cache){0};
     void CleanupOldPlatformSigs(int64_t maxAge) EXCLUSIVE_LOCKS_REQUIRED(cs_cache);
     bool ReadRecoveredSig(Consensus::LLMQType llmqType, const uint256& id, CRecoveredSig& ret) const;
     void RemoveRecoveredSig(CDBBatch& batch, Consensus::LLMQType llmqType, const uint256& id)
@@ -262,6 +275,12 @@ public:
     // This won't completely remove all traces of the recovered sig but instead leave the hash and signHash entries in the
     // DB. This allows AlreadyHave/late-share filtering to keep returning true. Cleanup will later remove the remains
     void TruncateRecoveredSig(Consensus::LLMQType llmqType, const uint256& id);
+    /**
+     * Called when the chain mines the commitment of a P-384 quorum, see
+     * CRecoveredSigsDb::SetP384Commitment. Signatures of the quorum that wait to be verified
+     * are verified against the quorum the chain has by then.
+     */
+    void P384CommitmentMined(Consensus::LLMQType llmqType, const uint256& quorumHash, const uint256& vvecHash);
 
     // Used by NetSigning:
     [[nodiscard]] Uint256HashMap<std::shared_ptr<const CRecoveredSig>> FetchPendingReconstructed()
