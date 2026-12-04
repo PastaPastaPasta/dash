@@ -464,6 +464,12 @@ struct Peer {
     /** Time offset computed during the version handshake based on the
      * timestamp the peer sent in the version message. */
     std::atomic<std::chrono::seconds> m_time_offset{0s};
+    /** Outbound peers: when m_time_offset was taken, by this node's clock and by the clock that
+     *  cannot be set, and when the peer last sent anything, by the latter
+     *  (PeerManagerImpl::GetOutboundWitness). */
+    std::atomic<std::chrono::seconds> m_time_offset_taken{0s};
+    std::atomic<SteadyClock::time_point> m_time_offset_taken_steady{SteadyClock::time_point{}};
+    std::atomic<SteadyClock::time_point> m_last_message_steady{SteadyClock::time_point{}};
 
     explicit Peer(NodeId id, ServiceFlags our_services)
         : m_id(id)
@@ -636,7 +642,9 @@ public:
     std::optional<std::string> FetchBlock(NodeId peer_id, const CBlockIndex& block_index) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     bool GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) const override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
-    int CountOutboundPeersAtTip(const CBlockIndex& tip, int depth) override EXCLUSIVE_LOCKS_REQUIRED(!::cs_main);
+    OutboundWitness GetOutboundWitness(const CBlockIndex* tip, int depth, SteadyClock::time_point since) override
+        EXCLUSIVE_LOCKS_REQUIRED(!::cs_main, !m_peer_mutex);
+    void PingOutboundPeers() override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     PeerManagerInfo GetInfo() const override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void SendPings() override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);;
     void PushInventory(NodeId nodeid, const CInv& inv) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
@@ -1971,22 +1979,72 @@ PeerRef PeerManagerImpl::RemovePeer(NodeId id)
     return ret;
 }
 
-int PeerManagerImpl::CountOutboundPeersAtTip(const CBlockIndex& tip, int depth)
+PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockIndex* tip, int depth,
+                                                                 SteadyClock::time_point since)
 {
-    LOCK(cs_main);
-    int count{0};
-    m_connman.ForEachNode([&](CNode* pnode) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
-        if (pnode->IsInboundConn() || pnode->IsFeelerConn() || pnode->IsAddrFetchConn() ||
-            pnode->m_masternode_probe_connection) {
-            return;
+    std::vector<std::pair<NodeId, bool>> outbound;
+    {
+        LOCK(cs_main);
+        m_connman.ForEachNode([&](CNode* pnode) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+            if (pnode->IsInboundConn() || pnode->IsFeelerConn() || pnode->IsAddrFetchConn() ||
+                pnode->m_masternode_probe_connection) {
+                return;
+            }
+            bool at_tip{false};
+            if (tip != nullptr) {
+                ProcessBlockAvailability(pnode->GetId());
+                const CNodeState* const state{State(pnode->GetId())};
+                const CBlockIndex* const best{state != nullptr ? state->pindexBestKnownBlock : nullptr};
+                at_tip = best != nullptr && best->nHeight <= tip->nHeight && tip->nHeight - best->nHeight <= depth &&
+                         tip->GetAncestor(best->nHeight) == best;
+            }
+            outbound.emplace_back(pnode->GetId(), at_tip);
+        });
+    }
+    OutboundWitness witness;
+    std::vector<std::chrono::seconds> offsets;
+    std::vector<std::chrono::seconds> fresh_offsets;
+    const auto steady_now{SteadyClock::now()};
+    const auto now{GetTime<std::chrono::seconds>()};
+    // With a mock time the node's clock does not run: no time has passed since the handshake
+    // but what the clock was set forward by, which the peer's is taken to have been as well
+    const bool clock_runs{GetMockTime() == 0s};
+    for (const auto& [id, at_tip] : outbound) {
+        const PeerRef peer{GetPeerRef(id)};
+        if (!peer || steady_now - peer->m_last_message_steady.load() > OUTBOUND_WITNESS_LIVE) continue;
+        const auto taken_steady{peer->m_time_offset_taken_steady.load()};
+        if (taken_steady == SteadyClock::time_point{}) continue; // no version message yet
+        ++witness.live;
+        if (at_tip) ++witness.at_tip;
+        std::chrono::seconds offset{peer->m_time_offset.load()};
+        if (clock_runs) {
+            offset += std::chrono::duration_cast<std::chrono::seconds>(steady_now - taken_steady) -
+                      (now - peer->m_time_offset_taken.load());
         }
-        ProcessBlockAvailability(pnode->GetId());
-        const CNodeState* const state{State(pnode->GetId())};
-        const CBlockIndex* const best{state != nullptr ? state->pindexBestKnownBlock : nullptr};
-        if (best == nullptr || best->nHeight > tip.nHeight || tip.nHeight - best->nHeight > depth) return;
-        if (tip.GetAncestor(best->nHeight) == best) ++count;
+        offsets.push_back(offset);
+        if (taken_steady > since) fresh_offsets.push_back(offset);
+    }
+    const auto lower_median = [](std::vector<std::chrono::seconds>& values) -> std::optional<std::chrono::seconds> {
+        if (values.empty()) return std::nullopt;
+        std::sort(values.begin(), values.end());
+        return values[(values.size() - 1) / 2];
+    };
+    witness.clock_offset = lower_median(offsets);
+    witness.fresh = static_cast<int>(fresh_offsets.size());
+    witness.fresh_clock_offset = lower_median(fresh_offsets);
+    return witness;
+}
+
+void PeerManagerImpl::PingOutboundPeers()
+{
+    std::vector<NodeId> outbound;
+    m_connman.ForEachNode([&](CNode* pnode) {
+        if (!pnode->IsInboundConn()) outbound.push_back(pnode->GetId());
     });
-    return count;
+    for (const NodeId id : outbound) {
+        // A ping that is not answered stays the one outstanding, so that it times out as ever
+        if (const PeerRef peer{GetPeerRef(id)}; peer && peer->m_ping_nonce_sent == 0) peer->m_ping_queued = true;
+    }
 }
 
 bool PeerManagerImpl::GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) const
@@ -4031,6 +4089,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
 
     PeerRef peer = GetPeerRef(pfrom.GetId());
     if (peer == nullptr) return;
+    if (!pfrom.IsInboundConn()) peer->m_last_message_steady = SteadyClock::now();
 
     if (msg_type == NetMsgType::VERSION) {
         if (pfrom.nVersion != 0) {
@@ -4259,6 +4318,8 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                   remoteAddr, (mapped_as ? strprintf(", mapped_as=%d", mapped_as) : ""));
 
         peer->m_time_offset = NodeSeconds{std::chrono::seconds{nTime}} - Now<NodeSeconds>();
+        peer->m_time_offset_taken = GetTime<std::chrono::seconds>();
+        peer->m_time_offset_taken_steady = SteadyClock::now();
         if (!pfrom.IsInboundConn()) {
             // Don't use timedata samples from inbound peers to make it
             // harder for others to create false warnings about our clock being out of sync.

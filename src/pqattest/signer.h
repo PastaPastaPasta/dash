@@ -7,6 +7,7 @@
 
 #include <sync.h>
 #include <uint256.h>
+#include <util/time.h>
 
 #include <chrono>
 #include <functional>
@@ -27,6 +28,20 @@ inline constexpr int DEFAULT_FLOOR_PEERS{2};
 //! How often Signer::Heartbeat() is called when no block is
 inline constexpr std::chrono::seconds HEARTBEAT_INTERVAL{5};
 
+/** What the signer is told by the peers this node chose: PeerManager::OutboundWitness. */
+struct PeerWitness {
+    //! Outbound peers heard from in the last seconds
+    int live{0};
+    //! Of those, how many have announced the asked-for tip or one of the blocks just below it
+    int at_tip{0};
+    //! Median of their clocks less this node's clock, in seconds; positive: this node is behind
+    std::optional<std::chrono::seconds> clock_offset;
+    //! How many of them this node connected to after the time it asked about, and the same
+    //! median over those alone
+    int fresh{0};
+    std::optional<std::chrono::seconds> fresh_clock_offset;
+};
+
 /** The signer's side of ChainLock certificates: attests the blocks the
  *  ChainLock signer found safe, for every seat of the block's attestation
  *  quorum whose registered key is in this node's keystore.
@@ -37,13 +52,22 @@ inline constexpr std::chrono::seconds HEARTBEAT_INTERVAL{5};
  *  snapshot) lies at or below the height the network had reached, so the key
  *  attests nothing new below a floor above that height, and gets its floor
  *  only when this node can say what that height is: its tip is recent, and
- *  peers it chose itself say the same tip. */
+ *  peers it chose itself say the same tip.
+ *
+ *  Nothing inside the process says whether it is the process its journal
+ *  belongs to: a machine resumed from a snapshot has the snapshot's memory,
+ *  disk and clocks, all of them consistent with each other. What tells is
+ *  outside: the peers this node chose. So a key keeps its floor only while
+ *  enough of those peers are heard from, without a gap that this node's own
+ *  clock would have to vouch for, and while the clocks of the peers it newly
+ *  connects to do not say that its clock is behind. Without them it attests
+ *  no height it has no record of. */
 class Signer
 {
 public:
-    //! How many outbound peers have announced, as their best block, `tip` or one of the
-    //! `depth` blocks below it on the same chain
-    using PeerCount = std::function<int(const CBlockIndex& tip, int depth)>;
+    //! What the outbound peers say; `at_tip` is counted for `tip` and the `depth` blocks below
+    //! it if `tip` is given, `fresh` for the peers connected to after `since`
+    using Witness = std::function<PeerWitness(const CBlockIndex* tip, int depth, SteadyClock::time_point since)>;
 
 private:
     const ChainstateManager& m_chainman;
@@ -53,7 +77,9 @@ private:
     const int m_floor_peers;
     //! Relays what the manager accepted (set once the peer manager exists)
     std::function<void(MessageProcessingResult&&)> m_relay;
-    PeerCount m_peer_count;
+    Witness m_witness;
+    //! Asks the outbound peers for a sign of life
+    std::function<void()> m_ping_peers;
 
     Mutex m_mutex;
     int m_last_height GUARDED_BY(m_mutex){-1};
@@ -62,10 +88,20 @@ private:
     int m_status_height GUARDED_BY(m_mutex){-1};
     //! The clock at the last Heartbeat()
     std::optional<std::chrono::seconds> m_last_look GUARDED_BY(m_mutex);
+    //! The clock at the last Heartbeat() that found enough live outbound peers
+    std::optional<std::chrono::seconds> m_last_witnessed GUARDED_BY(m_mutex);
+    //! Floors were last given up for what the peers' clocks said at this time: the peers
+    //! connected to before it have had their say
+    SteadyClock::time_point m_offset_judged GUARDED_BY(m_mutex){};
+    //! Why no key attests a new height at the moment, if the lack of a witness is the reason
+    std::string m_witness_hold GUARDED_BY(m_mutex);
+    PeerWitness m_last_witness GUARDED_BY(m_mutex);
 
     //! The first height a key attests that this process has not used before, once this node
     //! can say where the network is; otherwise `why_not` says what it waits for
     [[nodiscard]] std::optional<int> RestartFloor(const CBlockIndex& tip, std::string& why_not) const;
+    //! How far this node's clock may be behind its peers' before its keys give up their floors
+    [[nodiscard]] std::chrono::seconds ClockTolerance() const;
 
 public:
     Signer(const ChainstateManager& chainman, const CActiveMasternodeManager& nodeman, Manager& manager,
@@ -79,13 +115,27 @@ public:
     }
 
     void SetRelay(std::function<void(MessageProcessingResult&&)> relay) { m_relay = std::move(relay); }
-    void SetPeerCount(PeerCount peer_count) { m_peer_count = std::move(peer_count); }
+    void SetWitness(Witness witness, std::function<void()> ping_peers)
+    {
+        m_witness = std::move(witness);
+        m_ping_peers = std::move(ping_peers);
+    }
 
-    /** Called every few seconds, and with every block. If the clock moved by more than a
-     *  cycle of blocks between two calls, this process was not running in between (a
-     *  suspended machine, a restored snapshot) or its clock was set: either way what its keys
-     *  attested in that time is not what it remembers, and every key loses its floor and waits
-     *  for a new one, as after a restart. Returns whether that happened. */
+    /** Called every few seconds, and with every block. Every key loses its floor and waits for
+     *  a new one, as after a restart, if what its process remembers may not be what the key
+     *  did:
+     *  - this node's clock moved forward by more than a cycle of blocks between two calls: the
+     *    process was not running in between (a suspended machine) or its clock was set;
+     *  - it moved forward by that much between two calls that found -pqclfloorpeers live
+     *    outbound peers: for the time in between, in which the clock may have been slewed any
+     *    distance in steps too small to show, the process has its own word alone;
+     *  - the clocks of at least that many outbound peers connected to since floors were last
+     *    given up for this reason are ahead of this node's by more than ClockTolerance(): this
+     *    may be a process resumed from a snapshot, whose clock is the snapshot's and is being
+     *    slewed, which never shows a gap.
+     *  With fewer live outbound peers than -pqclfloorpeers there is no witness: floors stay
+     *  for now, and no new height is attested until there is one (Attest).
+     *  Returns whether floors were given up. */
     bool Heartbeat() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /** Attests `tip`. The caller has established that the block is safe to
@@ -97,6 +147,8 @@ public:
     [[nodiscard]] std::string LastStatus() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
     //! Height of the tip LastStatus() is about, -1 before the first
     [[nodiscard]] int StatusHeight() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+    //! What the outbound peers said at the last Heartbeat()
+    [[nodiscard]] PeerWitness LastWitness() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 };
 
 } // namespace pqattest

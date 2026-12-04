@@ -21,6 +21,13 @@
 
 namespace pqattest {
 
+std::chrono::seconds Signer::ClockTolerance() const
+{
+    // Two block intervals: five minutes where a block takes two and a half. A process that is
+    // behind by less attested at most two heights it does not remember.
+    return std::chrono::seconds{2 * m_chainman.GetConsensus().nPowTargetSpacing};
+}
+
 std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why_not) const
 {
     // Anything a key signed before this process started may be missing from its journal (a
@@ -37,31 +44,39 @@ std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why
     // synchronised before its peers have told it otherwise.
     const Consensus::Params& params{m_chainman.GetConsensus()};
     const int cycle{params.pqcl.chainlocks.cycleLength};
+    const int depth{std::max(2, cycle / 2)};
+    const PeerWitness witness{m_floor_peers > 0 && m_witness ? m_witness(&tip, depth, SteadyClock::time_point{})
+                                                             : PeerWitness{}};
+    // The window is a quarter of a cycle because the floor is one cycle above the tip: a tip
+    // that may be this old leaves three quarters of the cycle for what the network did since.
     const int64_t fresh_for{std::max<int64_t>(2, cycle / 4) * params.nPowTargetSpacing};
     if (tip.GetBlockTime() < GetTime() - fresh_for) {
         why_not = "waiting for a recent block before attesting after a restart";
+        // A clock that runs fast makes every tip look old. Say so: nothing else will.
+        if (witness.clock_offset && *witness.clock_offset < -std::chrono::seconds{60}) {
+            why_not += strprintf(" (this node's clock is %d seconds ahead of its outbound peers' clocks: a block "
+                                 "looks older to it than it is)",
+                                 -witness.clock_offset->count());
+        }
         return std::nullopt;
     }
 
     // A recent tip is what this node has, not what the network has: the block's time is its
     // miner's word, and a node that was put back on old data hears of the chain from whoever
     // it talks to first. So peers must say the same, and peers this node chose: at least
-    // m_floor_peers of its outbound peers have announced, as their best block, this tip or one
-    // of the few blocks below it. (Not the tip alone: a peer that was sent a block by this
-    // node does not announce it back.) A peer whose best block lies above the tip says that
-    // this node is behind, and one on another branch says nothing for this one.
+    // m_floor_peers of its outbound peers that are heard from have announced, as their best
+    // block, this tip or one of the few blocks below it. (Not the tip alone: a peer that was
+    // sent a block by this node does not announce it back.) A peer whose best block lies above
+    // the tip says that this node is behind, and one on another branch says nothing for this
+    // one.
     //
     // The floor then lies above what those peers have, by a cycle. If they are honest, that
     // is above everything the network had, and so above everything this key attested.
-    if (m_floor_peers > 0) {
-        const int depth{std::max(2, cycle / 2)};
-        const int peers{m_peer_count ? m_peer_count(tip, depth) : 0};
-        if (peers < m_floor_peers) {
-            why_not = strprintf("waiting for %d outbound peers to announce this node's tip before attesting after a "
-                                "restart (%d have; -pqclfloorpeers)",
-                                m_floor_peers, peers);
-            return std::nullopt;
-        }
+    if (m_floor_peers > 0 && witness.at_tip < m_floor_peers) {
+        why_not = strprintf("waiting for %d outbound peers to announce this node's tip before attesting after a "
+                            "restart (%d have; -pqclfloorpeers)",
+                            m_floor_peers, witness.at_tip);
+        return std::nullopt;
     }
 
     // Headers of blocks this node never connected are blocks it never attested. They count
@@ -82,25 +97,66 @@ bool Signer::Heartbeat()
 {
     const Consensus::Params& params{m_chainman.GetConsensus()};
     const std::chrono::seconds cycle_time{int64_t{params.pqcl.chainlocks.cycleLength} * params.nPowTargetSpacing};
+    const auto keys{m_keystore.All()};
+    // Asked before the lock is taken: the answer comes from the peer manager's own locks
+    const bool ask_peers{!keys.empty() && m_floor_peers > 0 && m_witness};
+    if (ask_peers && m_ping_peers) m_ping_peers();
+    const PeerWitness witness{
+        ask_peers ? m_witness(nullptr, 0, WITH_LOCK(m_mutex, return m_offset_judged)) : PeerWitness{}};
     const auto now{GetTime<std::chrono::seconds>()};
     // The floors are given up before another thread can take this look for its own and find
-    // no gap: under the lock that guards the look
+    // nothing: under the lock that guards the look
     LOCK(m_mutex);
     const std::chrono::seconds gap{m_last_look ? now - *m_last_look : std::chrono::seconds{0}};
     m_last_look = now;
-    if (gap <= cycle_time) return false;
-    const auto keys{m_keystore.All()};
+    m_witness_hold.clear();
+    m_last_witness = witness;
     if (keys.empty()) return false;
+    const bool witnessed{!ask_peers || witness.live >= m_floor_peers};
+    const std::chrono::seconds unwitnessed{witnessed && m_last_witnessed ? now - *m_last_witnessed
+                                                                         : std::chrono::seconds{0}};
+    if (witnessed) m_last_witnessed = now;
+
     // A journal says what this process attested. If this process is a snapshot of an earlier
     // one that ran on, the journal it has in memory and on disk is the snapshot's, and so is
-    // every floor. Nothing in the process shows that, except the clock when it is put right.
-    LogPrintf("pqattest::Signer::%s -- the clock moved %d seconds between two looks %d seconds apart at most: this "
-              "node was not running, or its clock was set. No key attests until it has a new floor.\n",
-              __func__, gap.count(), HEARTBEAT_INTERVAL.count());
+    // every floor. Nothing in the process shows that: its clocks, the one that can be set and
+    // the one that cannot, are the snapshot's too. Its own clock tells only if it is stepped
+    // forward when the snapshot is resumed; a clock that is slewed never shows a gap. What
+    // tells then is outside the machine: the peers this node chose are not the snapshot's.
+    std::string why;
+    if (gap > cycle_time) {
+        why = strprintf("the clock moved forward %d seconds between two looks %d seconds apart at most: this node "
+                        "was not running, or its clock was set",
+                        gap.count(), HEARTBEAT_INTERVAL.count());
+    } else if (!witnessed) {
+        // No witness. That is no reason to forget a floor yet, and none to trust it: see Attest
+        m_witness_hold = strprintf("waiting for %d outbound peers that answer before attesting a new height (%d do; "
+                                   "-pqclfloorpeers)",
+                                   m_floor_peers, witness.live);
+        return false;
+    } else if (unwitnessed > cycle_time) {
+        why = strprintf("the clock moved forward %d seconds while fewer than %d outbound peers answered: for that "
+                        "time nothing but this node's own clock says that it was running",
+                        unwitnessed.count(), m_floor_peers);
+    } else if (ask_peers && witness.fresh >= m_floor_peers && witness.fresh_clock_offset &&
+               *witness.fresh_clock_offset > ClockTolerance()) {
+        why = strprintf("this node's clock is %d seconds behind the clocks of the outbound peers it has connected "
+                        "to (median of %d): it may have been resumed from a snapshot",
+                        witness.fresh_clock_offset->count(), witness.fresh);
+        // These peers have had their say. A floor that a key gets from here on stands until
+        // peers connected to later say the same again.
+        m_offset_judged = SteadyClock::now();
+    }
+    if (why.empty()) return false;
+    bool had_floor{false};
     for (const auto& key : keys) {
+        had_floor |= key->Floor().has_value();
         key->ForgetFloor();
     }
-    return true;
+    if (had_floor) {
+        LogPrintf("pqattest::Signer::%s -- %s. No key attests a new height until it has a new floor.\n", __func__, why);
+    }
+    return had_floor;
 }
 
 void Signer::Attest(const CBlockIndex& tip)
@@ -127,6 +183,9 @@ void Signer::Attest(const CBlockIndex& tip)
     bool member{false};
     bool attested{false};
     std::string outcome;
+    // What Heartbeat() found a moment ago: without a witness outside this process a height is
+    // attested only if the journal has it already
+    const std::string witness_hold{WITH_LOCK(m_mutex, return m_witness_hold)};
     for (const QuorumMember& seat : quorum->members) {
         const CAttestationKey& registered{*seat.key};
         const auto key{m_keystore.Get(registered.GetId())};
@@ -135,13 +194,18 @@ void Signer::Attest(const CBlockIndex& tip)
         if (!key->Floor()) {
             std::string why_not;
             const std::optional<int> floor{RestartFloor(tip, why_not)};
-            if (!floor) {
-                if (!attested) outcome = "not signed: " + why_not;
+            if (!floor || !witness_hold.empty()) {
+                if (!attested) outcome = "not signed: " + (floor ? witness_hold : why_not);
                 continue;
             }
             key->SetFloor(*floor);
             LogPrintf("pqattest::Signer::%s -- key %s: attesting new heights from %d on\n", __func__,
                       registered.GetId().ToString(), *floor);
+        }
+
+        if (!witness_hold.empty() && !key->AttestedMessage(tip.nHeight)) {
+            if (!attested) outcome = "not signed: " + witness_hold;
+            continue;
         }
 
         CAttestation attestation;
@@ -173,6 +237,12 @@ void Signer::Attest(const CBlockIndex& tip)
         m_last_hash = tip.GetBlockHash();
     }
     status(outcome);
+}
+
+PeerWitness Signer::LastWitness()
+{
+    LOCK(m_mutex);
+    return m_last_witness;
 }
 
 int Signer::StatusHeight()

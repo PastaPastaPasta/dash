@@ -84,18 +84,26 @@ class PQCLTest(PQCLTestFramework):
         except JSONRPCException:
             return False
 
-    def certificate_from_signers(self, block_hash, signers):
+    def certificate_from_signers(self, source, blocks, signers):
         """What any node can do with a threshold of attestations: ask each signer for its
-        attestation of the block and put them together. The signers are cut off from the network
-        and are left so: one is reachable at a time, and no two of them meet."""
-        height = signers[0].get_node(self).getblock(block_hash)["height"]
-        quorum = signers[0].get_node(self).pqcl("quorum", height)
+        attestation of a block and put them together. The signers are cut off from the network
+        and are left so: one is reachable at a time, and no two of them meet. Each is handed
+        `blocks` of `source`, the last of which it is to attest, once a peer of its own choosing
+        stands by: a signer that hears from none attests nothing it has no record of."""
+        block_hash = blocks[-1]
+        height = source.getblock(block_hash)["height"]
+        quorum = source.pqcl("quorum", height)
         order = [member["proTxHash"] for member in quorum["members"]]
         cert = msg_pqclcert(quorum["schemeId"], height, int(block_hash, 16), [False] * len(order), [])
         sigs = {}
         for mn in signers:
             node = mn.get_node(self)
             node.setnetworkactive(True)
+            self.stand_by(node)
+            self.wait_until(lambda: node.pqcl("status")["signerPeers"] > 0)
+            for handed in blocks:
+                node.submitblock(source.getblock(handed, 0))
+            assert_equal(node.getbestblockhash(), block_hash)
             peer = node.add_p2p_connection(CollectingPeer())
             wanted = msg_pqclatt(height, int(block_hash, 16), int(mn.proTxHash, 16))
             peer.send_message(msg_getdata([CInv(MSG_PQCL_ATT, wanted.inv_id())]))
@@ -333,16 +341,10 @@ class PQCLTest(PQCLTestFramework):
         self.bump_mocktime(1)
         first_block = self.generate(node0, 1, sync_fun=self.no_op)[0]
         first_height = node0.getblockcount()
-        for mn in signers:
-            mn.get_node(self).submitblock(node0.getblock(first_block, 0))
-        first_cert = self.certificate_from_signers(first_block, signers)
+        first_cert = self.certificate_from_signers(node0, [first_block], signers)
         branch = self.generate(plain, 2, sync_fun=self.no_op)
         assert branch[0] != first_block
-        for mn in signers:
-            for block_hash in branch:
-                mn.get_node(self).submitblock(plain.getblock(block_hash, 0))
-            assert_equal(mn.get_node(self).getbestblockhash(), branch[1])
-        second_cert = self.certificate_from_signers(branch[1], signers)
+        second_cert = self.certificate_from_signers(plain, branch, signers)
         self.log.info("One node has the first certificate, another the second: each has locked its block")
         assert node0.pqcl("submitcert", first_cert)["accepted"]
         assert plain.pqcl("submitcert", second_cert)["accepted"]

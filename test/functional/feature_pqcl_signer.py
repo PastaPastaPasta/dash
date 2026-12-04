@@ -18,11 +18,18 @@ One run per signature scheme (--scheme=mldsa65 or --scheme=xmss):
 - a member whose clock jumps by more than a cycle of blocks was not running in
   between (a machine put back to a snapshot): it forgets its floor and waits
   for a new one, as after a restart;
+- so does a member whose clock is brought forward a little at a time, which
+  shows no jump: it had no peers of its own choosing to vouch for the time in
+  between, or the peers it connects to have clocks that are ahead of its own;
+- a member that hears from no peer of its own choosing attests no new height,
+  and goes on with the floor it has when one is back;
+- a member whose clock is ahead finds every tip old and says so;
 - a second node that runs with a copy of a member's key is found out when what
   it attested arrives, and the key stops attesting there.
 """
 
 import shutil
+import time
 
 from test_framework.blocktools import create_block, create_coinbase
 from test_framework.messages import (
@@ -368,6 +375,126 @@ class PQCLSignerTest(PQCLTestFramework):
         assert_equal(info["highestAttestedHeight"], before["highestAttestedHeight"])
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
 
+        def fall_behind(mn):
+            """The member's network is off and its clock stands still while the others go on.
+            Returns its key as it was, and its clock."""
+            node = mn.get_node(self)
+            self.wait_until(lambda: "floor" in self.key_info(mn), timeout=30)
+            before = self.key_info(mn)
+            self.isolate_node(node.index)
+            others = [n for n in self.nodes if n.index != node.index]
+            member_time = self.mocktime
+            for _ in range(2 * CYCLE):
+                self.bump_mocktime(SPACING, nodes=others)
+                self.generate(node0, 1, sync_fun=lambda: self.sync_blocks(others))
+            assert_equal(self.key_info(mn)["floor"], before["floor"])
+            return before, member_time
+
+        def slew(node, member_time):
+            """The clock is brought forward to the others' in steps of half a cycle of block
+            intervals, with a look of the signer after each: no look sees a jump."""
+            with node.assert_debug_log([], unexpected_msgs=["this node was not running, or its clock was set"]):
+                while member_time < self.mocktime:
+                    member_time = min(member_time + CYCLE * SPACING // 2, self.mocktime)
+                    node.setmocktime(member_time)
+                    node.mockscheduler(5)
+                    time.sleep(1)
+
+        def no_floor_of_before(mn):
+            """The floor is gone, or is the one the member got since: a cycle above the tip it has now."""
+            return self.key_info(mn).get("floor", node0.getblockcount() + CYCLE + 1) > node0.getblockcount() + CYCLE
+
+        def back_with_a_new_floor(mn, before):
+            self.sync_blocks()
+            assert no_floor_of_before(mn)
+            self.bump_mocktime(SPACING)
+            self.generate(node0, 1, sync_fun=self.sync_blocks)
+            info = self.wait_for_floor(mn)
+            assert_greater_than(info["floor"], node0.getblockcount() - 2 + CYCLE)
+            assert_greater_than(info["floor"], before["highestAttestedHeight"] + 2 * CYCLE)
+            assert_equal(info["highestAttestedHeight"], before["highestAttestedHeight"])
+            self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
+        self.log.info("The clock is brought forward a little at a time while the member has no peers")
+        # What a time daemon does that slews: no two looks at the clock are a cycle apart. For
+        # the time the member had no peer of its own choosing, it has its own clock's word
+        # alone that it was running, and that is the clock a snapshot brings back.
+        suspended = seated[3]
+        node = suspended.get_node(self)
+        before, member_time = fall_behind(suspended)
+        slew(node, member_time)
+        assert_equal(self.key_info(suspended)["floor"], before["floor"])
+        with node.assert_debug_log(["outbound peers answered: for that time nothing but this node's own clock"], timeout=30):
+            node.setnetworkactive(True)
+            for other in (0, self.plain.index):
+                self.connect_running(node.index, other)
+        back_with_a_new_floor(suspended, before)
+
+        self.log.info("The clock is brought forward a little at a time after the member is back on the network")
+        # Then the peers it connects to say what its own clock does not: theirs are ahead
+        suspended = seated[2]
+        node = suspended.get_node(self)
+        before, member_time = fall_behind(suspended)
+        with node.assert_debug_log(["behind the clocks of the outbound peers it has connected to"], timeout=30):
+            node.setnetworkactive(True)
+            for other in (0, self.plain.index):
+                self.connect_running(node.index, other)
+        assert_equal(node.pqcl("status")["signerClockOffset"], self.mocktime - member_time)
+        assert no_floor_of_before(suspended)
+        slew(node, member_time)
+        back_with_a_new_floor(suspended, before)
+        # The peers that said so have had their say: the new floor stands while they are its peers
+        assert "floor" in self.key_info(suspended)
+
+        self.log.info("A member that no peer of its own choosing answers attests no new height")
+        alone = seated[2]
+        node = alone.get_node(self)
+        while self.key_info(alone)["floor"] > node0.getblockcount():
+            self.mine(1)
+        self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == node0.getblockcount(), timeout=30)
+        before = self.key_info(alone)
+        bystanders = [mn.get_node(self) for mn in self.mninfo if mn != alone]
+        self.set_aside(bystanders + [self.plain, node])
+        # Node 0 chooses the member: to the member that is a peer it did not choose
+        node.setnetworkactive(True)
+        self.connect_running(0, node.index)
+        self.bump_mocktime(SPACING, nodes=[node0, node])
+        self.generate(node0, 1, sync_fun=lambda: self.sync_blocks([node0, node]))
+        self.wait_until(lambda: "waiting for 1 outbound peers that answer" in node.pqcl("status").get("signer", ""),
+                        timeout=30)
+        status = node.pqcl("status")
+        assert_equal((status["signerPeers"], status["signerHeight"]), (0, node0.getblockcount()))
+        assert_equal(self.key_info(alone), before)
+        # With a peer of its own it goes on where it was, from the next block on: it has not been
+        # away for a cycle. (A tip is looked at once: the one it did not attest stays so.)
+        self.plain.setnetworkactive(True)
+        self.connect_running(node.index, self.plain.index)
+        self.wait_until(lambda: node.pqcl("status")["signerPeers"] > 0, timeout=30)
+        self.bump_mocktime(SPACING, nodes=[node0, node])
+        self.generate(node0, 1, sync_fun=lambda: self.sync_blocks([node0, node]))
+        self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == node0.getblockcount(), timeout=30)
+        assert_equal(self.key_info(alone)["attestedHeights"], before["attestedHeights"] + 1)
+        assert_equal(self.key_info(alone)["floor"], before["floor"])
+        self.connect_running(self.plain.index, 0)
+        self.bring_back(bystanders)
+        self.sync_blocks()
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
+        self.log.info("A member whose clock is ahead finds every tip old, and says so")
+        fast = seated[3]
+        ahead = 6 * SPACING
+        node = self.restart_member(fast, lambda: setattr(fast.get_node(self), "mocktime", self.mocktime + ahead))
+        self.generate(node0, 1, sync_fun=self.sync_blocks)
+        self.wait_until(lambda: "waiting for a recent block" in node.pqcl("status").get("signer", ""), timeout=30)
+        assert f"this node's clock is {ahead} seconds ahead of its outbound peers' clocks" in node.pqcl("status")["signer"]
+        assert_equal(node.pqcl("status")["signerClockOffset"], -ahead)
+        assert "floor" not in self.key_info(fast)
+        # Put right, it gets its floor like any member that restarts
+        self.bump_mocktime(1)
+        self.generate(node0, 1, sync_fun=self.sync_blocks)
+        self.wait_for_floor(fast)
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
         self.log.info("A second node gets a copy of a member's key directory and attests with it")
         victim, host = seated[0], seated[1]
         key_id = self.registered_key(victim)["keyId"]
@@ -375,7 +502,8 @@ class PQCLSignerTest(PQCLTestFramework):
 
         def copy_key():
             shutil.copytree(self.key_dir(victim_node, key_id), self.key_dir(host.get_node(self), key_id))
-        host_node = self.restart_member(host, copy_key)
+        # This node is to attest while it is cut off, which a node that asks its peers does not
+        host_node = self.restart_member(host, copy_key, extra_args=["-pqclfloorpeers=0"])
         assert_equal(len(host_node.pqcl("listkeys")), 2)
         # Both keys get their floor while the node has peers to ask where the network is
         self.mine(1)

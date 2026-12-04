@@ -215,11 +215,32 @@ public:
     /** Get statistics from node state */
     virtual bool GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) const = 0;
 
-    /** How many outbound peers have announced, as their best block, `tip` or one of the `depth`
-     *  blocks below it on its chain. A peer whose best block lies above `tip` or on another
-     *  branch does not count, nor one that has announced nothing. Feelers and probes do not
-     *  count either. */
-    virtual int CountOutboundPeersAtTip(const CBlockIndex& tip, int depth) = 0;
+    /** What the peers this node chose say about where the network is and what time it is
+     *  (DEPLOYMENT_PQCL: the signer's restart floor). Only outbound peers count, not feelers or
+     *  probes, and of those only the ones that have sent anything in the last
+     *  OUTBOUND_WITNESS_LIVE: a connection that has gone quiet says nothing about now. */
+    struct OutboundWitness {
+        //! Outbound peers heard from lately
+        int live{0};
+        //! Of those, how many have announced, as their best block, `tip` or one of the `depth`
+        //! blocks below it on its chain. A peer whose best block lies above `tip` or on another
+        //! branch does not count, nor one that has announced nothing.
+        int at_tip{0};
+        //! The median of what the live peers' clocks show now less what this node's clock
+        //! shows (the lower of the two middle ones). Positive: this node's clock is behind.
+        //! A peer's clock is read once, in its version message; it is taken to have run on at
+        //! the pace of this node's steady clock, so a later setting or slewing of this node's
+        //! clock shows in the difference.
+        std::optional<std::chrono::seconds> clock_offset;
+        //! How many of the live peers sent their version message after `since`, and the same
+        //! median over those alone: what the node has learnt of its clock since then
+        int fresh{0};
+        std::optional<std::chrono::seconds> fresh_clock_offset;
+    };
+    static constexpr std::chrono::seconds OUTBOUND_WITNESS_LIVE{15};
+    virtual OutboundWitness GetOutboundWitness(const CBlockIndex* tip, int depth, SteadyClock::time_point since) = 0;
+    /** Asks every outbound peer that has no ping outstanding for a sign of life. */
+    virtual void PingOutboundPeers() = 0;
 
     /** Get peer manager info. */
     virtual PeerManagerInfo GetInfo() const = 0;

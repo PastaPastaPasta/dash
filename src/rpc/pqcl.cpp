@@ -238,6 +238,13 @@ RPCHelpMan pqcl_status()
                  "Masternodes only: outcome of the last attestation attempt"},
                 {RPCResult::Type::NUM, "signerHeight", /*optional=*/true,
                  "Masternodes only: height of the tip that attempt was about, -1 before the first"},
+                {RPCResult::Type::NUM, "signerPeers", /*optional=*/true,
+                 "Masternodes only: outbound peers heard from in the last seconds; with fewer than "
+                 "-pqclfloorpeers no key attests a height it has no record of"},
+                {RPCResult::Type::NUM, "signerClockOffset", /*optional=*/true,
+                 "Masternodes only: median of those peers' clocks less this node's clock, in seconds. When the "
+                 "peers it newly connects to are more than two block intervals ahead, the keys give up their "
+                 "restart floors"},
                 {RPCResult::Type::ARR, "registrationSchemes", "The schemes of which this chain registers keys",
                  {{RPCResult::Type::STR, "", "Scheme"}}},
             }},
@@ -293,6 +300,9 @@ RPCHelpMan pqcl_status()
             if (node.pqcl_signer) {
                 ret.pushKV("signer", node.pqcl_signer->LastStatus());
                 ret.pushKV("signerHeight", node.pqcl_signer->StatusHeight());
+                const pqattest::PeerWitness witness{node.pqcl_signer->LastWitness()};
+                ret.pushKV("signerPeers", witness.live);
+                if (witness.clock_offset) ret.pushKV("signerClockOffset", witness.clock_offset->count());
             }
             UniValue schemes{UniValue::VARR};
             for (uint8_t scheme{1}; scheme <= 2; ++scheme) {
