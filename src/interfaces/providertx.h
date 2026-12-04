@@ -156,6 +156,8 @@ struct ProviderAttestationRequest {
     //! replaces itself (CProUpAttTx::AUTH_ATTESTATION_KEY) or leaves (AUTH_EXIT)
     uint8_t auth_type{0};
     int32_t auth_expiry{0};
+    uint256 auth_key_id;
+    int32_t auth_since{0};
     std::vector<uint8_t> auth_sig;
     std::optional<CTxDestination> fee_source;
     bool submit{true};

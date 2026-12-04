@@ -1303,6 +1303,8 @@ static RPCHelpMan protx_pqcl_register()
                 }
                 typed_request.auth_type = decoded.authType;
                 typed_request.auth_expiry = decoded.expiryHeight;
+                typed_request.auth_key_id = decoded.keyId;
+                typed_request.auth_since = decoded.sinceHeight;
                 typed_request.auth_sig = std::move(decoded.vchSig);
             }
             typed_request.fee_source = ParseFeeSource(request.params[3]);

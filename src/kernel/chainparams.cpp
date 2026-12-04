@@ -208,6 +208,17 @@ static void ApplyPQCLOptions(Consensus::PQCLParams& pqcl, const CChainParams::PQ
     if (opts.enforce_height) pqcl.enforceHeight = *opts.enforce_height;
     if (opts.freeze_height) pqcl.freezeHeight = *opts.freeze_height;
     if (opts.freeze_contest_window) pqcl.freezeContestWindow = *opts.freeze_contest_window;
+    if (opts.freeze_registration_lead) pqcl.freezeRegistrationLead = *opts.freeze_registration_lead;
+    // With the activation at a configured height everything is known now. With a version bit
+    // it is not, and the stage is then not reached (FreezeReachedFrom).
+    if (pqcl.activationHeight != Consensus::PQCLParams::NEVER && pqcl.freezeHeight != Consensus::PQCLParams::NEVER &&
+        !pqcl.FreezeReachedFrom(pqcl.activationHeight)) {
+        throw std::runtime_error(strprintf(
+            "pqcl: the freeze at height %d comes too soon after the activation at %d: with a contest window of %d "
+            "and a registration lead of %d blocks the activation must not lie above %d",
+            pqcl.freezeHeight, pqcl.activationHeight, pqcl.freezeContestWindow, pqcl.freezeRegistrationLead,
+            pqcl.freezeHeight - pqcl.freezeContestWindow - pqcl.freezeRegistrationLead));
+    }
 }
 
 /**
@@ -699,6 +710,7 @@ public:
         consensus.pqcl.chainlocks = Consensus::PQ_DEVNET;
         consensus.pqcl.platform = Consensus::PQ_DEVNET_EVO;
         consensus.pqcl.minXmssHeight = 10; // keys that take a second to generate
+        consensus.pqcl.freezeRegistrationLead = 24; // a cycle of the devnet quorum
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};
@@ -1004,6 +1016,7 @@ public:
         consensus.pqcl.chainlocks = Consensus::PQ_TEST;
         consensus.pqcl.platform = Consensus::PQ_TEST_EVO;
         consensus.pqcl.minXmssHeight = 10; // keys that take a second to generate
+        consensus.pqcl.freezeRegistrationLead = 8;
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};

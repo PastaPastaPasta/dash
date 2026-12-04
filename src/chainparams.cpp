@@ -46,9 +46,9 @@ static void ReadPQCLArgs(const ArgsManager& args, CChainParams::PQCLOptions& opt
 {
     if (args.IsArgSet("-pqclparams")) {
         const std::vector<std::string> params{SplitString(args.GetArg("-pqclparams", ""), ':')};
-        if (params.size() < 4 || params.size() > 7) {
+        if (params.size() < 4 || params.size() > 8) {
             throw std::runtime_error("-pqclparams malformed, expecting <scheme>:<size>:<threshold>:<cycle>"
-                                     "(:<enforce_height>(:<freeze_height>(:<contest_window>)))");
+                                     "(:<enforce_height>(:<freeze_height>(:<contest_window>(:<registration_lead>))))");
         }
         if (params[0] == "mldsa65") {
             options.scheme = 1;
@@ -63,6 +63,12 @@ static void ReadPQCLArgs(const ArgsManager& args, CChainParams::PQCLOptions& opt
         if (params.size() > 4) options.enforce_height = ParsePQCLInt(params[4], "-pqclparams enforce_height");
         if (params.size() > 5) options.freeze_height = ParsePQCLInt(params[5], "-pqclparams freeze_height");
         if (params.size() > 6) options.freeze_contest_window = ParsePQCLInt(params[6], "-pqclparams contest_window");
+        if (params.size() > 7) {
+            options.freeze_registration_lead = ParsePQCLInt(params[7], "-pqclparams registration_lead");
+            if (*options.freeze_registration_lead < 1) {
+                throw std::runtime_error("-pqclparams registration_lead must be at least one block");
+            }
+        }
         if ((options.enforce_height && *options.enforce_height < -1) || (options.freeze_height && *options.freeze_height < -1)) {
             throw std::runtime_error("-pqclparams heights must be -1 (never) or a block height");
         }
@@ -428,7 +434,7 @@ void SetupChainParamsOptions(ArgsManager& argsman)
     argsman.AddArg("-llmqtestparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_TEST quorum (default: 3:2, regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqtestplatformparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_TEST_PLATFORM quorum (default: 3:2, regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-minimumdifficultyblocks=<n>", "The number of blocks that can be mined with the minimum difficulty at the start of a chain (default: 0, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
-    argsman.AddArg("-pqclparams=<scheme>:<size>:<threshold>:<cycle>(:<enforce_height>(:<freeze_height>(:<contest_window>)))", "Set the signature scheme (mldsa65 or xmss) and the quorum of ChainLock certificates, the block height from which certificates are enforced and the block height at which attestation key registration is frozen (-1: never, the default; a stage is reached only if the pqcl deployment is active by then), and how many blocks before the freeze a key change voids its slot (default: 0). (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-pqclparams=<scheme>:<size>:<threshold>:<cycle>(:<enforce_height>(:<freeze_height>(:<contest_window>(:<registration_lead>))))", "Set the signature scheme (mldsa65 or xmss) and the quorum of ChainLock certificates, the block height from which certificates are enforced and the block height at which attestation key registration is frozen (-1: never, the default; enforcement is reached only if the pqcl deployment is active by then), how many blocks before the freeze a key change voids its slot (default: 0), and how many blocks the activation must lie before the freeze and its contest window for the freeze to be reached (default: 24 on a devnet, 8 on regtest). (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-pqclactivationheight=<n>", "Activate the pqcl deployment at this block height instead of by its version bit. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-pqclplatformparams=<size>:<threshold>:<cycle>", "Set the attestation quorum of the Platform type. (devnet and regtest only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-powtargetspacing=<n>", "Override the default PowTargetSpacing value in seconds (default: 2.5 minutes, devnet-only)", ArgsManager::ALLOW_ANY | ArgsManager::DISALLOW_NEGATION, OptionsCategory::CHAINPARAMS);

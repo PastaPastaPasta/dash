@@ -1053,18 +1053,24 @@ public:
     // Migration support for nVersion-first CDeterministicMNStateDiff format
     [[nodiscard]] bool IsMigrationRequired() const EXCLUSIVE_LOCKS_REQUIRED(!cs, ::cs_main);
 
-    //! The format of the attestation data (DEPLOYMENT_PQCL) that this build stores and reads
-    static constexpr uint32_t ATTESTATION_FORMAT{3};
-    /** Puts on record that this database holds its attestation data in this build's format.
-     *  Called for every block connected with the deployment active, inside that block's
-     *  database transaction; writes when the mark is not there. */
+    //! The format of the attestation data (DEPLOYMENT_PQCL) that this build stores and reads,
+    //! and of the rules its chain was built under
+    static constexpr uint32_t ATTESTATION_FORMAT{4};
+    /** Puts on record that this database holds attestation data in this build's format.
+     *
+     *  The invariant: a database whose tip list holds attestation data carries this build's
+     *  mark. It is kept by the one writer of lists: a block whose list, or whose predecessor's,
+     *  holds attestation data calls this inside its database transaction, so the mark is
+     *  committed with the first datum and rolled back with it. A database without attestation
+     *  data needs no mark and gets none: one written by a release that does not know the
+     *  deployment, or with the deployment not configured, is such a database however far its
+     *  tip lies past the activation. */
     void MarkAttestationFormat() EXCLUSIVE_LOCKS_REQUIRED(!cs);
-    /** Whether this build can read the attestation data in this database. `active_at_tip` says
-     *  that the tip was connected with the deployment active: such a database carries the mark
-     *  of the build that wrote it, and one without it was written by a build from before there
-     *  was a mark. Lists and diffs of another format do not fail to parse, they parse as
-     *  something else, so this is asked before anything is read. */
-    [[nodiscard]] bool CanReadAttestationData(bool active_at_tip) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    /** The one reader of the mark, asked when the database is opened: whether this build may
+     *  go on with it. `tip_holds_attestation_data` is what the tip list says; it is refused
+     *  only if it holds such data and the mark is not this build's (another build's, or none:
+     *  the first builds of the deployment wrote none). */
+    [[nodiscard]] bool CanReadAttestationData(bool tip_holds_attestation_data) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     [[nodiscard]] bool MigrateLegacyDiffs(const CBlockIndex* const tip_index) EXCLUSIVE_LOCKS_REQUIRED(!cs, ::cs_main);
 
 private:

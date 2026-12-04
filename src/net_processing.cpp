@@ -620,6 +620,7 @@ public:
     std::optional<std::string> FetchBlock(NodeId peer_id, const CBlockIndex& block_index) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     bool GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) const override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
+    int CountOutboundPeersAtTip(const CBlockIndex& tip, int depth) override EXCLUSIVE_LOCKS_REQUIRED(!::cs_main);
     PeerManagerInfo GetInfo() const override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     void SendPings() override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);;
     void PushInventory(NodeId nodeid, const CInv& inv) override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
@@ -1942,6 +1943,24 @@ PeerRef PeerManagerImpl::RemovePeer(NodeId id)
         m_peer_map.erase(it);
     }
     return ret;
+}
+
+int PeerManagerImpl::CountOutboundPeersAtTip(const CBlockIndex& tip, int depth)
+{
+    LOCK(cs_main);
+    int count{0};
+    m_connman.ForEachNode([&](CNode* pnode) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
+        if (pnode->IsInboundConn() || pnode->IsFeelerConn() || pnode->IsAddrFetchConn() ||
+            pnode->m_masternode_probe_connection) {
+            return;
+        }
+        ProcessBlockAvailability(pnode->GetId());
+        const CNodeState* const state{State(pnode->GetId())};
+        const CBlockIndex* const best{state != nullptr ? state->pindexBestKnownBlock : nullptr};
+        if (best == nullptr || best->nHeight > tip.nHeight || tip.nHeight - best->nHeight > depth) return;
+        if (tip.GetAncestor(best->nHeight) == best) ++count;
+    });
+    return count;
 }
 
 bool PeerManagerImpl::GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) const

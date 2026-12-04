@@ -10,6 +10,12 @@
 
 namespace pqattest {
 
+bool CanActivate(const Consensus::Params& params)
+{
+    return params.pqcl.activationHeight != Consensus::PQCLParams::NEVER ||
+           params.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime != Consensus::BIP9Deployment::NEVER_ACTIVE;
+}
+
 Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params, VersionBitsCache& cache)
 {
     Stages stages;
@@ -21,14 +27,13 @@ Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params,
     }
     // The two later stages are heights of the chain parameters. A chain on which the deployment
     // became active only after one of them does not reach that stage: certificates cannot be
-    // enforced from before there were any, and a freeze before any key was registered would
-    // freeze an empty set for good.
+    // enforced from before there were any. The freeze needs more than to come after the
+    // activation: operators must have had time to register before it, and before its contest
+    // window, or it fixes for good a set that is empty, or void.
     if (params.pqcl.enforceHeight != Consensus::PQCLParams::NEVER && stages.activation <= params.pqcl.enforceHeight) {
         stages.enforcement = params.pqcl.enforceHeight;
     }
-    if (params.pqcl.freezeHeight != Consensus::PQCLParams::NEVER && stages.activation < params.pqcl.freezeHeight) {
-        stages.freeze = params.pqcl.freezeHeight;
-    }
+    if (params.pqcl.FreezeReachedFrom(stages.activation)) stages.freeze = params.pqcl.freezeHeight;
     return stages;
 }
 

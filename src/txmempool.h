@@ -542,7 +542,8 @@ public:
      *  block: an update that no block on the new tip can include any more (its authorisation ran
      *  out, the operator's after the freeze, its slot emptied, its key taken) would keep its
      *  slot from sending another. */
-    void removeAttestationUpdatesIf(const std::function<bool(const CTransaction&)>& stale) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    void removeAttestationUpdatesIf(const std::function<bool(const CTxMemPoolEntry&)>& stale) EXCLUSIVE_LOCKS_REQUIRED(cs);
+    [[nodiscard]] bool HasAttestationUpdates() const EXCLUSIVE_LOCKS_REQUIRED(cs) { return !m_att_updates.empty(); }
     /** If entry changes or revokes the operator key a masternode has at the chain tip, return that
      *  masternode. Decided against the current list rather than isKeyChangeProTx, which records the list
      *  at admission and goes stale when a reorg changes the key under a transaction staying in the pool. */

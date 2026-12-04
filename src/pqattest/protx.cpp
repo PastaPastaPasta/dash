@@ -34,6 +34,10 @@ bool CProUpAttTx::IsTriviallyValid(TxValidationState& state) const
     if (authType == AUTH_OPERATOR ? nAuthExpiry != 0 : nAuthExpiry <= 0) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-expiry");
     }
+    // A key that leaves names itself
+    if (authType != AUTH_OPERATOR && (nAuthSince < 0 || (authType == AUTH_EXIT && authKeyId != key.GetId()))) {
+        return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-tenure");
+    }
     return true;
 }
 
@@ -52,5 +56,9 @@ UniValue CProUpAttTx::ToJson() const
     ret.pushKV("inputsHash", inputsHash.ToString());
     ret.pushKV("authType", authType);
     ret.pushKV("authExpiry", nAuthExpiry);
+    if (authType != AUTH_OPERATOR) {
+        ret.pushKV("authKeyId", authKeyId.ToString());
+        ret.pushKV("authSince", nAuthSince);
+    }
     return ret;
 }

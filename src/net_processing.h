@@ -215,6 +215,12 @@ public:
     /** Get statistics from node state */
     virtual bool GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) const = 0;
 
+    /** How many outbound peers have announced, as their best block, `tip` or one of the `depth`
+     *  blocks below it on its chain. A peer whose best block lies above `tip` or on another
+     *  branch does not count, nor one that has announced nothing. Feelers and probes do not
+     *  count either. */
+    virtual int CountOutboundPeersAtTip(const CBlockIndex& tip, int depth) = 0;
+
     /** Get peer manager info. */
     virtual PeerManagerInfo GetInfo() const = 0;
 

@@ -57,6 +57,13 @@ public:
     //! authorisation is not bound to the inputs that pay for the transaction, so it is bound to
     //! time. 0 for AUTH_OPERATOR, whose signature covers the inputs.
     int32_t nAuthExpiry{0};
+    //! AUTH_ATTESTATION_KEY and AUTH_EXIT: the tenure the authorisation was signed in. The id
+    //! of the key that signs (for an exit, the id of `key`) and the height at which that key
+    //! entered its slot. Both are in the signed hash; they are in the transaction so that a
+    //! node knows before it verifies anything whether the authorisation is for the key its
+    //! slot holds now. Absent for AUTH_OPERATOR.
+    uint256 authKeyId;
+    int32_t nAuthSince{0};
     //! AUTH_OPERATOR: basic-scheme BLS signature over SerializeSigHash(*this).
     //! AUTH_ATTESTATION_KEY: signature by the replaced key over pqattest::RotateHash.
     //! AUTH_EXIT: signature by the key over pqattest::ExitHash.
@@ -72,6 +79,7 @@ public:
         READWRITE(obj.proTxHash, obj.key, obj.inputsHash);
         ReadWriteSig(s, obj.vchPopSig);
         READWRITE(obj.authType, obj.nAuthExpiry);
+        if (obj.authType != AUTH_OPERATOR) READWRITE(obj.authKeyId, obj.nAuthSince);
         if (!std::is_same_v<Stream, SigHashWriter>) {
             ReadWriteSig(s, obj.vchAuthSig);
         }

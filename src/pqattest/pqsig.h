@@ -96,9 +96,18 @@ inline constexpr size_t WOTS_LEN{67};
 
 /** Computes every node of the tree for a seed, leaves first, as one flat array
  *  of NodeCount(height) * 32 bytes. Leaf generation is spread over `threads`
- *  threads. Returns false if `interrupt` asked to stop or the input is malformed. */
+ *  threads. Returns false, with `nodes` empty and the reason in `error`, if
+ *  `interrupt` asked to stop, the input is malformed, a thread could not be
+ *  started or a thread failed. It does not throw, and it has joined every
+ *  thread it started when it returns. */
 [[nodiscard]] bool BuildTree(int height, Span<const uint8_t> seed, int threads, std::vector<uint8_t>& nodes,
-                             const std::function<bool()>& interrupt = {});
+                             const std::function<bool()>& interrupt = {}, std::string* error = nullptr);
+
+/** Test seam, empty outside tests. BuildTree calls it with a worker's number before it starts
+ *  that worker's thread (in_worker = false) and where the worker begins its work (in_worker =
+ *  true). What it throws there is what a thread that cannot be started, or a worker that runs
+ *  out of memory, throws. Set and cleared only while no tree is being computed. */
+inline std::function<void(uint32_t worker, bool in_worker)> g_build_tree_fault;
 
 /** OID || root || SEED for a seed and the root of its tree. */
 [[nodiscard]] std::vector<uint8_t> MakePubKey(int height, Span<const uint8_t> seed, Span<const uint8_t> root);

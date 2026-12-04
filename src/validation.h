@@ -811,6 +811,12 @@ private:
         DisconnectedBlockTransactions& disconnectpool,
         bool fAddToMempool) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
 
+    /** Removes the pending attestation key updates (special transaction type 13) that no block
+     *  on `tip` can include with effect any more. After a reorganisation the operator key an
+     *  update was verified under may have changed without a block having said so. */
+    void RemoveStaleAttestationUpdates(CTxMemPool& pool, gsl::not_null<const CBlockIndex*> tip, bool after_reorg)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main, pool.cs);
+
     /** Check warning conditions and do some notifications on new chain tip set. */
     void UpdateTip(const CBlockIndex* pindexNew)
         EXCLUSIVE_LOCKS_REQUIRED(::cs_main);

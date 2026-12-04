@@ -392,8 +392,9 @@ bool SigningKey::WriteKeyFile(std::string& error) const
 bool SigningKey::BuildTreeFile(int threads, std::string& error, const std::function<bool()>& interrupt) const
 {
     std::vector<uint8_t> nodes;
-    if (!xmss::BuildTree(m_xmss_height, m_seed, threads, nodes, interrupt)) {
-        error = "XMSS tree computation failed or was interrupted";
+    std::string why;
+    if (!xmss::BuildTree(m_xmss_height, m_seed, threads, nodes, interrupt, &why)) {
+        error = "XMSS tree not computed: " + why;
         return false;
     }
     return WriteFileDurably(m_dir / TREE_FILE, nodes, /*secret=*/false, error);
@@ -547,7 +548,8 @@ bool SigningKey::ReplayJournal(bool& usable, std::string& error)
     return true;
 }
 
-std::unique_ptr<SigningKey> SigningKey::Load(const fs::path& dir, const uint256& chain_id, int threads, std::string& error)
+std::unique_ptr<SigningKey> SigningKey::Load(const fs::path& dir, const uint256& chain_id, int threads,
+                                             std::string& error, bool* environment)
 {
     std::vector<uint8_t> raw;
     if (!ReadWholeFile(dir / KEY_FILE, 4096, raw)) {
@@ -584,7 +586,11 @@ std::unique_ptr<SigningKey> SigningKey::Load(const fs::path& dir, const uint256&
     if (key->m_scheme == Scheme::XMSS && !key->OpenTreeFile(error)) {
         LogPrintf("pqattest: %s for key %s, recomputing it\n", error, key->m_id.ToString());
         error.clear();
-        if (!key->BuildTreeFile(threads, error, {}) || !key->OpenTreeFile(error)) return nullptr;
+        if (!key->BuildTreeFile(threads, error, {}) || !key->OpenTreeFile(error)) {
+            error = strprintf("key %s: %s", key->m_id.ToString(), error);
+            if (environment != nullptr) *environment = true;
+            return nullptr;
+        }
     }
 
     LOCK(key->m_mutex);
@@ -606,6 +612,12 @@ void SigningKey::SetFloor(int height)
 {
     LOCK(m_mutex);
     if (!m_floor || height > *m_floor) m_floor = height;
+}
+
+void SigningKey::ForgetFloor()
+{
+    LOCK(m_mutex);
+    m_floor.reset();
 }
 
 std::optional<int> SigningKey::Floor() const
@@ -792,7 +804,7 @@ SigningKey::Info SigningKey::GetInfo() const
 
 int DefaultKeyThreads() { return std::clamp<int>(static_cast<int>(std::thread::hardware_concurrency()), 1, 4); }
 
-std::vector<std::string> KeyStore::LoadAll(int threads)
+std::vector<std::string> KeyStore::LoadAll(int threads, std::vector<std::string>* environment_failures)
 {
     std::vector<std::string> errors;
     std::error_code ec;
@@ -801,9 +813,10 @@ std::vector<std::string> KeyStore::LoadAll(int threads)
     for (const auto& entry : fs::directory_iterator(m_dir, ec)) {
         if (!entry.is_directory(ec) || fs::PathToString(entry.path().filename()).starts_with("tmp-")) continue;
         std::string error;
-        std::shared_ptr<SigningKey> key{SigningKey::Load(entry.path(), m_chain_id, threads, error)};
+        bool environment{false};
+        std::shared_ptr<SigningKey> key{SigningKey::Load(entry.path(), m_chain_id, threads, error, &environment)};
         if (!key) {
-            errors.push_back(error);
+            (environment && environment_failures != nullptr ? *environment_failures : errors).push_back(error);
             continue;
         }
         // A copy of a key's directory under another name is a second journal for one key.

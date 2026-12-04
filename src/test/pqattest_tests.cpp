@@ -2,6 +2,7 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <bls/bls.h>
 #include <chain.h>
 #include <chainlock/chainlock.h>
 #include <chainlock/clsig.h>
@@ -18,6 +19,7 @@
 #include <evo/netinfo.h>
 #include <evo/simplifiedmns.h>
 #include <evo/smldiff.h>
+#include <evo/specialtx.h>
 #include <hash.h>
 #include <net.h>
 #include <node/protocol_version.h>
@@ -45,6 +47,7 @@
 #include <boost/test/unit_test.hpp>
 
 #include <algorithm>
+#include <limits>
 #include <memory>
 #include <set>
 #include <string>
@@ -1057,8 +1060,8 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
     BOOST_CHECK(applied.attKeys.empty());
     BOOST_CHECK_EQUAL(CDeterministicMNStateDiff(plain, plain).fields, 0U);
 
-    // The simplified list entry names each key by scheme, start height and id, in its hash and
-    // on the wire: 37 bytes a key whatever the scheme.
+    // The simplified list entry names each key by scheme, start height, id and the height since
+    // which it holds its slot, in its hash and on the wire: 41 bytes a key whatever the scheme.
     CSimplifiedMNListEntry entry;
     entry.nVersion = ProTxVersion::BasicBLS;
     entry.netInfo = NetInfoInterface::MakeNetInfo(entry.nVersion);
@@ -1073,11 +1076,12 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
     entry.attKeys = entry_keys.Refs();
     BOOST_CHECK_EQUAL(entry.attKeys.size(), 2U);
     BOOST_CHECK(entry.attKeys[1].keyId == xmss_key.GetId() && entry.attKeys[1].startHeight == 900);
+    BOOST_CHECK(entry.attKeys[0].sinceHeight == 870 && entry.attKeys[1].sinceHeight == 880);
     const uint256 with{entry.CalcHash()};
     BOOST_CHECK(with != without);
     {
         const auto bytes{Ser(network(entry))};
-        BOOST_CHECK_EQUAL(bytes.size(), entry_plain_bytes.size() + 1 + 2 * 37);
+        BOOST_CHECK_EQUAL(bytes.size(), entry_plain_bytes.size() + 1 + 2 * 41);
         DataStream stream{bytes};
         CSimplifiedMNListEntry read;
         stream >> network(read);
@@ -1086,8 +1090,12 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
         BOOST_CHECK_EQUAL(read.nVersion, entry.nVersion);
         BOOST_CHECK(read.CalcHash() == with);
     }
-    // Since when a key holds its slot is state of the full list, not of the simplified one
+    // Since when a key holds its slot is consensus state: authorisations name it and the freeze
+    // goes by it, so the entry's hash, and with it the list root, covers it
     entry_keys.Set(xmss_key, 881);
+    entry.attKeys = entry_keys.Refs();
+    BOOST_CHECK(entry.CalcHash() != with);
+    entry_keys.Set(xmss_key, 880);
     entry.attKeys = entry_keys.Refs();
     BOOST_CHECK(entry.CalcHash() == with);
     entry_keys.Set(CAttestationKey{2, 901, xmss_pub}, 880);
@@ -1182,15 +1190,39 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-expiry");
     changed.nAuthExpiry = 700;
     BOOST_CHECK_EQUAL(valid(changed), "ok");
-    // A key that leaves its slot proves nothing and is good until a height like a rotation
+    // An authorisation by a key names its tenure: the key that signs and since when it holds
+    // the slot. Which key that is, is the list's to say; the height is one.
+    changed.authKeyId = TestHash(63);
+    changed.nAuthSince = 650;
+    BOOST_CHECK_EQUAL(valid(changed), "ok");
+    // (and the length of the longer signature takes three bytes where it took one)
+    BOOST_CHECK_EQUAL(Ser(changed).size(), Ser(payload).size() - 96 + mldsa65::SIG_SIZE + 2 + 32 + 4);
+    {
+        const auto tenure_bytes{Ser(changed)};
+        DataStream stream{tenure_bytes};
+        CProUpAttTx read;
+        stream >> read;
+        BOOST_CHECK(stream.empty() && read.authKeyId == changed.authKeyId && read.nAuthSince == 650);
+        BOOST_CHECK(Ser(read) == tenure_bytes);
+    }
+    changed.nAuthSince = -1;
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-tenure");
+    changed.nAuthSince = 650;
+    // A key that leaves its slot proves nothing, is good until a height like a rotation, and
+    // names itself
     changed.authType = CProUpAttTx::AUTH_EXIT;
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-pop-size");
     changed.vchPopSig.clear();
+    BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-tenure");
+    changed.authKeyId = changed.key.GetId();
     BOOST_CHECK_EQUAL(valid(changed), "ok");
     changed.nAuthExpiry = 0;
     BOOST_CHECK_EQUAL(valid(changed), "bad-proupatt-auth-expiry");
+    // The operator's authorisation has no such fields: the payload is as long as it was
+    BOOST_CHECK_EQUAL(Ser(payload).size(),
+                      size_t{2 + 32 + 1 + 4 + 3 + mldsa65::PUBKEY_SIZE + 32 + 3 + mldsa65::SIG_SIZE + 1 + 4 + 1 + 96});
     {
-        Authorization authorization{CProUpAttTx::AUTH_EXIT, 700, std::vector<uint8_t>(64, 1)};
+        Authorization authorization{CProUpAttTx::AUTH_EXIT, 700, TestHash(64), 650, std::vector<uint8_t>(64, 1)};
         const auto auth_bytes{Ser(authorization)};
         BOOST_CHECK(Deserializes<Authorization>(auth_bytes));
         BOOST_CHECK(!Deserializes<Authorization>(Span{auth_bytes}.first(auth_bytes.size() - 1)));
@@ -1216,6 +1248,30 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     rotation.vchAuthSig.assign(slhdsa::SIG_SIZE, 0x44);
     BOOST_CHECK_EQUAL(valid(rotation), "ok");
     const auto rotation_bytes{Ser(rotation)};
+    // The sizes the specification gives: an XMSS registration by operator key, a replacement
+    // by key and an exit, then the same for ML-DSA-65
+    {
+        CProUpAttTx by_operator{rotation};
+        by_operator.authType = CProUpAttTx::AUTH_OPERATOR;
+        by_operator.nAuthExpiry = 0;
+        by_operator.vchAuthSig.assign(96, 0);
+        CProUpAttTx leaves{rotation};
+        leaves.authType = CProUpAttTx::AUTH_EXIT;
+        leaves.vchPopSig.clear();
+        BOOST_CHECK_EQUAL(Ser(by_operator).size(), 16517U);
+        BOOST_CHECK_EQUAL(rotation_bytes.size(), 32683U);
+        BOOST_CHECK_EQUAL(Ser(leaves).size(), 16457U);
+        CProUpAttTx mldsa_leaves{payload};
+        mldsa_leaves.authType = CProUpAttTx::AUTH_EXIT;
+        mldsa_leaves.vchPopSig.clear();
+        mldsa_leaves.vchAuthSig.assign(mldsa65::SIG_SIZE, 0);
+        CProUpAttTx mldsa_replaces{payload};
+        mldsa_replaces.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+        mldsa_replaces.vchAuthSig.assign(mldsa65::SIG_SIZE, 0);
+        BOOST_CHECK_EQUAL(Ser(payload).size(), 5440U);
+        BOOST_CHECK_EQUAL(Ser(mldsa_replaces).size(), 8691U);
+        BOOST_CHECK_EQUAL(Ser(mldsa_leaves).size(), 5380U);
+    }
     BOOST_CHECK(Deserializes<CProUpAttTx>(rotation_bytes));
     BOOST_CHECK_GT(rotation_bytes.size(), size_t{MAX_TX_EXTRA_PAYLOAD});
     BOOST_CHECK_LE(rotation_bytes.size(), size_t{MAX_TX_EXTRA_PAYLOAD_ATTESTATION});
@@ -1245,6 +1301,250 @@ BOOST_AUTO_TEST_CASE(update_attestation_payload)
     BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_SERVICE, MAX_TX_EXTRA_PAYLOAD), "ok");
     BOOST_CHECK_EQUAL(check(TRANSACTION_PROVIDER_UPDATE_SERVICE, MAX_TX_EXTRA_PAYLOAD + 1),
                       "bad-txns-payload-oversize");
+    // Where the caller knows the deployment is not active the type has every other type's limit
+    const auto check_inactive = [&](size_t payload_size) {
+        mtx.nType = TRANSACTION_PROVIDER_UPDATE_ATTESTATION;
+        mtx.vExtraPayload.resize(payload_size);
+        TxValidationState state;
+        return CheckTransaction(CTransaction{mtx}, state, /*attestation_payload=*/false) ? std::string{"ok"}
+                                                                                         : state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(check_inactive(MAX_TX_EXTRA_PAYLOAD), "ok");
+    BOOST_CHECK_EQUAL(check_inactive(MAX_TX_EXTRA_PAYLOAD + 1), "bad-txns-payload-oversize");
+    BOOST_CHECK_EQUAL(check_inactive(MAX_TX_EXTRA_PAYLOAD_ATTESTATION), "bad-txns-payload-oversize");
+}
+
+BOOST_AUTO_TEST_CASE(what_a_refused_update_costs_its_sender)
+{
+    // Every way CheckProUpAttTx refuses a transaction, with what it costs the peer that sent
+    // it: nothing where the answer depends on this node's tip, the score of invalid data where
+    // it cannot. No signature decides before the cheap checks have.
+    const Consensus::Params& params{Params().GetConsensus()};
+    const uint256 chain_id{ChainId(params)};
+    const fs::path root{m_args.GetDataDirBase() / "scores"};
+    TestKey in_slot{MakeKey(root, Scheme::MLDSA65, 0)};
+    TestKey successor{MakeKey(root, Scheme::MLDSA65, 1)};
+    TestKey elsewhere{MakeKey(root, Scheme::MLDSA65, 2)};
+    constexpr int HEIGHT{1000};
+    constexpr int SINCE{900};
+
+    CBLSSecretKey operator_key;
+    operator_key.MakeNewKey();
+    CDeterministicMNList list{TestHash(80), HEIGHT - 1, 0};
+    const auto add = [&](uint32_t n, const CAttestationKey* key, int since) {
+        auto state{std::make_shared<CDeterministicMNState>()};
+        state->netInfo = NetInfoInterface::MakeNetInfo(state->nVersion);
+        state->keyIDOwner.begin()[0] = static_cast<uint8_t>(n);
+        state->pubKeyOperator.Set(n == 1 ? operator_key.GetPublicKey() : [] {
+            CBLSSecretKey other;
+            other.MakeNewKey();
+            return other.GetPublicKey();
+        }());
+        if (key != nullptr) state->attKeys.Set(*key, since);
+        auto mn{std::make_shared<CDeterministicMN>(n, MnType::Regular)};
+        mn->proTxHash = TestHash(8000 + n);
+        mn->collateralOutpoint = COutPoint{mn->proTxHash, 0};
+        mn->pdmnState = state;
+        list.AddMN(mn);
+        return mn->proTxHash;
+    };
+    const uint256 with_key{add(1, &in_slot.registered, SINCE)};
+    const uint256 without_key{add(2, nullptr, 0)};
+    add(3, &elsewhere.registered, SINCE);
+
+    const auto management = [](TestKey& key, const uint256& hash) {
+        std::vector<uint8_t> sig;
+        BOOST_REQUIRE(key.signer->SignManagement(hash, sig) == SignError::OK);
+        return sig;
+    };
+    const auto make_tx = [](CProUpAttTx payload, const CBLSSecretKey* signer = nullptr) {
+        CMutableTransaction mtx;
+        mtx.nVersion = 3;
+        mtx.nType = TRANSACTION_PROVIDER_UPDATE_ATTESTATION;
+        mtx.vin.emplace_back(COutPoint{TestHash(81), 0});
+        mtx.vout.emplace_back(1, CScript{} << OP_TRUE);
+        payload.inputsHash = CalcTxInputsHash(CTransaction{mtx});
+        if (signer != nullptr)
+            payload.vchAuthSig = signer->Sign(::SerializeSigHash(payload)).ToByteVector(BLSScheme::Basic);
+        SetTxPayload(mtx, payload);
+        return CTransaction{mtx};
+    };
+    // A registration by the operator key, a replacement by the key in the slot, and its exit
+    const auto by_operator = [&](const uint256& pro_tx, TestKey& key) {
+        CProUpAttTx payload;
+        payload.proTxHash = pro_tx;
+        payload.key = key.registered;
+        payload.vchPopSig = management(key, PopHash(chain_id, pro_tx, key.registered));
+        payload.authType = CProUpAttTx::AUTH_OPERATOR;
+        payload.vchAuthSig.assign(CBLSSignature::SerSize, 0);
+        return payload;
+    };
+    const auto by_key_until = [&](int since, int expiry) {
+        CProUpAttTx payload;
+        payload.proTxHash = with_key;
+        payload.key = successor.registered;
+        payload.vchPopSig = management(successor, PopHash(chain_id, with_key, successor.registered));
+        payload.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+        payload.nAuthExpiry = expiry;
+        payload.authKeyId = in_slot.registered.GetId();
+        payload.nAuthSince = since;
+        payload.vchAuthSig = management(in_slot, RotateHash(chain_id, with_key, payload.authKeyId, since,
+                                                            successor.registered, expiry));
+        return payload;
+    };
+    const auto by_key = [&](int since) { return by_key_until(since, HEIGHT + 100); };
+    const auto leaves = [&](int since) {
+        CProUpAttTx payload;
+        payload.proTxHash = with_key;
+        payload.key = in_slot.registered;
+        payload.authType = CProUpAttTx::AUTH_EXIT;
+        payload.nAuthExpiry = HEIGHT + 100;
+        payload.authKeyId = in_slot.registered.GetId();
+        payload.nAuthSince = since;
+        payload.vchAuthSig = management(in_slot, ExitHash(chain_id, with_key, payload.authKeyId, since, HEIGHT + 100));
+        return payload;
+    };
+    const AttestationTxRules before_freeze{true, false};
+    const AttestationTxRules frozen{true, true};
+    const AttestationKeyHolders holders{IndexAttestationKeyHolders(list)};
+    BOOST_CHECK_EQUAL(holders.size(), 2U);
+    BOOST_CHECK(holders.at(in_slot.registered.GetId()) == with_key);
+
+    using Result = TxValidationResult;
+    const auto check = [&](const CTransaction& tx, const AttestationTxRules& rules, const std::string& reason,
+                           Result result, bool check_sigs = true) {
+        // The same answer with the index of key holders and with a walk of the list
+        for (const AttestationKeyHolders* const index : {&holders, static_cast<const AttestationKeyHolders*>(nullptr)}) {
+            TxValidationState state;
+            const bool ok{CheckProUpAttTx(tx, list, HEIGHT, params, rules, state, check_sigs, index)};
+            BOOST_CHECK_EQUAL(ok ? std::string{"ok"} : state.GetRejectReason(), reason);
+            if (!ok) BOOST_CHECK_MESSAGE(state.GetResult() == result, reason << " scored otherwise");
+        }
+    };
+    const Result unscored{Result::TX_BAD_SPECIAL};
+    const Result scored{Result::TX_CONSENSUS};
+    const auto garbled = [](std::vector<uint8_t> sig) {
+        sig[sig.size() / 2] ^= 1;
+        return sig;
+    };
+
+    // By the operator key
+    const CProUpAttTx registration{by_operator(without_key, successor)};
+    check(make_tx(registration, &operator_key), before_freeze, "bad-protx-sig",
+          scored); // signed by another masternode's operator
+    const CProUpAttTx own_registration{by_operator(with_key, successor)};
+    check(make_tx(own_registration, &operator_key), before_freeze, "ok", scored);
+    check(make_tx(own_registration, &operator_key), {false, false}, "bad-proupatt-too-early", scored);
+    check(make_tx(own_registration), before_freeze, "bad-protx-sig", scored);
+    check(make_tx(own_registration), before_freeze, "ok", scored, /*check_sigs=*/false);
+    check(make_tx(own_registration, &operator_key), frozen, "bad-proupatt-frozen", unscored);
+    {
+        CProUpAttTx changed{own_registration};
+        changed.vchPopSig = garbled(changed.vchPopSig);
+        // A proof of possession fails for everybody, on every branch
+        check(make_tx(changed, &operator_key), before_freeze, "bad-proupatt-pop", scored);
+        changed = own_registration;
+        changed.proTxHash = TestHash(8999);
+        check(make_tx(changed, &operator_key), before_freeze, "bad-protx-hash", unscored);
+        // A key that sits in a slot, here or elsewhere: decided before its proof is looked at
+        changed = by_operator(with_key, elsewhere);
+        changed.vchPopSig = garbled(changed.vchPopSig);
+        check(make_tx(changed, &operator_key), before_freeze, "bad-proupatt-dup-key", unscored);
+        changed = by_operator(with_key, in_slot);
+        check(make_tx(changed, &operator_key), before_freeze, "bad-proupatt-dup-key", unscored);
+    }
+    {
+        // The inputs the transaction commits to: the transaction is wrong in itself, as in base
+        CMutableTransaction mtx{make_tx(own_registration, &operator_key)};
+        mtx.vin[0].prevout.n = 1;
+        check(CTransaction{mtx}, before_freeze, "bad-protx-inputs-hash", scored);
+    }
+
+    // By the key in the slot
+    const CProUpAttTx rotation{by_key(SINCE)};
+    check(make_tx(rotation), frozen, "ok", scored);
+    check(make_tx(rotation), before_freeze, "bad-proupatt-auth-type", unscored);
+    {
+        CProUpAttTx changed{rotation};
+        changed.vchAuthSig = garbled(changed.vchAuthSig);
+        // Signed, as the transaction itself says, by the key that is in the slot: nobody accepts it
+        check(make_tx(changed), frozen, "bad-proupatt-auth", scored);
+        check(make_tx(changed), frozen, "ok", scored, /*check_sigs=*/false);
+        changed = rotation;
+        changed.vchPopSig = garbled(changed.vchPopSig);
+        check(make_tx(changed), frozen, "bad-proupatt-pop", scored);
+    }
+    // Another tenure: the key entered the slot at another height on the sender's chain, or the
+    // slot holds another key there. Valid where it came from, and refused before either
+    // signature is looked at, whatever they are.
+    for (const bool broken : {false, true}) {
+        CProUpAttTx other_since{by_key(SINCE - 1)};
+        CProUpAttTx other_key{by_key(SINCE)};
+        other_key.authKeyId = elsewhere.registered.GetId();
+        CProUpAttTx later{by_key(HEIGHT)};
+        for (CProUpAttTx* const payload : {&other_since, &other_key, &later}) {
+            if (broken) {
+                payload->vchPopSig = garbled(payload->vchPopSig);
+                payload->vchAuthSig = garbled(payload->vchAuthSig);
+            }
+            check(make_tx(*payload), frozen, "bad-proupatt-auth-tenure", unscored);
+        }
+    }
+    {
+        // The slot of a masternode without a key has no tenure
+        CProUpAttTx changed{rotation};
+        changed.proTxHash = without_key;
+        check(make_tx(changed), frozen, "bad-proupatt-slot-empty", unscored);
+        // Good for a while, and not for longer than a week of blocks ahead
+        check(make_tx(by_key_until(SINCE, HEIGHT - 1)), frozen, "bad-proupatt-auth-expiry", unscored);
+        check(make_tx(by_key_until(SINCE, HEIGHT)), frozen, "ok", scored);
+        check(make_tx(by_key_until(SINCE, HEIGHT + CProUpAttTx::MAX_AUTH_VALIDITY)), frozen, "ok", scored);
+        check(make_tx(by_key_until(SINCE, HEIGHT + CProUpAttTx::MAX_AUTH_VALIDITY + 1)), frozen,
+              "bad-proupatt-auth-expiry", unscored);
+    }
+
+    // An exit, before the freeze and after it
+    const CProUpAttTx exit{leaves(SINCE)};
+    check(make_tx(exit), before_freeze, "ok", scored);
+    check(make_tx(exit), frozen, "ok", scored);
+    {
+        CProUpAttTx changed{exit};
+        changed.vchAuthSig = garbled(changed.vchAuthSig);
+        check(make_tx(changed), frozen, "bad-proupatt-auth", scored);
+        changed = leaves(SINCE + 1);
+        changed.vchAuthSig = garbled(changed.vchAuthSig);
+        check(make_tx(changed), frozen, "bad-proupatt-auth-tenure", unscored);
+        changed = exit;
+        changed.proTxHash = without_key;
+        check(make_tx(changed), frozen, "bad-proupatt-slot-empty", unscored);
+    }
+
+    // What the mempool asks of what it holds when the tip has moved: no signature, one walk
+    {
+        const int never{std::numeric_limits<int>::max()};
+        const PendingUpdateCheck after{list, HEIGHT, params, frozen, never};
+        const PendingUpdateCheck before{list, HEIGHT, params, before_freeze, never};
+        BOOST_CHECK(!after.IsStale(make_tx(rotation)));
+        BOOST_CHECK(after.IsStale(make_tx(by_key(SINCE - 1))));
+        BOOST_CHECK(after.IsStale(make_tx(own_registration, &operator_key)));
+        BOOST_CHECK(!before.IsStale(make_tx(own_registration, &operator_key)));
+        BOOST_CHECK(!before.IsStale(make_tx(exit)));
+        // After a reorganisation the operator key the transaction was verified under is asked for
+        const uint256 verified_under{list.GetMN(with_key)->pdmnState->OperatorKey().GetHash()};
+        const uint256 another{TestHash(82)};
+        BOOST_CHECK(!before.IsStale(make_tx(own_registration, &operator_key), &verified_under));
+        BOOST_CHECK(before.IsStale(make_tx(own_registration, &operator_key), &another));
+        BOOST_CHECK(!after.IsStale(make_tx(rotation), &another));
+        // The freeze block empties a slot that changed in the contest window before it looks at
+        // any transaction: an update by that slot's key would be mined for nothing
+        const PendingUpdateCheck freeze_block{list, HEIGHT, params, frozen, SINCE};
+        const PendingUpdateCheck window_after{list, HEIGHT, params, frozen, SINCE + 1};
+        BOOST_CHECK(freeze_block.IsStale(make_tx(rotation)) && freeze_block.IsStale(make_tx(exit)));
+        BOOST_CHECK(!window_after.IsStale(make_tx(rotation)) && !window_after.IsStale(make_tx(exit)));
+        BOOST_CHECK(NamesSlotVoidedAtFreeze(make_tx(rotation), list, SINCE));
+        BOOST_CHECK(!NamesSlotVoidedAtFreeze(make_tx(rotation), list, SINCE + 1));
+        BOOST_CHECK(!NamesSlotVoidedAtFreeze(make_tx(own_registration, &operator_key), list, SINCE));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(retired_coinbase_field_is_checked_as_written)
@@ -1340,14 +1640,16 @@ BOOST_FIXTURE_TEST_CASE(waiting_certificates_of_chosen_peers_stay, PqclActiveSet
 BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
 {
     // Enforcement and freeze are heights of the chain parameters, whenever the deployment became
-    // active. A stage whose height the activation did not precede is not reached at all.
-    const auto stages_with = [](const std::string& params, int activation) {
+    // active. A stage that the activation came too late for is not reached at all.
+    const auto chain_with = [](const std::string& params, int activation) {
         ArgsManager args;
         args.ForceSetArg("-pqclparams", params);
         args.ForceSetArg("-pqclactivationheight", ToString(activation));
-        const auto chain{CreateChainParams(args, ChainType::REGTEST)};
+        return CreateChainParams(args, ChainType::REGTEST);
+    };
+    const auto stages_with = [&](const std::string& params, int activation) {
         VersionBitsCache cache;
-        return GetStages(nullptr, chain->GetConsensus(), cache);
+        return GetStages(nullptr, chain_with(params, activation)->GetConsensus(), cache);
     };
     {
         const Stages stages{stages_with("xmss:4:3:8:400:480", 300)};
@@ -1365,57 +1667,105 @@ BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
         BOOST_CHECK_EQUAL(stages.freeze, 480);
     }
     {
-        // Certificates may be enforced from the activation on; a freeze needs a block before it
-        // in which a key can be registered
-        const Stages stages{stages_with("xmss:4:3:8:400:400", 400)};
-        BOOST_CHECK_EQUAL(stages.enforcement, 400);
-        BOOST_CHECK_EQUAL(stages.freeze, Stages::NEVER);
-        BOOST_CHECK(!stages.Frozen(1000000));
-    }
-    {
-        // Active too late for both: neither stage is reached, whatever the height
-        const Stages stages{stages_with("xmss:4:3:8:400:480", 500)};
-        BOOST_CHECK_EQUAL(stages.activation, 500);
-        BOOST_CHECK_EQUAL(stages.enforcement, Stages::NEVER);
-        BOOST_CHECK_EQUAL(stages.freeze, Stages::NEVER);
-        BOOST_CHECK(!stages.Enforced(1000000) && !stages.Frozen(1000000));
+        // Certificates may be enforced from the activation on, and an activation after the
+        // enforcement height does not reach that stage, whatever the height
+        BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:400", 400).enforcement, 400);
+        const Stages late{stages_with("xmss:4:3:8:400", 401)};
+        BOOST_CHECK_EQUAL(late.activation, 401);
+        BOOST_CHECK_EQUAL(late.enforcement, Stages::NEVER);
+        BOOST_CHECK(!late.Enforced(1000000));
     }
     {
         const Stages stages{stages_with("xmss:4:3:8:-1:480", 300)};
         BOOST_CHECK_EQUAL(stages.enforcement, Stages::NEVER);
         BOOST_CHECK_EQUAL(stages.freeze, 480);
     }
+
+    // The freeze needs the activation to lie a registration lead before it, and before its
+    // contest window: every key enters its slot at or after the activation, and the window
+    // voids what entered in it. Regtest's lead is 8 blocks.
+    BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:-1:480", 472).freeze, 480);
+    BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:-1:480:20", 452).freeze, 480);
+    BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:-1:480:20:50", 410).freeze, 480);
+    // With the activation at a configured height the parameters are refused
+    for (const auto& [params, activation] : std::vector<std::pair<std::string, int>>{
+             {"xmss:4:3:8:-1:480", 473},       // inside the lead
+             {"xmss:4:3:8:-1:480", 480},       // at the freeze
+             {"xmss:4:3:8:-1:480", 500},       // after it
+             {"xmss:4:3:8:-1:480:20", 453},    // the lead reaches into the window
+             {"xmss:4:3:8:-1:480:20", 461},    // inside the window: the freeze would void every slot
+             {"xmss:4:3:8:-1:480:20:50", 411}, // a lead of the chain's choosing
+         }) {
+        BOOST_CHECK_THROW(chain_with(params, activation), std::runtime_error);
+    }
+    // With a version bit the activation is known when it happens, and the freeze is then not reached
+    {
+        Consensus::PQCLParams pqcl;
+        pqcl.freezeHeight = 480;
+        pqcl.freezeContestWindow = 20;
+        pqcl.freezeRegistrationLead = 8;
+        BOOST_CHECK(pqcl.FreezeReachedFrom(452));
+        BOOST_CHECK(!pqcl.FreezeReachedFrom(453));
+        BOOST_CHECK(!pqcl.FreezeReachedFrom(479));
+        BOOST_CHECK(!pqcl.FreezeReachedFrom(480));
+        pqcl.freezeHeight = Consensus::PQCLParams::NEVER;
+        BOOST_CHECK(!pqcl.FreezeReachedFrom(1));
+        // The lead a chain has unless it says otherwise is a day of blocks
+        BOOST_CHECK_EQUAL(Consensus::PQCLParams{}.freezeRegistrationLead, 576);
+    }
 }
 
 BOOST_FIXTURE_TEST_CASE(attestation_data_format_is_marked, TestChainV19Setup)
 {
-    // A database whose tip was connected with the deployment active carries the mark of the
-    // build that wrote it. One that does not was written by a build from before there was a
-    // mark, and its lists and diffs would parse as something they are not.
+    // The mark answers one question: is the attestation data in this database this build's.
+    // A database without attestation data is not asked, wherever its tip lies: one written by a
+    // release that does not know the deployment, or by this build with the deployment not
+    // configured, has a tip past the activation and nothing to be misread.
     auto& dmnman{*Assert(m_node.chainman)->ActiveEvo().dmnman};
-    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/false));
-    BOOST_CHECK(!dmnman.CanReadAttestationData(/*active_at_tip=*/true));
-    // The mark is written with the block that needs it. A block that fails to connect takes it
-    // back out with the rest of its database transaction, and the next block puts it there again.
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/false));
+    // Data without a mark is the first builds': refused
+    BOOST_CHECK(!dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
+    // The mark is written with the block that brings the first datum. A block that fails to
+    // connect takes it back out with the rest of its database transaction, and the next block
+    // puts it there again.
     CEvoDB& evodb{*Assert(m_node.chainman)->ActiveEvo().evodb};
     {
         LOCK(::cs_main);
         auto failed_block{evodb.BeginTransaction()};
         dmnman.MarkAttestationFormat();
-        BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+        BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
         failed_block->Rollback();
     }
-    BOOST_CHECK(!dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+    BOOST_CHECK(!dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
     {
         LOCK(::cs_main);
         auto next_block{evodb.BeginTransaction()};
         dmnman.MarkAttestationFormat();
         next_block->Commit();
     }
-    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/true));
-    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/false));
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/false));
     dmnman.MarkAttestationFormat();
-    BOOST_CHECK(dmnman.CanReadAttestationData(/*active_at_tip=*/true));
+    BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
+    // The mark of another build, with data: refused. Without data there is nothing of that
+    // build's to read, and this build's mark replaces it with the first datum.
+    for (const uint32_t other : {3U, 5U}) {
+        {
+            LOCK(::cs_main);
+            auto block{evodb.BeginTransaction()};
+            evodb.Write(std::string{"dmn_pqcl"}, other);
+            block->Commit();
+        }
+        BOOST_CHECK(!dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
+        BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/false));
+        {
+            LOCK(::cs_main);
+            auto block{evodb.BeginTransaction()};
+            dmnman.MarkAttestationFormat();
+            block->Commit();
+        }
+        BOOST_CHECK(dmnman.CanReadAttestationData(/*tip_holds_attestation_data=*/true));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(chain_parameters)
@@ -1481,12 +1831,26 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK_EQUAL(pqcl.activationHeight, Consensus::PQCLParams::NEVER);
     }
     BOOST_CHECK_EQUAL(regtest_with({"-pqclactivationheight=120"})->GetConsensus().pqcl.activationHeight, 120);
-    for (const std::string bad :
-         {"-pqclparams=ecdsa:4:3:9", "-pqclparams=xmss:4:5:9", "-pqclparams=xmss:4:0:9", "-pqclparams=xmss:0:0:9",
-          "-pqclparams=xmss:401:300:9", "-pqclparams=xmss:4:3:0", "-pqclparams=xmss:4:3", "-pqclparams=xmss:4:3:9:-2",
-          "-pqclparams=xmss:4:3:9:1:2:3:4", "-pqclparams=xmss:4:3:9:1:2:-1", "-pqclparams=xmss:4:3:9:1:2:3",
-          "-pqclparams=xmss:4:3:9:1:-1:3", "-pqclparams=xmss:a:3:9", "-pqclplatformparams=4:5:9",
-          "-pqclplatformparams=4:3", "-pqclactivationheight=0", "-pqclactivationheight=-1", "-pqclactivationheight=x"}) {
+    for (const std::string bad : {"-pqclparams=ecdsa:4:3:9",
+                                  "-pqclparams=xmss:4:5:9",
+                                  "-pqclparams=xmss:4:0:9",
+                                  "-pqclparams=xmss:0:0:9",
+                                  "-pqclparams=xmss:401:300:9",
+                                  "-pqclparams=xmss:4:3:0",
+                                  "-pqclparams=xmss:4:3",
+                                  "-pqclparams=xmss:4:3:9:-2",
+                                  "-pqclparams=xmss:4:3:9:1:2:3:4",
+                                  "-pqclparams=xmss:4:3:9:1:2:-1",
+                                  "-pqclparams=xmss:4:3:9:1:2:3",
+                                  "-pqclparams=xmss:4:3:9:1:-1:3",
+                                  "-pqclparams=xmss:a:3:9",
+                                  "-pqclplatformparams=4:5:9",
+                                  "-pqclparams=xmss:4:3:9:-1:480:0:0",
+                                  "-pqclparams=xmss:4:3:9:-1:480:0:8:1",
+                                  "-pqclplatformparams=4:3",
+                                  "-pqclactivationheight=0",
+                                  "-pqclactivationheight=-1",
+                                  "-pqclactivationheight=x"}) {
         BOOST_CHECK_THROW(regtest_with({bad}), std::runtime_error);
     }
 

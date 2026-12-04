@@ -1455,12 +1455,12 @@ void CTxMemPool::removeExpiredAssetUnlock(int nBlockHeight)
     }
 }
 
-void CTxMemPool::removeAttestationUpdatesIf(const std::function<bool(const CTransaction&)>& stale)
+void CTxMemPool::removeAttestationUpdatesIf(const std::function<bool(const CTxMemPoolEntry&)>& stale)
 {
     AssertLockHeld(cs);
     std::vector<CTransactionRef> gone;
     for (const auto& [_, tx_hash] : m_att_updates) {
-        if (const auto tx{get(tx_hash)}; tx && stale(*tx)) gone.push_back(tx);
+        if (const auto it{mapTx.find(tx_hash)}; it != mapTx.end() && stale(*it)) gone.push_back(it->GetSharedTx());
     }
     for (const auto& tx : gone) {
         removeRecursive(*tx, MemPoolRemovalReason::EXPIRY);

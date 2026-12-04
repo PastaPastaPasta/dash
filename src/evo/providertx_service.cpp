@@ -1169,6 +1169,8 @@ ProviderTxResult<ProviderTxSubmission> UpdateAttestationKey(node::NodeContext& n
         }
         payload.authType = request.auth_type;
         payload.nAuthExpiry = request.auth_expiry;
+        payload.authKeyId = request.auth_key_id;
+        payload.nAuthSince = request.auth_since;
         payload.vchAuthSig = request.auth_sig;
     }
 

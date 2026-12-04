@@ -192,6 +192,7 @@ public:
         std::optional<int> enforce_height{};
         std::optional<int> freeze_height{};
         std::optional<int> freeze_contest_window{};
+        std::optional<int> freeze_registration_lead{};
         std::optional<Quorum> platform{};
     };
 

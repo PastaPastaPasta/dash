@@ -43,17 +43,20 @@ struct Registration {
 struct Authorization {
     uint8_t authType{0};
     int32_t expiryHeight{0};
+    //! The key that signed and the height since which it holds the slot
+    uint256 keyId;
+    int32_t sinceHeight{0};
     std::vector<uint8_t> vchSig;
 
     template <typename Stream>
     void Serialize(Stream& s) const
     {
-        s << authType << expiryHeight << vchSig;
+        s << authType << expiryHeight << keyId << sinceHeight << vchSig;
     }
     template <typename Stream>
     void Unserialize(Stream& s)
     {
-        s >> authType >> expiryHeight;
+        s >> authType >> expiryHeight >> keyId >> sinceHeight;
         const uint64_t size{ReadCompactSize(s)};
         if (size > MAX_MANAGEMENT_SIGNATURE_SIZE) throw std::ios_base::failure("authorisation too large");
         vchSig.resize(size);

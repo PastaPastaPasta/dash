@@ -11,8 +11,11 @@
 #include <evo/deterministicmns.h>
 #include <evo/dmnstate.h>
 #include <evo/evochainstate.h>
+#include <evo/specialtx.h>
 #include <net_processing.h>
+#include <node/blockstorage.h>
 #include <node/context.h>
+#include <node/transaction.h>
 #include <pqattest/deployment.h>
 #include <pqattest/keystore.h>
 #include <pqattest/manager.h>
@@ -158,6 +161,7 @@ RPCHelpMan pqcl_help()
         "  registration  - Create the registration of a key for a masternode (proof of possession)\n"
         "  authorize     - Sign the replacement of a registered key with the key it replaces\n"
         "  exit          - Sign that a registered key leaves its slot\n"
+        "  txstatus      - Whether an attestation key update took effect\n"
         "  quorum        - Show the attestation quorum of a height\n"
         "  getcert       - Return a ChainLock certificate\n"
         "  verifycert    - Verify a ChainLock certificate\n"
@@ -216,6 +220,16 @@ RPCHelpMan pqcl_status()
                 {RPCResult::Type::NUM, "equivocations", "Times a masternode was seen attesting two blocks at one height"},
                 {RPCResult::Type::NUM, "displacedLocks",
                  "Times a higher certificate replaced the best one without being on its chain"},
+                {RPCResult::Type::ARR,
+                 "participation",
+                 "For the last cycles this node followed: how many members of the cycle's quorum it saw attest "
+                 "at least once. A member that is never seen is a seat that does not sign",
+                 {{RPCResult::Type::OBJ,
+                   "",
+                   "",
+                   {{RPCResult::Type::NUM, "cycleHeight", "First block height of the cycle"},
+                    {RPCResult::Type::NUM, "members", "Members of the cycle's quorum"},
+                    {RPCResult::Type::NUM, "attested", "Members seen attesting in the cycle"}}}}},
                 {RPCResult::Type::NUM, "localKeys", "Attestation keys in this node's keystore"},
                 {RPCResult::Type::ARR,
                  "keysWithTwin",
@@ -495,10 +509,12 @@ RPCHelpMan pqcl_authorize()
             pqattest::Authorization authorization;
             authorization.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
             authorization.expiryHeight = ParseAuthExpiry(node, request.params[1]);
+            authorization.keyId = current->GetId();
+            authorization.sinceHeight = dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte());
             const uint256 rotate_hash{pqattest::RotateHash(pqattest::ChainId(chainman.GetConsensus()),
-                                                           registration->proTxHash, current->GetId(),
-                                                           dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()),
-                                                           registration->key, authorization.expiryHeight)};
+                                                           registration->proTxHash, authorization.keyId,
+                                                           authorization.sinceHeight, registration->key,
+                                                           authorization.expiryHeight)};
             if (const auto error{key->SignManagement(rotate_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
             }
@@ -545,16 +561,103 @@ RPCHelpMan pqcl_exit()
             pqattest::Authorization authorization;
             authorization.authType = CProUpAttTx::AUTH_EXIT;
             authorization.expiryHeight = ParseAuthExpiry(node, request.params[2]);
+            authorization.keyId = current->GetId();
+            authorization.sinceHeight = dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte());
             const uint256 exit_hash{pqattest::ExitHash(pqattest::ChainId(chainman.GetConsensus()),
-                                                       registration.proTxHash, current->GetId(),
-                                                       dmn->pdmnState->attKeys.SinceHeight(current->SchemeByte()),
-                                                       authorization.expiryHeight)};
+                                                       registration.proTxHash, authorization.keyId,
+                                                       authorization.sinceHeight, authorization.expiryHeight)};
             if (const auto error{key->SignManagement(exit_hash, authorization.vchSig)}; error != pqattest::SignError::OK) {
                 throw JSONRPCError(RPC_MISC_ERROR, "Cannot sign the authorisation: " + pqattest::SignErrorString(error));
             }
             UniValue ret{UniValue::VOBJ};
             ret.pushKV("registration", EncodeHex(registration));
             ret.pushKV("authorization", EncodeHex(authorization));
+            return ret;
+        },
+    };
+}
+
+RPCHelpMan pqcl_txstatus()
+{
+    return RPCHelpMan{
+        "pqcl txstatus",
+        "Says whether an attestation key update (ProUpAttTx) took effect. A block can carry one that changes\n"
+        "nothing: another transaction of the same block changed its slot, took its key or changed the operator\n"
+        "key before it, or the block is the freeze block and emptied the slot. Such a block is valid and the\n"
+        "fee is paid. Nodes do not keep two such transactions in their mempools, so it takes a block built\n"
+        "another way; this command is how to find out.\n"
+        "The transaction is looked up in the mempool, in the block given, or with -txindex.\n",
+        {
+            {"txid", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The transaction"},
+            {"blockhash", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED, "The block the transaction is in"},
+        },
+        RPCResult{RPCResult::Type::OBJ,
+                  "",
+                  "",
+                  {
+                      {RPCResult::Type::STR_HEX, "proTxHash", "The masternode"},
+                      {RPCResult::Type::STR, "scheme", "The slot"},
+                      {RPCResult::Type::STR_HEX, "keyId", "The key the transaction registers, or the key that leaves"},
+                      {RPCResult::Type::NUM, "authType", "0 by the operator key, 1 by the key it replaces, 2 an exit"},
+                      {RPCResult::Type::STR, "status",
+                       "\"pending\" (in the mempool), \"applied\" (the block put the key into its slot, or the key "
+                       "left "
+                       "it), \"ignored\" (the block carries the transaction and the slot is as if it did not), "
+                       "\"not-in-active-chain\""},
+                      {RPCResult::Type::NUM, "height", /*optional=*/true, "Height of the block"},
+                      {RPCResult::Type::STR_HEX, "blockHash", /*optional=*/true, "The block"},
+                  }},
+        RPCExamples{HelpExampleCli("pqcl", "txstatus \"txid\"")},
+        [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
+            const NodeContext& node{EnsureAnyNodeContext(request.context)};
+            ChainstateManager& chainman{EnsureChainman(node)};
+            const uint256 txid{ParseHashV(request.params[0], "txid")};
+            const CBlockIndex* given{nullptr};
+            if (!request.params[1].isNull()) {
+                const uint256 block_hash{ParseHashV(request.params[1], "blockhash")};
+                given = WITH_LOCK(::cs_main, return chainman.m_blockman.LookupBlockIndex(block_hash));
+                if (given == nullptr) throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "Block not found");
+            }
+            uint256 block_hash;
+            const CTransactionRef tx{node::GetTransaction(given, node.mempool.get(), txid, block_hash, chainman.m_blockman)};
+            if (!tx) {
+                throw JSONRPCError(RPC_INVALID_ADDRESS_OR_KEY, "No such transaction in the mempool or the block given. "
+                                                               "Name its block, or use -txindex");
+            }
+            const auto payload{tx->nType == CProUpAttTx::SPECIALTX_TYPE ? GetTxPayload<CProUpAttTx>(*tx) : std::nullopt};
+            if (!payload) throw JSONRPCError(RPC_INVALID_PARAMETER, "Not an attestation key update");
+
+            const uint8_t scheme{payload->key.SchemeByte()};
+            UniValue ret{UniValue::VOBJ};
+            ret.pushKV("proTxHash", payload->proTxHash.ToString());
+            ret.pushKV("scheme", SchemeString(scheme));
+            ret.pushKV("keyId", payload->key.GetId().ToString());
+            ret.pushKV("authType", payload->authType);
+            if (block_hash.IsNull()) {
+                ret.pushKV("status", "pending");
+                return ret;
+            }
+            LOCK(::cs_main);
+            const CBlockIndex* const pindex{chainman.m_blockman.LookupBlockIndex(block_hash)};
+            if (pindex == nullptr || pindex->pprev == nullptr || !chainman.ActiveChain().Contains(pindex)) {
+                ret.pushKV("status", "not-in-active-chain");
+                return ret;
+            }
+            // What the slot held before the block and holds after it
+            auto& dmnman{*Assert(node.chainman)->ActiveEvo().dmnman};
+            const auto slot = [&](const CBlockIndex* block) -> std::pair<uint256, int32_t> {
+                const auto dmn{dmnman.GetListForBlock(block).GetListedMN(payload->proTxHash)};
+                const pqattest::CAttestationKey* const key{dmn ? dmn->pdmnState->attKeys.Get(scheme) : nullptr};
+                return {key != nullptr ? key->GetId() : uint256{}, dmn ? dmn->pdmnState->attKeys.SinceHeight(scheme) : -1};
+            };
+            const auto before{slot(pindex->pprev)};
+            const auto after{slot(pindex)};
+            const bool applied{payload->authType == CProUpAttTx::AUTH_EXIT
+                                   ? before.first == payload->key.GetId() && after != before
+                                   : after == std::make_pair(payload->key.GetId(), int32_t{pindex->nHeight})};
+            ret.pushKV("status", applied ? "applied" : "ignored");
+            ret.pushKV("height", pindex->nHeight);
+            ret.pushKV("blockHash", block_hash.ToString());
             return ret;
         },
     };
@@ -825,7 +928,7 @@ const CRPCCommand COMMANDS[]{
     {"evo", &pqcl_help},         {"evo", &pqcl_status},     {"evo", &pqcl_keygen},     {"evo", &pqcl_listkeys},
     {"evo", &pqcl_registration}, {"evo", &pqcl_authorize},  {"evo", &pqcl_exit},       {"evo", &pqcl_quorum},
     {"evo", &pqcl_getcert},      {"evo", &pqcl_verifycert}, {"evo", &pqcl_submitcert}, {"evo", &pqcl_sign},
-    {"evo", &pqcl_verifysig},
+    {"evo", &pqcl_verifysig},    {"evo", &pqcl_txstatus},
 };
 
 } // namespace

@@ -21,7 +21,7 @@
 
 namespace pqattest {
 
-std::optional<int> Signer::RestartFloor(const CBlockIndex& tip) const
+std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why_not) const
 {
     // Anything a key signed before this process started may be missing from its journal (a
     // restored backup). Whatever it was, it was the tip of this node's chain when it was signed:
@@ -38,7 +38,31 @@ std::optional<int> Signer::RestartFloor(const CBlockIndex& tip) const
     const Consensus::Params& params{m_chainman.GetConsensus()};
     const int cycle{params.pqcl.chainlocks.cycleLength};
     const int64_t fresh_for{std::max<int64_t>(2, cycle / 4) * params.nPowTargetSpacing};
-    if (tip.GetBlockTime() < GetTime() - fresh_for) return std::nullopt;
+    if (tip.GetBlockTime() < GetTime() - fresh_for) {
+        why_not = "waiting for a recent block before attesting after a restart";
+        return std::nullopt;
+    }
+
+    // A recent tip is what this node has, not what the network has: the block's time is its
+    // miner's word, and a node that was put back on old data hears of the chain from whoever
+    // it talks to first. So peers must say the same, and peers this node chose: at least
+    // m_floor_peers of its outbound peers have announced, as their best block, this tip or one
+    // of the few blocks below it. (Not the tip alone: a peer that was sent a block by this
+    // node does not announce it back.) A peer whose best block lies above the tip says that
+    // this node is behind, and one on another branch says nothing for this one.
+    //
+    // The floor then lies above what those peers have, by a cycle. If they are honest, that
+    // is above everything the network had, and so above everything this key attested.
+    if (m_floor_peers > 0) {
+        const int depth{std::max(2, cycle / 2)};
+        const int peers{m_peer_count ? m_peer_count(tip, depth) : 0};
+        if (peers < m_floor_peers) {
+            why_not = strprintf("waiting for %d outbound peers to announce this node's tip before attesting after a "
+                                "restart (%d have; -pqclfloorpeers)",
+                                m_floor_peers, peers);
+            return std::nullopt;
+        }
+    }
 
     // Headers of blocks this node never connected are blocks it never attested. They count
     // only as a sign that the network is ahead of the tip, and only as far as a cycle: what a
@@ -54,8 +78,33 @@ std::optional<int> Signer::RestartFloor(const CBlockIndex& tip) const
     return 1 + cycle + std::max(connected, std::min(header, tip.nHeight + cycle));
 }
 
+bool Signer::Heartbeat()
+{
+    const Consensus::Params& params{m_chainman.GetConsensus()};
+    const std::chrono::seconds cycle_time{int64_t{params.pqcl.chainlocks.cycleLength} * params.nPowTargetSpacing};
+    const auto now{GetTime<std::chrono::seconds>()};
+    std::chrono::seconds gap{0};
+    {
+        LOCK(m_mutex);
+        if (m_last_look) gap = now - *m_last_look;
+        m_last_look = now;
+    }
+    if (gap <= cycle_time) return false;
+    // A journal says what this process attested. If this process is a snapshot of an earlier
+    // one that ran on, the journal it has in memory and on disk is the snapshot's, and so is
+    // every floor. Nothing in the process shows that, except the clock when it is put right.
+    LogPrintf("pqattest::Signer::%s -- the clock moved %d seconds between two looks %d seconds apart at most: this "
+              "node was not running, or its clock was set. No key attests until it has a new floor.\n",
+              __func__, gap.count(), HEARTBEAT_INTERVAL.count());
+    for (const auto& key : m_keystore.All()) {
+        key->ForgetFloor();
+    }
+    return true;
+}
+
 void Signer::Attest(const CBlockIndex& tip)
 {
+    Heartbeat();
     const auto status = [&](const std::string& what) {
         LOCK(m_mutex);
         if (m_last_status != what)
@@ -82,9 +131,10 @@ void Signer::Attest(const CBlockIndex& tip)
         if (!key) continue;
         member = true;
         if (!key->Floor()) {
-            const std::optional<int> floor{RestartFloor(tip)};
+            std::string why_not;
+            const std::optional<int> floor{RestartFloor(tip, why_not)};
             if (!floor) {
-                if (!attested) outcome = "not signed: waiting for a recent block before attesting after a restart";
+                if (!attested) outcome = "not signed: " + why_not;
                 continue;
             }
             key->SetFloor(*floor);

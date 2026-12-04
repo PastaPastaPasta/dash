@@ -4,18 +4,28 @@
 
 #include <bench/bench.h>
 
+#include <chainparams.h>
 #include <evo/deterministicmns.h>
 #include <evo/dmnstate.h>
 #include <evo/netinfo.h>
+#include <evo/specialtx.h>
 #include <hash.h>
 #include <pqattest/attkey.h>
 #include <pqattest/certificate.h>
 #include <pqattest/pqsig.h>
+#include <pqattest/protx.h>
+#include <pqattest/protx_check.h>
 #include <pqattest/quorum.h>
+#include <primitives/transaction.h>
+#include <script/script.h>
 #include <support/allocators/secure.h>
+#include <test/util/setup_common.h>
+#include <util/chaintype.h>
 
+#include <algorithm>
 #include <array>
 #include <cassert>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -293,7 +303,7 @@ CAttestationKey ListKey(Scheme scheme, uint32_t n)
     return CAttestationKey{static_cast<uint8_t>(scheme), 0, pubkey};
 }
 
-CDeterministicMNList ListWithKeys(Scheme scheme, int masternodes)
+CDeterministicMNList ListWithKeys(Scheme scheme, int masternodes, bool both_slots = false)
 {
     CDeterministicMNList list;
     for (int i = 0; i < masternodes; ++i) {
@@ -303,6 +313,7 @@ CDeterministicMNList ListWithKeys(Scheme scheme, int masternodes)
         WriteLE32(state->keyIDOwner.begin(), i + 1);
         state->UpdateConfirmedHash(protx, (HashWriter{} << protx).GetHash());
         state->attKeys.Set(ListKey(scheme, i), 0);
+        if (both_slots) state->attKeys.Set(ListKey(scheme == Scheme::XMSS ? Scheme::MLDSA65 : Scheme::XMSS, i), 0);
         auto mn{std::make_shared<CDeterministicMN>(i)};
         mn->proTxHash = protx;
         mn->collateralOutpoint = COutPoint{protx, 0};
@@ -321,6 +332,67 @@ void StoreList(benchmark::Bench& bench, Scheme scheme, int masternodes)
         stream << list;
         assert(!stream.empty());
     });
+}
+
+/** What a node does with its pending attestation key updates when a block is connected, at
+ *  the most there can be: every slot of every masternode has a replacement by its key waiting.
+ *  No signature is verified. `indexed`: with one walk of the list for all of them, as the node
+ *  does it; otherwise with a walk for each. */
+void RecheckPending(benchmark::Bench& bench, int masternodes, bool indexed)
+{
+    const auto testing_setup{MakeNoLogFileContext<const BasicTestingSetup>(ChainType::REGTEST)};
+    const Consensus::Params& params{Params().GetConsensus()};
+    const uint256 chain_id{ChainId(params)};
+    const CDeterministicMNList list{ListWithKeys(Scheme::XMSS, masternodes, /*both_slots=*/true)};
+    std::vector<CTransactionRef> pending;
+    size_t payload_bytes{0};
+    list.ForEachMN(/*onlyValid=*/false, [&](const auto& dmn) {
+        for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
+            const CAttestationKey& current{*dmn.pdmnState->attKeys.Get(static_cast<uint8_t>(scheme))};
+            CProUpAttTx payload;
+            payload.proTxHash = dmn.proTxHash;
+            std::vector<uint8_t> pubkey{current.PubKey().begin(), current.PubKey().end()};
+            pubkey[4] ^= 0xff;
+            const int32_t start_height{scheme == Scheme::XMSS ? HEIGHT : 0};
+            if (scheme == Scheme::XMSS) {
+                const uint256 seed{XmssPublicSeed(chain_id, start_height, XmssManagementPart(pubkey))};
+                std::copy(seed.begin(), seed.end(), pubkey.begin() + xmss::OID_SIZE + xmss::HASH_SIZE);
+            }
+            payload.key = CAttestationKey{static_cast<uint8_t>(scheme), start_height, pubkey};
+            payload.vchPopSig.assign(ManagementSignatureSize(scheme), 0x44);
+            payload.authType = CProUpAttTx::AUTH_ATTESTATION_KEY;
+            payload.nAuthExpiry = HEIGHT + 100;
+            payload.authKeyId = current.GetId();
+            payload.nAuthSince = 0;
+            payload.vchAuthSig.assign(ManagementSignatureSize(scheme), 0x55);
+            CMutableTransaction mtx;
+            mtx.nVersion = 3;
+            mtx.nType = TRANSACTION_PROVIDER_UPDATE_ATTESTATION;
+            mtx.vin.emplace_back(COutPoint{dmn.proTxHash, static_cast<uint32_t>(scheme)});
+            mtx.vout.emplace_back(1, CScript{} << OP_TRUE);
+            payload.inputsHash = CalcTxInputsHash(CTransaction{mtx});
+            SetTxPayload(mtx, payload);
+            payload_bytes += mtx.vExtraPayload.size();
+            pending.push_back(MakeTransactionRef(std::move(mtx)));
+        }
+    });
+    assert(pending.size() == static_cast<size_t>(2 * masternodes));
+    const AttestationTxRules frozen{true, true};
+    bench.unit("block").epochs(5).epochIterations(1).run([&] {
+        size_t stale{0};
+        if (indexed) {
+            const PendingUpdateCheck check{list, HEIGHT, params, frozen, std::numeric_limits<int>::max()};
+            for (const auto& tx : pending)
+                stale += check.IsStale(*tx);
+        } else {
+            for (const auto& tx : pending) {
+                TxValidationState state;
+                stale += !CheckProUpAttTx(*tx, list, HEIGHT, params, frozen, state, /*check_sigs=*/false);
+            }
+        }
+        assert(stale == 0);
+    });
+    ankerl::nanobench::doNotOptimizeAway(payload_bytes);
 }
 
 void SelectFrom(benchmark::Bench& bench, int masternodes)
@@ -361,6 +433,8 @@ static void PQAttest_CertVerify_XMSS_240of400(benchmark::Bench& bench) { CertVer
 static void PQAttest_SelectQuorum_100of3000(benchmark::Bench& bench) { SelectFrom(bench, 3000); }
 static void PQAttest_StoreList_3000_MLDSA65(benchmark::Bench& bench) { StoreList(bench, Scheme::MLDSA65, 3000); }
 static void PQAttest_StoreList_3000_XMSS(benchmark::Bench& bench) { StoreList(bench, Scheme::XMSS, 3000); }
+static void PQAttest_RecheckPending_6000of3000(benchmark::Bench& bench) { RecheckPending(bench, 3000, true); }
+static void PQAttest_RecheckPending_6000of3000_Walk(benchmark::Bench& bench) { RecheckPending(bench, 3000, false); }
 
 BENCHMARK(PQAttest_MLDSA65_KeyGen, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_MLDSA65_Sign, benchmark::PriorityLevel::HIGH)
@@ -390,3 +464,5 @@ BENCHMARK(PQAttest_CertVerify_XMSS_240of400, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_SelectQuorum_100of3000, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_StoreList_3000_MLDSA65, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_StoreList_3000_XMSS, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_RecheckPending_6000of3000, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_RecheckPending_6000of3000_Walk, benchmark::PriorityLevel::LOW)

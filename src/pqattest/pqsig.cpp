@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <new>
 #include <thread>
 
 // xmss_core.h and xmss_commons.h both declare the verification functions.
@@ -212,12 +213,22 @@ bool Verify(Span<const uint8_t> pubkey, Span<const uint8_t> msg, Span<const uint
 }
 
 bool BuildTree(int height, Span<const uint8_t> seed, int threads, std::vector<uint8_t>& nodes,
-               const std::function<bool()>& interrupt)
+               const std::function<bool()>& interrupt, std::string* error)
 {
+    const auto fail = [&](const char* why) {
+        nodes.clear();
+        if (error != nullptr) *error = why;
+        return false;
+    };
     xmss_params params;
-    if (seed.size() != SEED_SIZE || !GetParams(height, params)) return false;
+    if (seed.size() != SEED_SIZE || !GetParams(height, params))
+        return fail("malformed seed or unsupported tree height");
     const uint32_t leaves{LeafCount(height)};
-    nodes.assign(NodeCount(height) * HASH_SIZE, 0);
+    try {
+        nodes.assign(NodeCount(height) * HASH_SIZE, 0);
+    } catch (const std::bad_alloc&) {
+        return fail("no memory for the tree");
+    }
     const uint8_t* sk_seed{seed.data()};
     const uint8_t* pub_seed{seed.data() + 2 * HASH_SIZE};
 
@@ -238,24 +249,63 @@ bool BuildTree(int height, Span<const uint8_t> seed, int threads, std::vector<ui
             gen_leaf_wots(&params, nodes.data() + size_t{i} * HASH_SIZE, sk_seed, pub_seed, ltree_addr, ots_addr);
         }
     };
+    // Whatever goes wrong on a worker, or in starting one, ends here as a flag: the threads that
+    // run are told to stop and are joined before anything else happens. A std::thread that is
+    // destroyed while it runs ends the process, and so does an exception that leaves a thread.
+    enum Failure : int {
+        NONE,
+        NO_THREAD,
+        NO_MEMORY,
+        OTHER
+    };
+    std::atomic<int> failure{NONE};
+    const auto failed = [&](Failure what) {
+        int none{NONE};
+        failure.compare_exchange_strong(none, what);
+        stop.store(true);
+    };
+    const auto run_worker = [&](uint32_t worker, uint32_t begin, uint32_t end) noexcept {
+        try {
+            if (g_build_tree_fault) g_build_tree_fault(worker, /*in_worker=*/true);
+            leaf_worker(begin, end);
+        } catch (const std::bad_alloc&) {
+            failed(NO_MEMORY);
+        } catch (...) {
+            failed(OTHER);
+        }
+    };
     const uint32_t worker_count{std::clamp<uint32_t>(threads < 1 ? 1 : threads, 1, std::min<uint32_t>(leaves, 64))};
     if (worker_count == 1) {
-        leaf_worker(0, leaves);
+        run_worker(0, 0, leaves);
     } else {
         std::vector<std::thread> workers;
-        const uint32_t chunk{leaves / worker_count};
-        for (uint32_t w = 0; w < worker_count; ++w) {
-            const uint32_t begin{w * chunk};
-            const uint32_t end{w + 1 == worker_count ? leaves : begin + chunk};
-            workers.emplace_back(leaf_worker, begin, end);
+        try {
+            workers.reserve(worker_count);
+            const uint32_t chunk{leaves / worker_count};
+            for (uint32_t w = 0; w < worker_count; ++w) {
+                const uint32_t begin{w * chunk};
+                const uint32_t end{w + 1 == worker_count ? leaves : begin + chunk};
+                if (g_build_tree_fault) g_build_tree_fault(w, /*in_worker=*/false);
+                workers.emplace_back(run_worker, w, begin, end);
+            }
+        } catch (const std::bad_alloc&) {
+            failed(NO_MEMORY);
+        } catch (...) {
+            // std::system_error: the process may start no more threads
+            failed(NO_THREAD);
         }
         for (auto& worker : workers)
             worker.join();
     }
-    if (stop.load()) {
-        nodes.clear();
-        return false;
+    switch (failure.load()) {
+    case NO_THREAD:
+        return fail("a worker thread could not be started");
+    case NO_MEMORY:
+        return fail("no memory for a worker");
+    case OTHER:
+        return fail("a worker failed");
     }
+    if (stop.load()) return fail("interrupted");
 
     // Inner nodes. The address holds the height of the children and the index of the parent.
     uint32_t node_addr[8] = {0};

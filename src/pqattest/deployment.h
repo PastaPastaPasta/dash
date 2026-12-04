@@ -28,7 +28,9 @@ namespace pqattest {
  *
  *  Enforcement and freeze are heights of the chain parameters, known in
  *  advance whatever miners signal. A stage that is not reached on the chain,
- *  or never will be, is NEVER. */
+ *  or never will be, is NEVER: enforcement if the activation came after it,
+ *  the freeze if the activation left less than the registration lead before
+ *  it and its contest window (PQCLParams::FreezeReachedFrom). */
 struct Stages {
     static constexpr int NEVER{std::numeric_limits<int>::max()};
     int activation{NEVER};
@@ -39,6 +41,10 @@ struct Stages {
     [[nodiscard]] bool Enforced(int height) const { return height >= enforcement; }
     [[nodiscard]] bool Frozen(int height) const { return height >= freeze; }
 };
+
+/** Whether the chain parameters let the deployment become active at all: by a configured height
+ *  or by a version bit that is scheduled. */
+[[nodiscard]] bool CanActivate(const Consensus::Params& params);
 
 /** Stage heights as seen by the block after pindexPrev. All NEVER until that
  *  block is one for which the deployment is active. */

@@ -202,6 +202,8 @@ private:
     std::map<uint256, int> m_seen GUARDED_BY(m_mutex);
     //! Objects that name a block this node does not know yet
     std::deque<Pending> m_pending GUARDED_BY(m_mutex);
+    //! For the last cycles, by cycle height: which members of the quorum this node saw attest
+    std::map<int, std::vector<bool>> m_participation GUARDED_BY(m_mutex);
     uint64_t m_equivocations GUARDED_BY(m_mutex){0};
     //! Times a certificate replaced the best one without being on its chain
     uint64_t m_displaced_locks GUARDED_BY(m_mutex){0};

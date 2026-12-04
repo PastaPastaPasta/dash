@@ -155,8 +155,8 @@ std::vector<CAttestationKeyRef> CAttestationKeySet::Refs() const
 {
     std::vector<CAttestationKeyRef> refs;
     refs.reserve(m_keys.size());
-    for (const auto& key : m_keys) {
-        refs.push_back({key->SchemeByte(), key->StartHeight(), key->GetId()});
+    for (size_t i = 0; i < m_keys.size(); ++i) {
+        refs.push_back({m_keys[i]->SchemeByte(), m_keys[i]->StartHeight(), m_keys[i]->GetId(), m_since[i]});
     }
     return refs;
 }
@@ -169,6 +169,7 @@ UniValue CAttestationKeyRef::ToJson() const
     obj.pushKV("schemeId", scheme);
     obj.pushKV("keyId", keyId.ToString());
     obj.pushKV("startHeight", startHeight);
+    obj.pushKV("registeredHeight", sinceHeight);
     return obj;
 }
 
@@ -243,7 +244,7 @@ uint256 DomainSignHash(const uint256& chain_id, std::string_view domain, const u
 bool VerifyAttestation(const CAttestationKey& key, const uint256& chain_id, int32_t height, const uint256& block_hash,
                        Span<const uint8_t> sig)
 {
-    if (!key.CoversHeights(height, height)) return false;
+    if (!key.CoversHeights(height, height) || !key.IsBoundTo(chain_id)) return false;
     const uint256 msg{AttestationHash(chain_id, height, block_hash)};
     switch (key.GetScheme()) {
     case Scheme::MLDSA65:

@@ -56,9 +56,21 @@ struct PQCLParams {
     //! empty (0: none is). Whoever changes a key that late, with whatever key, takes the seat
     //! from everybody.
     int freezeContestWindow{0};
+    //! Blocks there must be between the activation and the start of the contest window (the
+    //! freeze height, without one) for the freeze to be reached: the time operators have to
+    //! register. Activation by version bit comes when miners let it. If it came later than
+    //! this, the freeze would fix an empty or half-filled set for good, and with a contest
+    //! window it would void every slot.
+    int freezeRegistrationLead{576};
     PQQuorumParams chainlocks;
     PQQuorumParams platform;
 
+    //! Whether a deployment that became active at `activation` reaches the freeze
+    [[nodiscard]] bool FreezeReachedFrom(int activation) const
+    {
+        return freezeHeight != NEVER &&
+               int64_t{activation} <= int64_t{freezeHeight} - freezeContestWindow - freezeRegistrationLead;
+    }
     [[nodiscard]] bool IsRegistrationScheme(uint8_t value) const
     {
         return value >= 1 && value <= 8 && ((registrationSchemes >> (value - 1)) & 1) != 0;

@@ -372,6 +372,10 @@ RPCResult CProUpAttTx::GetJsonHelp(const std::string& key, bool optional)
                  "2 by the attestation key that leaves its slot"},
                 {RPCResult::Type::NUM, "authExpiry",
                  "Last block height an authorisation by an attestation key is good for (0 for the operator key)"},
+                {RPCResult::Type::STR_HEX, "authKeyId", /*optional=*/true,
+                 "authType 1 and 2: id of the attestation key that signed the authorisation"},
+                {RPCResult::Type::NUM, "authSince", /*optional=*/true,
+                 "authType 1 and 2: block height since which that key holds its slot"},
             }};
 }
 

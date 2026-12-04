@@ -19,7 +19,9 @@
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
+#include <test/util/setup_common.h>
 #include <univalue.h>
+#include <util/fs.h>
 
 #include <algorithm>
 #include <array>
@@ -108,6 +110,133 @@ const TestQuorum& GetTestQuorum()
         return test;
     }()};
     return instance;
+}
+
+/** A key of each scheme, bound to CHAIN_ID, with a signature of each kind it makes. */
+struct SignedKey {
+    CAttestationKey key;
+    int32_t height;
+    std::vector<uint8_t> attestation;
+    std::vector<uint8_t> management;
+};
+constexpr int32_t SIGNED_START{1000};
+const uint256 SIGNED_BLOCK{uint256S("51")};
+const uint256 SIGNED_MSG{uint256S("52")};
+std::array<SignedKey, 2> g_signed;
+
+void initialize_pqattest_verify()
+{
+    static const auto testing_setup = MakeNoLogFileContext<>();
+    for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
+        const size_t slot{scheme == Scheme::MLDSA65 ? 0U : 1U};
+        const std::vector<uint8_t> seed(SigningKey::SeedSize(scheme), 7);
+        std::string error;
+        const auto signer{
+            SigningKey::GenerateFromSeed(testing_setup->m_path_root / fs::u8path(strprintf("fuzz-key-%d", slot)), scheme,
+                                         /*xmss_height=*/10, {CHAIN_ID, scheme == Scheme::XMSS ? SIGNED_START : 0}, seed,
+                                         /*threads=*/1, error)};
+        assert(signer);
+        SignedKey& made{g_signed[slot]};
+        made.key = signer->Registered();
+        made.height = made.key.StartHeight() + 3;
+        const bool ok{signer->SignAttestation(made.key, made.height, SIGNED_BLOCK, made.attestation) == SignError::OK &&
+                      signer->SignManagement(SIGNED_MSG, made.management) == SignError::OK};
+        assert(ok);
+        assert(made.key.IsBoundTo(CHAIN_ID));
+    }
+}
+
+/** A real signature under a real key, with one thing changed by the input: nothing but the
+ *  untouched pair verifies. */
+void VerifyDamaged(FuzzedDataProvider& provider)
+{
+    const SignedKey& made{g_signed[provider.ConsumeBool() ? 1 : 0]};
+    const bool xmss_key{made.key.GetScheme() == Scheme::XMSS};
+    uint8_t scheme{made.key.SchemeByte()};
+    int32_t start_height{made.key.StartHeight()};
+    std::vector<uint8_t> pubkey{made.key.PubKey().begin(), made.key.PubKey().end()};
+    std::vector<uint8_t> attestation{made.attestation};
+    std::vector<uint8_t> management{made.management};
+    int32_t height{made.height};
+    uint256 block{SIGNED_BLOCK};
+    uint256 msg{SIGNED_MSG};
+    uint256 chain_id{CHAIN_ID};
+    const auto flip = [&](std::vector<uint8_t>& bytes) {
+        bytes[provider.ConsumeIntegralInRange<size_t>(0, bytes.size() - 1)] ^= provider.ConsumeIntegralInRange<uint8_t>(1, 255);
+    };
+
+    // What the change may leave valid: each signature is over its own message under its own part of the key
+    bool attestation_stands{true}, management_stands{true}, bound{true};
+    const int what{provider.ConsumeIntegralInRange<int>(0, 9)};
+    switch (what) {
+    case 0:
+        break;
+    case 1:
+        flip(attestation);
+        attestation_stands = false;
+        break;
+    case 2:
+        flip(management);
+        management_stands = false;
+        break;
+    case 3:
+        attestation.resize(provider.ConsumeIntegralInRange<size_t>(0, attestation.size() - 1));
+        management.resize(provider.ConsumeIntegralInRange<size_t>(0, management.size() - 1));
+        attestation_stands = management_stands = false;
+        break;
+    case 4:
+        height = provider.ConsumeIntegral<int32_t>();
+        attestation_stands = height == made.height;
+        break;
+    case 5:
+        block.begin()[provider.ConsumeIntegralInRange<size_t>(0, 31)] ^= 1;
+        msg.begin()[provider.ConsumeIntegralInRange<size_t>(0, 31)] ^= 1;
+        attestation_stands = management_stands = false;
+        break;
+    case 6:
+        // The chain is in the attestation's message and, for XMSS, in the key
+        chain_id.begin()[provider.ConsumeIntegralInRange<size_t>(0, 31)] ^= 1;
+        attestation_stands = false;
+        bound = !xmss_key;
+        break;
+    case 7:
+        // An XMSS key commits to its start height, and a key of the other scheme has none. The
+        // management key signs for itself: what it is good for is the caller's to bind.
+        start_height = provider.ConsumeIntegral<int32_t>();
+        if (start_height != made.key.StartHeight()) {
+            attestation_stands = bound = false;
+            management_stands = xmss_key && start_height >= 0;
+        }
+        break;
+    case 8: {
+        // One byte of the public key. An XMSS key is OID | root | SEED | management key. SEED
+        // commits to the start height and the management key, not to the tree: a key with
+        // another root or another tree height is bound and signs nothing that was signed.
+        const size_t at{provider.ConsumeIntegralInRange<size_t>(0, pubkey.size() - 1)};
+        pubkey[at] ^= provider.ConsumeIntegralInRange<uint8_t>(1, 255);
+        const bool well_formed{IsWellFormedPubKey(made.key.GetScheme(), pubkey)};
+        const bool tree{xmss_key && at < xmss::OID_SIZE + xmss::HASH_SIZE};
+        const bool management_part{xmss_key && at >= pubkey.size() - XmssManagementPart(pubkey).size()};
+        bound = well_formed && (!xmss_key || tree);
+        attestation_stands = false;
+        management_stands = well_formed && xmss_key && !management_part;
+        break;
+    }
+    default:
+        scheme = provider.ConsumeIntegral<uint8_t>();
+        if (scheme != made.key.SchemeByte()) attestation_stands = management_stands = bound = false;
+        break;
+    }
+
+    const CAttestationKey key{scheme, start_height, pubkey};
+    TouchKey(key);
+    assert(key.IsBoundTo(chain_id) == bound);
+    // An attestation verifies only under a key that is bound, whatever the signature
+    assert(VerifyAttestation(key, chain_id, height, block, attestation) == (attestation_stands && bound));
+    assert(VerifyManagement(key, msg, management) == management_stands);
+    // One kind of signature is never another: the messages are of different domains
+    assert(!VerifyAttestation(key, chain_id, height, block, management));
+    assert(!VerifyManagement(key, msg, attestation));
 }
 } // namespace
 
@@ -198,9 +327,13 @@ FUZZ_TARGET(pqattest_deserialize)
     }
 }
 
-FUZZ_TARGET(pqattest_verify)
+FUZZ_TARGET(pqattest_verify, .init = initialize_pqattest_verify)
 {
     FuzzedDataProvider provider{buffer.data(), buffer.size()};
+    if (provider.ConsumeBool()) {
+        VerifyDamaged(provider);
+        return;
+    }
     const uint256 msg{ConsumeUInt256(provider)};
     const Span<const uint8_t> msg_bytes{msg.begin(), msg.size()};
     const int32_t height{provider.ConsumeIntegral<int32_t>()};

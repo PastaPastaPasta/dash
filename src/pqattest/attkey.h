@@ -103,13 +103,16 @@ public:
 };
 
 /** What a simplified masternode list says about an attestation key: enough to select quorums and
- *  to check a key fetched separately, without carrying kilobytes of key in every list entry. */
+ *  to check a key fetched separately, without carrying kilobytes of key in every list entry.
+ *  The height since which the key holds its slot is part of it: authorisations name it, and
+ *  the freeze goes by it, so the list root has to cover it like the rest of consensus state. */
 struct CAttestationKeyRef {
     uint8_t scheme{0};
     int32_t startHeight{0};
     uint256 keyId;
+    int32_t sinceHeight{0};
 
-    SERIALIZE_METHODS(CAttestationKeyRef, obj) { READWRITE(obj.scheme, obj.startHeight, obj.keyId); }
+    SERIALIZE_METHODS(CAttestationKeyRef, obj) { READWRITE(obj.scheme, obj.startHeight, obj.keyId, obj.sinceHeight); }
 
     friend bool operator==(const CAttestationKeyRef& a, const CAttestationKeyRef& b) = default;
     [[nodiscard]] UniValue ToJson() const;
@@ -212,7 +215,11 @@ public:
                                      const uint256& msg_hash);
 
 /** Verifies an attestation of the block at `height`. For XMSS the signature
- *  must use exactly the leaf bound to that height. */
+ *  must use exactly the leaf bound to that height, and the key must be bound
+ *  to this chain and its start height (IsBoundTo): consensus only hands keys
+ *  that were checked at registration, a caller that got a key from a peer
+ *  would not, and a start height that is not the key's own moves every leaf
+ *  to another height. */
 [[nodiscard]] bool VerifyAttestation(const CAttestationKey& key, const uint256& chain_id, int32_t height,
                                      const uint256& block_hash, Span<const uint8_t> sig);
 /** Verifies a key-management signature (PopHash, RotateHash or ExitHash). An ML-DSA-65 key

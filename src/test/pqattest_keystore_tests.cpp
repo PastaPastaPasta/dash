@@ -16,12 +16,15 @@
 #include <unistd.h>
 #endif
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
 #include <memory>
+#include <new>
 #include <set>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -586,6 +589,206 @@ BOOST_AUTO_TEST_CASE(a_damaged_tree_file_costs_no_leaf)
         fs::permissions(dir, fs::perms::owner_all);
     }
 #endif
+}
+
+BOOST_AUTO_TEST_CASE(a_tree_that_cannot_be_computed_fails_its_caller_and_nothing_else)
+{
+    // Computing a tree starts threads, and a process can be out of threads, or of memory for
+    // one. Wherever that happens, to the first thread, one in the middle or the last, or inside
+    // a worker, the threads that run are joined and the caller is told: a key is not generated,
+    // a key is not loaded, a tree is not put right. The process goes on.
+    struct Fault {
+        uint32_t worker;
+        bool in_worker;
+        bool memory;
+        const char* error;
+    };
+    const auto arm = [](const Fault& fault) {
+        xmss::g_build_tree_fault = [fault](uint32_t worker, bool in_worker) {
+            if (worker != fault.worker || in_worker != fault.in_worker) return;
+            if (fault.memory) throw std::bad_alloc();
+            throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+        };
+    };
+    struct Disarm {
+        ~Disarm() { xmss::g_build_tree_fault = nullptr; }
+    } disarm;
+    constexpr int THREADS{4};
+    const std::vector<Fault> faults{
+        {0, false, false, "a worker thread could not be started"},
+        {1, false, false, "a worker thread could not be started"},
+        {THREADS - 1, false, false, "a worker thread could not be started"},
+        {2, false, true, "no memory for a worker"},
+        {0, true, true, "no memory for a worker"},
+        {THREADS - 1, true, true, "no memory for a worker"},
+        {1, true, false, "a worker failed"},
+    };
+
+    const std::vector<uint8_t> seed(xmss::SEED_SIZE, 7);
+    std::vector<uint8_t> good;
+    BOOST_REQUIRE(xmss::BuildTree(HEIGHT, seed, THREADS, good));
+    for (const Fault& fault : faults) {
+        arm(fault);
+        std::vector<uint8_t> nodes(3, 1);
+        std::string error;
+        BOOST_CHECK(!xmss::BuildTree(HEIGHT, seed, THREADS, nodes, {}, &error));
+        BOOST_CHECK(nodes.empty());
+        BOOST_CHECK_EQUAL(error, fault.error);
+    }
+    {
+        // One thread is the caller's own
+        arm({0, true, true, ""});
+        std::vector<uint8_t> nodes;
+        std::string error;
+        BOOST_CHECK(!xmss::BuildTree(HEIGHT, seed, /*threads=*/1, nodes, {}, &error));
+        BOOST_CHECK_EQUAL(error, "no memory for a worker");
+        xmss::g_build_tree_fault = nullptr;
+        BOOST_CHECK(xmss::BuildTree(HEIGHT, seed, THREADS, nodes) && nodes == good);
+    }
+
+    // A key that is being generated: nothing is left behind
+    const fs::path root{m_args.GetDataDirBase() / "thread-faults"};
+    const SecureVector key_seed(SigningKey::SeedSize(Scheme::XMSS), 3);
+    for (const Fault& fault : faults) {
+        arm(fault);
+        std::string error;
+        BOOST_CHECK(!SigningKey::GenerateFromSeed(root / "new", Scheme::XMSS, HEIGHT, Binding(Scheme::XMSS), key_seed,
+                                                  THREADS, error));
+        BOOST_CHECK_EQUAL(error, std::string{"XMSS tree not computed: "} + fault.error);
+        BOOST_CHECK(!fs::exists(root / "new"));
+    }
+    xmss::g_build_tree_fault = nullptr;
+
+    // A key that is being loaded and whose tree file is gone: the key's files are as good as
+    // they were, and the failure says that it is not of them
+    KeyStore store{root / "keys", CHAIN_ID};
+    uint256 id;
+    {
+        std::string error;
+        const auto key{store.Generate(Scheme::XMSS, HEIGHT, START, THREADS, error)};
+        BOOST_REQUIRE_MESSAGE(key, error);
+        id = key->GetId();
+    }
+    const fs::path key_dir{root / "keys" / fs::u8path(id.ToString())};
+    for (const Fault& fault : faults) {
+        fs::remove(key_dir / "tree.dat");
+        arm(fault);
+        std::string error;
+        bool environment{false};
+        BOOST_CHECK(!SigningKey::Load(key_dir, CHAIN_ID, THREADS, error, &environment));
+        BOOST_CHECK(environment);
+        BOOST_CHECK(error.find(fault.error) != std::string::npos);
+        KeyStore reopened{root / "keys", CHAIN_ID};
+        std::vector<std::string> environment_failures;
+        BOOST_CHECK(reopened.LoadAll(THREADS, &environment_failures).empty());
+        BOOST_CHECK_EQUAL(environment_failures.size(), 1U);
+        BOOST_CHECK(reopened.All().empty());
+    }
+    xmss::g_build_tree_fault = nullptr;
+    {
+        // What is wrong with a key's files is not a failure of that kind
+        const fs::path copy{root / "keys" / "not-its-name"};
+        fs::create_directories(copy);
+        fs::copy_file(key_dir / "key.dat", copy / "key.dat", fs::copy_options::none);
+        KeyStore reopened{root / "keys", CHAIN_ID};
+        std::vector<std::string> environment_failures;
+        BOOST_CHECK_EQUAL(reopened.LoadAll(THREADS, &environment_failures).size(), 1U);
+        BOOST_CHECK(environment_failures.empty());
+        BOOST_CHECK_EQUAL(reopened.All().size(), 1U);
+        fs::remove_all(copy);
+    }
+
+    // A tree that is computed again while the key is in use: the rebuild fails, the key is
+    // off until restart, and the height that was put on record signs after it
+    const uint32_t rebuild_threads{static_cast<uint32_t>(DefaultKeyThreads())};
+    std::vector<Fault> rebuild_faults{{0, true, true, ""}};
+    if (rebuild_threads > 1) {
+        rebuild_faults.push_back({0, false, false, ""});
+        rebuild_faults.push_back({rebuild_threads / 2, false, false, ""});
+        rebuild_faults.push_back({rebuild_threads - 1, false, false, ""});
+        rebuild_faults.push_back({rebuild_threads - 1, true, true, ""});
+    }
+    int32_t height{START + 10};
+    for (const Fault& fault : rebuild_faults) {
+        auto key{LoadKey(key_dir)};
+        key->SetFloor(0);
+        const CAttestationKey registered{key->Registered()};
+        {
+            // The node next to the leaf is on the leaf's path to the root
+            std::FILE* file{fsbridge::fopen(key_dir / "tree.dat", "rb+")};
+            BOOST_REQUIRE(file != nullptr);
+            const long offset{long{(height - START) ^ 1} * 32};
+            BOOST_REQUIRE_EQUAL(std::fseek(file, offset, SEEK_SET), 0);
+            const int byte{std::fgetc(file)};
+            BOOST_REQUIRE_EQUAL(std::fseek(file, offset, SEEK_SET), 0);
+            std::fputc(byte ^ 0x01, file);
+            std::fclose(file);
+        }
+        arm(fault);
+        BOOST_CHECK_EQUAL(Sign(*key, registered, height, 7), "the XMSS tree cache is being computed again");
+        for (int i = 0; i < 1200 && key->GetInfo().tree == "rebuilding"; ++i)
+            std::this_thread::sleep_for(std::chrono::milliseconds{50});
+        BOOST_CHECK_EQUAL(key->GetInfo().tree, "failed");
+        BOOST_CHECK_EQUAL(Sign(*key, registered, height, 7),
+                          "the XMSS tree cache could not be computed again; restart the node");
+        xmss::g_build_tree_fault = nullptr;
+        key.reset();
+        key = LoadKey(key_dir);
+        key->SetFloor(START + 500);
+        std::vector<uint8_t> sig;
+        BOOST_CHECK_EQUAL(Sign(*key, registered, height, 7, &sig), "ok");
+        BOOST_CHECK_EQUAL(*xmss::LeafIndex(sig), static_cast<uint32_t>(height - START));
+        height += 10;
+    }
+}
+
+BOOST_AUTO_TEST_CASE(an_attestation_verifies_only_under_a_bound_key)
+{
+    // Consensus hands VerifyAttestation keys that were checked when they were registered.
+    // Whoever takes a key from a peer has only its id to check it by, and the id does not
+    // cover the start height: the same public key with another start height moves every leaf
+    // to another block height. A leaf that was used twice can be forged with; under such a
+    // key the forgery would be a vote at a height of the forger's choosing.
+    const fs::path dir{m_args.GetDataDirBase() / "unbound"};
+    const SecureVector seed(SigningKey::SeedSize(Scheme::XMSS), 9);
+    std::string error;
+    const auto key{SigningKey::GenerateFromSeed(dir, Scheme::XMSS, HEIGHT, Binding(Scheme::XMSS), seed, 2, error)};
+    BOOST_REQUIRE_MESSAGE(key, error);
+    const CAttestationKey registered{key->Registered()};
+
+    // What a forger with leaf 40 can make: a signature by that leaf of any message. Here it is
+    // made with the seed.
+    std::vector<uint8_t> xmss_seed(seed.begin(), seed.begin() + 2 * xmss::HASH_SIZE);
+    const auto pub_seed{XmssAttestationPart(key->PubKey()).subspan(xmss::OID_SIZE + xmss::HASH_SIZE)};
+    xmss_seed.insert(xmss_seed.end(), pub_seed.begin(), pub_seed.end());
+    std::vector<uint8_t> nodes;
+    BOOST_REQUIRE(xmss::BuildTree(HEIGHT, xmss_seed, 2, nodes));
+    const xmss::NodeReader reader{[&](int level, uint32_t index, Span<uint8_t> out) {
+        const uint8_t* const node{nodes.data() + xmss::NodeOffset(HEIGHT, level, index) * xmss::HASH_SIZE};
+        std::copy(node, node + xmss::HASH_SIZE, out.begin());
+        return true;
+    }};
+    const auto forge = [&](uint32_t leaf, int32_t height) {
+        const uint256 msg{AttestationHash(CHAIN_ID, height, BlockHash(1))};
+        std::vector<uint8_t> sig;
+        BOOST_REQUIRE(xmss::Sign(HEIGHT, xmss_seed, reader, leaf, Span<const uint8_t>{msg.begin(), msg.size()}, sig));
+        return sig;
+    };
+    // Under the key as it is registered, leaf 40 is height START + 40 and no other
+    BOOST_CHECK(VerifyAttestation(registered, CHAIN_ID, START + 40, BlockHash(1), forge(40, START + 40)));
+    BOOST_CHECK(!VerifyAttestation(registered, CHAIN_ID, START + 41, BlockHash(1), forge(40, START + 41)));
+    // The same public key and id, said to start a thousand blocks later
+    const CAttestationKey shifted{Shifted(*key, START + 1000)};
+    BOOST_CHECK(shifted.GetId() == registered.GetId());
+    BOOST_CHECK(shifted.IsWellFormed() && !shifted.IsBoundTo(CHAIN_ID));
+    BOOST_CHECK(!VerifyAttestation(shifted, CHAIN_ID, START + 1040, BlockHash(1), forge(40, START + 1040)));
+    // Nor under the key as it is, on another chain
+    BOOST_CHECK(!VerifyAttestation(registered, OTHER_CHAIN_ID, START + 40, BlockHash(1), [&] {
+        const uint256 msg{AttestationHash(OTHER_CHAIN_ID, START + 40, BlockHash(1))};
+        std::vector<uint8_t> sig;
+        BOOST_REQUIRE(xmss::Sign(HEIGHT, xmss_seed, reader, 40, Span<const uint8_t>{msg.begin(), msg.size()}, sig));
+        return sig;
+    }()));
 }
 
 #ifndef WIN32

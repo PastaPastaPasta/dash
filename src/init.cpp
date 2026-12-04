@@ -853,6 +853,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
 
     SetupChainParamsOptions(argsman);
 
+    argsman.AddArg("-pqclfloorpeers=<n>", strprintf("Masternodes: after a restart, attest again only once this many outbound peers have announced this node's chain tip; 0 does not ask (default: %d, 1 on regtest)", pqattest::DEFAULT_FLOOR_PEERS), ArgsManager::ALLOW_ANY, OptionsCategory::MASTERNODE);
     argsman.AddArg("-pqclkeepcerts=<n>", strprintf("Number of ChainLock certificates kept on disk below the best one; 0 keeps all (default: %d)", pqattest::DEFAULT_KEEP_CERTIFICATES), ArgsManager::ALLOW_ANY, OptionsCategory::MASTERNODE);
     argsman.AddArg("-llmq-data-recovery=<n>", strprintf("Enable automated quorum data recovery (default: %u)", llmq::DEFAULT_ENABLE_QUORUM_DATA_RECOVERY), ArgsManager::ALLOW_ANY, OptionsCategory::MASTERNODE);
     argsman.AddArg("-llmq-qvvec-sync=<quorum_name>:<mode>", strprintf("Defines from which LLMQ type the masternode should sync quorum verification vectors. Can be used multiple times with different LLMQ types. <mode>: %d (sync always from all quorums of the type defined by <quorum_name>), %d (sync from all quorums of the type defined by <quorum_name> if a member of any of the quorums)", (int32_t)llmq::QvvecSyncMode::Always, (int32_t)llmq::QvvecSyncMode::OnlyIfTypeMember), ArgsManager::ALLOW_ANY, OptionsCategory::MASTERNODE);
@@ -2215,8 +2216,16 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     node.pqcl_keystore = std::make_unique<pqattest::KeyStore>(args.GetDataDirNet() / "pqcl" / "keys",
                                                               pqattest::ChainId(chainman.GetConsensus()));
     node.pqcl_manager->SetKeyStore(node.pqcl_keystore.get());
-    for (const std::string& key_error : node.pqcl_keystore->LoadAll(pqattest::DefaultKeyThreads())) {
-        InitWarning(strprintf(_("Attestation key not loaded: %s"), key_error));
+    {
+        // A key whose files are not fit to be loaded is left out and the operator told. A key
+        // that could not be loaded for want of a thread, memory or disk is a failed start.
+        std::vector<std::string> environment_failures;
+        for (const std::string& key_error : node.pqcl_keystore->LoadAll(pqattest::DefaultKeyThreads(), &environment_failures)) {
+            InitWarning(strprintf(_("Attestation key not loaded: %s"), key_error));
+        }
+        if (!environment_failures.empty()) {
+            return InitError(strprintf(_("Attestation key not loaded: %s"), environment_failures.front()));
+        }
     }
 
     auto gov_collateral_index{
@@ -2258,7 +2267,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                                                           *chainman.ActiveEvo().qman, *chainman.ActiveEvo().qsnapman, *node.llmq_ctx->sigman,
                                                           *node.mn_sync, operator_sk, dash_db_params, quorums_watch);
         RegisterValidationInterface(node.active_ctx.get());
-        node.pqcl_signer = std::make_unique<pqattest::Signer>(chainman, *node.active_ctx->nodeman, *node.pqcl_manager, *node.pqcl_keystore);
+        node.pqcl_signer = std::make_unique<pqattest::Signer>(
+            chainman, *node.active_ctx->nodeman, *node.pqcl_manager, *node.pqcl_keystore,
+            static_cast<int>(args.GetIntArg("-pqclfloorpeers", chainparams.IsMockableChain() ? 1 : pqattest::DEFAULT_FLOOR_PEERS)));
         node.active_ctx->SetAttestationSigner(node.pqcl_signer.get());
     } else if (quorums_watch) {
         node.observer_ctx = std::make_unique<llmq::ObserverContext>(*chainman.ActiveEvo().dmnman, *chainman.ActiveEvo().qman, *chainman.ActiveEvo().qsnapman,
@@ -2370,6 +2381,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             node.pqcl_signer->SetRelay([handler = net_pqcl.get()](MessageProcessingResult&& result) {
                 handler->PostProcess(/*from=*/-1, std::move(result));
             });
+            node.pqcl_signer->SetPeerCount([peerman = node.peerman.get()](const CBlockIndex& tip, int depth) {
+                return peerman->CountOutboundPeersAtTip(tip, depth);
+            });
+            node.scheduler->scheduleEvery([signer = node.pqcl_signer.get()] { signer->Heartbeat(); },
+                                          pqattest::HEARTBEAT_INTERVAL);
         }
         node.peerman->AddExtraHandler(std::move(net_pqcl));
     }

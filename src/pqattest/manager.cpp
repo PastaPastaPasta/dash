@@ -11,6 +11,7 @@
 #include <chainparams.h>
 #include <dbwrapper.h>
 #include <evo/deterministicmns.h>
+#include <hash.h>
 #include <kernel/notifications_interface.h>
 #include <logging.h>
 #include <node/blockstorage.h>
@@ -30,6 +31,21 @@ namespace {
 constexpr uint8_t DB_CERT{'c'};
 constexpr uint8_t DB_BEST{'b'};
 constexpr uint8_t DB_PRUNED_BELOW{'p'};
+constexpr uint8_t DB_RULES{'r'};
+
+//! Cycles for which Manager::GetInfo() says how many members were seen attesting
+constexpr size_t PARTICIPATION_CYCLES{8};
+
+/** What decides whether a certificate is valid, apart from the chain: a stored certificate
+ *  was verified under these and is the lock only under these. A devnet or regtest node can be
+ *  started again with others. */
+uint256 CertificateRules(const uint256& chain_id, const Consensus::PQCLParams& params)
+{
+    return (HashWriter{} << std::string_view{"DashPQCL/certdb/v1"} << chain_id << params.scheme
+                         << static_cast<uint8_t>(params.chainlocks.type) << params.chainlocks.size
+                         << params.chainlocks.threshold << params.chainlocks.cycleLength << params.chainlocks.evoOnly)
+        .GetHash();
+}
 
 //! An attestation this far above the tip names a block we cannot have: dropped unprocessed
 constexpr int MAX_HEIGHT_AHEAD{3};
@@ -136,9 +152,22 @@ void Manager::Start()
         int32_t best_height{-1};
         CChainLockCert cert;
         CDBWrapper* const db{OpenDb(/*create=*/false)};
-        if (db == nullptr || !db->Read(DB_BEST, best_height) || !db->Read(std::make_pair(DB_CERT, best_height), cert)) {
+        if (db == nullptr) return;
+        // Certificates are loaded as verified. They were, under the rules this database was
+        // written under: under other rules they are not this chain's, and none is taken over.
+        uint256 rules;
+        if (!db->Read(DB_RULES, rules) || rules != CertificateRules(m_chain_id, m_chainman.GetConsensus().pqcl)) {
+            LogPrintf("pqattest::Manager::%s -- the stored certificates were verified under other parameters of the "
+                      "deployment, or by a build that kept no record of them, and are discarded\n",
+                      __func__);
+            m_db.reset();
+            if (!m_options.memory_only) {
+                std::error_code ec;
+                fs::remove_all(m_options.db_path, ec);
+            }
             return;
         }
+        if (!db->Read(DB_BEST, best_height) || !db->Read(std::make_pair(DB_CERT, best_height), cert)) return;
         best = std::make_shared<const CChainLockCert>(std::move(cert));
     }
     // What is on disk was verified when it was stored. Its block may be one this node was still
@@ -229,6 +258,7 @@ void Manager::WriteCertificate(const CChainLockCert& cert)
         CDBBatch batch{*db};
         batch.Write(std::make_pair(DB_CERT, cert.nHeight), cert);
         batch.Write(DB_BEST, cert.nHeight);
+        batch.Write(DB_RULES, CertificateRules(m_chain_id, m_chainman.GetConsensus().pqcl));
         if (m_keep_certificates > 0) {
             // Nothing is stored below the first certificate this database gets.
             int32_t pruned_below{cert.nHeight};
@@ -329,6 +359,14 @@ MessageProcessingResult Manager::ProcessAttestation(NodeId from, const CAttestat
         }
         AttestationSet& set{m_sets[BlockKey{attestation.nHeight, attestation.blockHash}]};
         if (!set.quorum) set.quorum = quorum;
+        // Who of a cycle's quorum was seen attesting at all. Attestations of a block are not
+        // taken any more once it has its certificate, so a member is missed in one block and
+        // not in a cycle of them unless it does not attest.
+        auto& seen_members{m_participation[quorum->cycleHeight]};
+        if (seen_members.empty()) seen_members.assign(quorum->members.size(), false);
+        seen_members[member] = true;
+        while (m_participation.size() > PARTICIPATION_CYCLES)
+            m_participation.erase(m_participation.begin());
         if (!set.sigs.emplace(member, attestation.vchSig).second) return ret;
         m_attestations.emplace(hash, attestation);
         if (!set.certified && set.sigs.size() >= static_cast<size_t>(quorum->params.threshold) &&
@@ -638,6 +676,15 @@ UniValue Manager::GetInfo() const
     obj.pushKV("pending", static_cast<uint64_t>(m_pending.size()));
     obj.pushKV("equivocations", m_equivocations);
     obj.pushKV("displacedLocks", m_displaced_locks);
+    UniValue participation{UniValue::VARR};
+    for (const auto& [cycle_height, seen_members] : m_participation) {
+        UniValue cycle{UniValue::VOBJ};
+        cycle.pushKV("cycleHeight", cycle_height);
+        cycle.pushKV("members", static_cast<uint64_t>(seen_members.size()));
+        cycle.pushKV("attested", static_cast<uint64_t>(std::ranges::count(seen_members, true)));
+        participation.push_back(cycle);
+    }
+    obj.pushKV("participation", participation);
     return obj;
 }
 
