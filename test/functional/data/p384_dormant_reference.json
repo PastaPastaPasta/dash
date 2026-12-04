@@ -1,4 +1,163 @@
 {
+ "heavy": {
+  "ChainLock": {
+   "connected": true,
+   "counted": "*other*",
+   "score": 0
+  },
+  "DKG complaint": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "DKG contribution": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "DKG justification": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "DKG premature commitment": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "InstantSend lock version 2": {
+   "connected": true,
+   "counted": "isdlock",
+   "score": 0
+  },
+  "block: EHF signal version 2": {
+   "block": "absent",
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "block: P-384 key (type 18)": {
+   "block": "absent",
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "block: asset unlock version 3": {
+   "block": "absent",
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "block: coinbase version 5 with a certificate": {
+   "block": "absent",
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "block: commitment version 5": {
+   "block": "absent",
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "commitment version 5": {
+   "connected": true,
+   "counted": "qfcommit",
+   "score": 0
+  },
+  "masternode authentication": {
+   "connected": true,
+   "counted": "*other*",
+   "score": 0
+  },
+  "quorum data": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "quorum data request": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "recovered signature": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "session of a P-384 quorum": {
+   "connected": true,
+   "counted": "qsigsesann",
+   "score": 0
+  },
+  "share inventory": {
+   "connected": true,
+   "counted": "qsigsinv",
+   "score": 0
+  },
+  "share request": {
+   "connected": true,
+   "counted": "qgetsigs",
+   "score": 0
+  },
+  "shares": {
+   "connected": true,
+   "counted": "qsigshare",
+   "score": 0
+  },
+  "shares of a session": {
+   "connected": true,
+   "counted": "*other*",
+   "score": 0
+  },
+  "transaction: EHF signal version 2": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "transaction: P-384 key (type 18)": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "transaction: asset unlock version 3": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  },
+  "transaction: commitment version 5": {
+   "connected": false,
+   "counted": null,
+   "score": 100
+  }
+ },
+ "instructions": {
+  "ChainLock": 1825266,
+  "DKG complaint": 959497,
+  "DKG contribution": 992074,
+  "DKG justification": 984603,
+  "DKG premature commitment": 975123,
+  "InstantSend lock version 2": 1557117,
+  "block: EHF signal version 2": 1572446,
+  "block: P-384 key (type 18)": 1433223,
+  "block: asset unlock version 3": 1551259,
+  "block: coinbase version 5 with a certificate": 1792400,
+  "block: commitment version 5": 1724370,
+  "commitment version 5": 4622021,
+  "masternode authentication": 1792740,
+  "quorum data": 999026,
+  "quorum data request": 975531,
+  "recovered signature": 220978,
+  "session of a P-384 quorum": 1463427,
+  "share inventory": 1445455,
+  "share request": 1450714,
+  "shares": 1461670,
+  "shares of a session": 1826572,
+  "transaction: EHF signal version 2": 496946,
+  "transaction: P-384 key (type 18)": 381560,
+  "transaction: asset unlock version 3": 504184,
+  "transaction: commitment version 5": 601243
+ },
  "inventory": {
   "1": {
    "blocksonly": {

@@ -123,7 +123,8 @@ class LLMQP384AssetUnlockTest(AssetLocksMixin, DashTestFramework):
         assert_equal(self.get_credit_pool_balance(), 20 * COIN)
         self.mine_quorum_2_nodes()
         early, _ = self.create_unlock_v3(301, pubkey, SCHEME_P384, LLMQ_TEST_PLATFORM, proof=b'\x00' * 100)
-        self.assert_rejected(early, 'bad-assetunlocktx-version')
+        # (the answer of a node without the deployment: the form is not known until the deployment is active)
+        self.assert_rejected(early, 'bad-assetunlocktx-payload')
 
         self.activate_by_name('p384tvrf', ACTIVATION_HEIGHT)
         self.register_p384_keys()

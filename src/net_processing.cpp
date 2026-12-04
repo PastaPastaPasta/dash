@@ -6074,6 +6074,11 @@ bool PeerManagerImpl::MaybeDiscourageAndDisconnect(CNode& pnode, Peer& peer)
 
 bool PeerManagerImpl::ProcessMessages(CNode* pfrom, std::atomic<bool>& interruptMsgProc)
 {
+    // (dormancy) While the deployment is not active at the tip, a peer is answered as on a network
+    // where it cannot activate: what it asks for, what it sends and what was kept of its
+    // transactions is read and judged without any P-384 form.
+    const Consensus::P384FormsScope forms{Consensus::g_p384_active_at_tip};
+
     AssertLockHeld(g_msgproc_mutex);
 
     PeerRef peer = GetPeerRef(pfrom->GetId());
@@ -6126,6 +6131,24 @@ bool PeerManagerImpl::ProcessMessages(CNode* pfrom, std::atomic<bool>& interrupt
     }
 
     try {
+        // A block is read, like it is validated, as a block of its own place in the chain. A block
+        // and a compact block start with their header, which names the parent after the four
+        // bytes of the version; the transactions of a compact block follow the block they name.
+        bool forms_known{Consensus::g_p384_active_at_tip};
+        if (const bool by_parent{msg.m_type == NetMsgType::BLOCK || msg.m_type == NetMsgType::CMPCTBLOCK};
+            by_parent || msg.m_type == NetMsgType::BLOCKTXN) {
+            const size_t offset{by_parent ? 4U : 0U};
+            uint256 hash;
+            if (msg.m_recv.size() >= offset + hash.size()) {
+                std::memcpy(hash.begin(), msg.m_recv.data() + offset, hash.size());
+                if (!by_parent) {
+                    const CBlockIndex* const pindex{WITH_LOCK(::cs_main, return m_chainman.m_blockman.LookupBlockIndex(hash))};
+                    hash = pindex != nullptr && pindex->pprev != nullptr ? pindex->pprev->GetBlockHash() : uint256{};
+                }
+                forms_known = llmq::IsP384ActiveForBlockAfter(hash, m_chainman);
+            }
+        }
+        const Consensus::P384FormsScope message_forms{forms_known};
         ProcessMessage(*pfrom, msg.m_type, msg.m_recv, msg.m_time, interruptMsgProc);
         if (interruptMsgProc) return false;
         {

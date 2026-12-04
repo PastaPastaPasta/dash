@@ -275,7 +275,7 @@ bool CSigSharesManager::ProcessMessageSigSesAnn(const CNode& pfrom, const CSigSe
 {
     auto llmqType = ann.getLlmqType();
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
-    if (!llmq_params_opt.has_value()) {
+    if (!llmq_params_opt.has_value() || Consensus::IsHiddenFromPeers(llmqType)) {
         return false;
     }
     if (ann.getSessionId() == UNINITIALIZED_SESSION_ID || ann.getQuorumHash().IsNull() || ann.getId().IsNull() || ann.getMsgHash().IsNull()) {
@@ -424,6 +424,10 @@ bool CSigSharesManager::ProcessMessageBatchedSigShares(const CNode& pfrom, const
     if (!PreVerifySigShareQuorum(m_mn_activeman, qman, sessionInfo.quorum, sessionInfo.llmqType)) {
         return true;
     }
+    if (sessionInfo.quorum->IsP384() && !sessionInfo.quorum->IsMember(pfrom.GetVerifiedProRegTxHash())) {
+        LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- P-384 shares from a masternode that is no member of the quorum\n", __func__);
+        return false; // ban node
+    }
 
     if (!PreVerifyBatchedSigShares(sessionInfo, batchedSigShares)) {
         return false; // ban node
@@ -478,7 +482,7 @@ bool CSigSharesManager::ProcessMessageBatchedSigShares(const CNode& pfrom, const
     return true;
 }
 
-bool CSigSharesManager::ProcessMessageSigShare(NodeId fromId, const CSigShare& sigShare)
+bool CSigSharesManager::ProcessMessageSigShare(NodeId fromId, const CSigShare& sigShare, const uint256& sender)
 {
     if (!IsQuorumActive(sigShare.getLlmqType(), qman, sigShare.getQuorumHash())) {
         return true;
@@ -492,6 +496,10 @@ bool CSigSharesManager::ProcessMessageSigShare(NodeId fromId, const CSigShare& s
         return true;
     }
 
+    if (quorum->IsP384() && !quorum->IsMember(sender)) {
+        LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- P-384 share from a masternode that is no member of the quorum\n", __func__);
+        return false;
+    }
     if (sigShare.getQuorumMember() >= quorum->members.size()) {
         LogPrint(BCLog::LLMQ_SIGS, "CSigSharesManager::%s -- quorumMember out of bounds\n", __func__);
         return false;

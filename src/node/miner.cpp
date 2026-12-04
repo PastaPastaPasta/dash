@@ -267,6 +267,8 @@ std::unique_ptr<CBlockTemplate> BlockAssembler::CreateNewBlock(const CScript& sc
     LOCK(::cs_main);
     CBlockIndex* pindexPrev = m_chainstate.m_chain.Tip();
     assert(pindexPrev != nullptr);
+    // (dormancy) a block the deployment is not active for is made as where it cannot activate
+    const Consensus::P384FormsScope forms{llmq::IsP384DeploymentActive(pindexPrev, m_chainstate.m_chainman)};
     if (!m_chainlocks.CanBuildOn(*pindexPrev)) {
         throw std::runtime_error(strprintf("%s: a block on %s would conflict with %s", __func__,
                                            pindexPrev->GetBlockHash().ToString(),

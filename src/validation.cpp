@@ -1404,6 +1404,8 @@ MempoolAcceptResult MemPoolAccept::AcceptSingleTransaction(const CTransactionRef
 {
     auto start = Now<SteadyMilliseconds>();
     AssertLockHeld(cs_main);
+    // (dormancy) a transaction for the mempool is judged by the rules of the block after the tip
+    const Consensus::P384FormsScope forms{Consensus::g_p384_active_at_tip};
     LOCK(m_pool.cs); // mempool "read lock" (held through GetMainSignals().TransactionAddedToMempool())
 
     if (auto refresh_result = TryAssetUnlockRefresh(ptx, args)) return *refresh_result;
@@ -1457,6 +1459,7 @@ static bool CheckPackageWithAssetUnlocks(const Package& package, PackageValidati
 PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(const std::vector<CTransactionRef>& txns, ATMPArgs& args)
 {
     AssertLockHeld(cs_main);
+    const Consensus::P384FormsScope forms{Consensus::g_p384_active_at_tip};
 
     // These context-free package limits can be done before taking the mempool lock.
     PackageValidationState package_state;
@@ -1547,6 +1550,7 @@ PackageMempoolAcceptResult MemPoolAccept::AcceptMultipleTransactions(const std::
 PackageMempoolAcceptResult MemPoolAccept::AcceptPackage(const Package& package, ATMPArgs& args)
 {
     AssertLockHeld(cs_main);
+    const Consensus::P384FormsScope forms{Consensus::g_p384_active_at_tip};
     // Used if returning a PackageMempoolAcceptResult directly from this function.
     PackageValidationState package_state_quit_early;
 
@@ -2303,6 +2307,8 @@ int ApplyTxInUndo(Coin&& undo, CCoinsViewCache& view, const COutPoint& out)
 DisconnectResult Chainstate::DisconnectBlock(const CBlock& block, const CBlockIndex* pindex, CCoinsViewCache& view)
 {
     AssertLockHeld(cs_main);
+    // (dormancy) undone as it was connected
+    const Consensus::P384FormsScope forms{llmq::IsP384DeploymentActive(pindex->pprev, m_chainman)};
     bool fDIP0003Active = DeploymentActiveAt(*pindex, m_chainman.GetConsensus(), Consensus::DEPLOYMENT_DIP0003);
     if (fDIP0003Active && !m_evoDb.VerifyBestBlock(pindex->GetBlockHash())) {
         // Nodes that upgraded after DIP3 activation will have to reindex to ensure evodb consistency
@@ -2654,6 +2660,8 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
     AssertLockHeld(cs_main);
     assert(pindex);
+    // (dormancy) a block the deployment is not active for is validated as where it cannot activate
+    const Consensus::P384FormsScope forms{llmq::IsP384DeploymentActive(pindex->pprev, m_chainman)};
 
     uint256 block_hash{block.GetHash()};
     assert(*pindex->phashBlock == block_hash);
@@ -3342,6 +3350,8 @@ void Chainstate::UpdateTip(const CBlockIndex* pindexNew)
         return;
     }
 
+    Consensus::g_p384_active_at_tip = llmq::IsP384DeploymentActive(pindexNew, m_chainman);
+
     // New best block
     if (m_mempool) {
         m_mempool->AddTransactionsUpdated(1);
@@ -3893,6 +3903,9 @@ static void LimitValidationInterfaceQueue() LOCKS_EXCLUDED(cs_main) {
 bool Chainstate::ActivateBestChain(BlockValidationState& state, std::shared_ptr<const CBlock> pblock)
 {
     AssertLockNotHeld(m_chainstate_mutex);
+    // Whatever the caller was deciding about: each block that is connected or disconnected here
+    // opens its own scope, and what happens between two of them is about no block
+    const Consensus::P384FormsScope forms{true};
 
     // Note that while we're often called here from ProcessNewBlock, this is
     // far from a guarantee. Things in the P2P/RPC will often end up calling
@@ -4961,6 +4974,8 @@ bool ChainstateManager::AcceptBlock(const std::shared_ptr<const CBlock>& pblock,
 
     if (!accepted_header)
         return false;
+    // (dormancy) checked as a block of its own place in the chain
+    const Consensus::P384FormsScope forms{llmq::IsP384DeploymentActive(pindex->pprev, *this)};
 
     // Check all requested blocks that we do not already have for validity and
     // save them to disk. Skip processing of unrequested blocks as an anti-DoS
@@ -5058,6 +5073,11 @@ bool ChainstateManager::ProcessNewBlock(const std::shared_ptr<const CBlock>& blo
         // CheckBlock() does not support multi-threaded block validation because CBlock::fChecked can cause data race.
         // Therefore, the following critical section must include the CheckBlock() call as well.
         LOCK(cs_main);
+        // (dormancy) The block is checked as a block of its own place in the chain. Its parent
+        // may not be known, and then the block is not accepted whatever the check says.
+        const CBlockIndex* const prev{m_blockman.LookupBlockIndex(block->hashPrevBlock)};
+        const Consensus::P384FormsScope forms{prev != nullptr ? llmq::IsP384DeploymentActive(prev, *this)
+                                                              : Consensus::g_p384_active_at_tip.load()};
 
         // Skipping AcceptBlock() for CheckBlock() failures means that we will never mark a block as invalid if
         // CheckBlock() fails.  This is protective against consensus failure if there are any unknown forms of block
@@ -5114,6 +5134,7 @@ bool TestBlockValidity(BlockValidationState& state,
 try {
     AssertLockHeld(cs_main);
     assert(pindexPrev && pindexPrev == chainstate.m_chain.Tip());
+    const Consensus::P384FormsScope forms{llmq::IsP384DeploymentActive(pindexPrev, chainstate.m_chainman)};
 
     uint256 hash = block.GetHash();
     if (chainlocks.HasConflictingChainLock(pindexPrev->nHeight + 1, hash)) {
@@ -5353,6 +5374,7 @@ VerifyDBResult CVerifyDB::VerifyDB(
 bool Chainstate::RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& inputs)
 {
     AssertLockHeld(cs_main);
+    const Consensus::P384FormsScope forms{llmq::IsP384DeploymentActive(pindex->pprev, m_chainman)};
 
     // TODO: merge with ConnectBlock
     CBlock block;

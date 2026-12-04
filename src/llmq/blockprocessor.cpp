@@ -113,7 +113,7 @@ MessageProcessingResult CQuorumBlockProcessor::ProcessMessage(const CNode& peer,
     }
 
     const auto& llmq_params_opt = m_chainman.GetParams().GetLLMQ(qc.llmqType);
-    if (!llmq_params_opt.has_value()) {
+    if (!llmq_params_opt.has_value() || Consensus::IsHiddenFromPeers(qc.llmqType)) {
         LogPrint(BCLog::LLMQ, "CQuorumBlockProcessor::%s -- invalid commitment type %d from peer=%d\n", __func__,
                  std23::to_underlying(qc.llmqType), peer.GetId());
         ret.m_error = MisbehavingError{100};

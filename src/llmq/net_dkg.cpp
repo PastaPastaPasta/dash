@@ -606,7 +606,7 @@ void NetDKG::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStrea
     SpanReader{MakeUCharSpan(vRecv)} >> llmqType >> quorumHash;
 
     const auto& llmq_params_opt = Params().GetLLMQ(llmqType);
-    if (!llmq_params_opt.has_value()) {
+    if (!llmq_params_opt.has_value() || Consensus::IsHiddenFromPeers(llmqType)) {
         LogPrintf("NetDKG -- invalid llmqType [%d]\n", std23::to_underlying(llmqType));
         m_peer_manager->PeerMisbehaving(pfrom.GetId(), 100);
         return;

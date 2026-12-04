@@ -245,6 +245,9 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
             if (const auto error{llmq::CheckP384SwitchRecords(chainman, *chainstate->Evo().evodb, &tip)}) {
                 return {ChainstateLoadStatus::FAILURE, *error};
             }
+            if (chainstate == &chainman.ActiveChainstate()) {
+                Consensus::g_p384_active_at_tip = llmq::IsP384DeploymentActive(&tip, chainman);
+            }
         }
     }
 

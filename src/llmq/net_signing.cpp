@@ -60,7 +60,16 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
         WITH_LOCK(cs_main, m_peer_manager->PeerEraseObjectRequest(pfrom.GetId(), CInv{MSG_QUORUM_RECOVERED_SIG,
                                                                                       recoveredSig->GetHash()}));
 
-        if (!Params().GetLLMQ(recoveredSig->getLlmqType()).has_value()) {
+        if (!Params().GetLLMQ(recoveredSig->getLlmqType()).has_value() || Consensus::IsHiddenFromPeers(recoveredSig->getLlmqType())) {
+            BanNode(pfrom.GetId(), /*mark_shares_banned=*/false);
+            return;
+        }
+        if (const auto params{Params().GetLLMQ(recoveredSig->getLlmqType())};
+            recoveredSig->IsP384() && (recoveredSig->p384Cert == nullptr ||
+                                       !recoveredSig->p384Cert->HasShape(static_cast<size_t>(params->size), static_cast<size_t>(params->threshold)))) {
+            // Not the layout of a certificate of this quorum type: nobody makes one by mistake, and
+            // what waits to be verified is bounded by the size its type gives it
+            LogPrint(BCLog::LLMQ, "NetSigning::%s -- recovered signature with not the layout of a certificate of its quorum type, peer=%d\n", __func__, pfrom.GetId());
             BanNode(pfrom.GetId(), /*mark_shares_banned=*/false);
             return;
         }
@@ -71,6 +80,19 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
     if (m_shares_manager == nullptr) return;
     // An unknown message where the P-384 deployment cannot activate
     if (msg_type == NetMsgType::QBP384SHARES && !Consensus::P384Possible()) return;
+
+    // The shares of a P-384 quorum come from its members, over connections on which they have
+    // proved a masternode key. From anybody else they are not read; the sender is scored lightly,
+    // since a masternode that has just left the list may not know it yet.
+    const uint256 sender{pfrom.GetVerifiedProRegTxHash()};
+    const auto refuse_stranger = [&] {
+        LogPrint(BCLog::LLMQ_SIGS, "NetSigning::%s -- P-384 shares in %s from a peer that is no masternode, peer=%d\n", __func__, msg_type, pfrom.GetId());
+        m_peer_manager->PeerMisbehaving(pfrom.GetId(), 10, "P-384 shares from a peer that is no masternode");
+    };
+    if (msg_type == NetMsgType::QBP384SHARES && sender.IsNull()) {
+        refuse_stranger();
+        return;
+    }
 
     if (m_sporkman.IsSporkActive(SPORK_21_QUORUM_ALL_CONNECTED) && msg_type == NetMsgType::QSIGSHARE) {
         std::vector<CSigShare> receivedSigShares;
@@ -85,19 +107,23 @@ void NetSigning::ProcessMessage(CNode& pfrom, const std::string& msg_type, DataS
             throw;
         }
 
+        if (sender.IsNull() && std::ranges::any_of(receivedSigShares, [](const auto& share) { return Consensus::UsesP384Form(share.getLlmqType()); })) {
+            refuse_stranger();
+            return;
+        }
         for (const auto& sigShare : receivedSigShares) {
             // The LLMQ type comes straight off the wire as an unvalidated uint8_t. Reject types
             // this chain doesn't register before touching ProcessMessageSigShare(): the quorum
             // caches are keyed by LLMQ type and only pre-seeded for Params().GetConsensus().llmqs,
             // so an unknown type would default-construct a zero-capacity cache and abort the node.
             // The sibling handlers (QSIGREC, QSIGSESANN, QFCOMMITMENT, QGETDATA) gate the same way.
-            if (!Params().GetLLMQ(sigShare.getLlmqType()).has_value()) {
+            if (!Params().GetLLMQ(sigShare.getLlmqType()).has_value() || Consensus::IsHiddenFromPeers(sigShare.getLlmqType())) {
                 LogPrint(BCLog::LLMQ_SIGS, "NetSigning::%s -- invalid llmqType[%d] from peer=%d\n", __func__,
                          std23::to_underlying(sigShare.getLlmqType()), pfrom.GetId());
                 BanNode(pfrom.GetId());
                 return;
             }
-            if (!m_shares_manager->ProcessMessageSigShare(pfrom.GetId(), sigShare)) {
+            if (!m_shares_manager->ProcessMessageSigShare(pfrom.GetId(), sigShare, sender)) {
                 BanNode(pfrom.GetId());
             }
         }

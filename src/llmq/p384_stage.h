@@ -144,6 +144,14 @@ std::optional<int> GetP384NextSwitchCheckHeight(const CBlockIndex* pindexTip, co
 /** Whether the deployment is active for the block after `pindexPrev`. */
 bool IsP384DeploymentActive(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 
+/**
+ * (dormancy, see Consensus::P384FormsScope) Whether the deployment is active for a block whose
+ * parent has the hash `prev_hash`, to read the block as a block of its own place in the chain
+ * before it is validated as one. If the parent is not known the block is not accepted whatever
+ * it holds, and it is read as a block after the tip.
+ */
+bool IsP384ActiveForBlockAfter(const uint256& prev_hash, const ChainstateManager& chainman);
+
 /** The height of the first block the deployment is active for, if it is active for the block after `pindexPrev`. */
 std::optional<int> GetP384ActivationHeight(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 

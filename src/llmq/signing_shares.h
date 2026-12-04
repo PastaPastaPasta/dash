@@ -581,7 +581,8 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     // if ProcessMessageSigShare returns false the node should be banned
-    bool ProcessMessageSigShare(NodeId fromId, const CSigShare& sigShare) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! `sender` is the masternode the peer has proved to be, null if none: a share of a P-384 quorum is taken from its members only
+    bool ProcessMessageSigShare(NodeId fromId, const CSigShare& sigShare, const uint256& sender) EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
     // CollectPendingSigSharesToVerify returns true if there's more work to do.
     // The returned batch contains at most maxShares actual sig shares, drawn one

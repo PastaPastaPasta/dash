@@ -307,6 +307,11 @@ MessageProcessingResult ChainlockHandler::ProcessChainLock(const NodeId from, co
     if (const auto ret = VerifyFrom(start, clsig, qman); ret != llmq::VerifyRecSigStatus::Valid) {
         LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- invalid CLSIG (%s), status=%d peer=%d%s\n", __func__,
                  clsig.ToString(), std23::to_underlying(ret), from, start.authoritative ? "" : " (not judged: its chain is not this node's)");
+        if (from != -1 && ret == llmq::VerifyRecSigStatus::Crafted) {
+            // Evaluations of members and one that is none: it was put together to cost a whole
+            // verification, whatever chain its block is on. The one sender is not heard again.
+            return MisbehavingError{100, "crafted P-384 ChainLock"};
+        }
         if (from != -1 && start.authoritative) {
             return MisbehavingError{10};
         }

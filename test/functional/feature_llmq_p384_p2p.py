@@ -118,9 +118,20 @@ class LLMQP384P2PTest(DashTestFramework):
             self.bump_mocktime(1)
             self.generate(node, 1)
 
-    def expect_ban(self, node, message, log, setup=None):
-        """A fresh peer sends `message` (after the `setup` messages) and is disconnected for it."""
+    def member_peer(self, node, protx_hash=None):
+        """A peer that `node` takes for a masternode: for a member of the quorum other than itself,
+        unless another `protx_hash` is given. (A masternode proves its key with a signature; the
+        test says so over RPC, as regtest allows.)"""
+        known = {p['id'] for p in node.getpeerinfo()}
         peer = node.add_p2p_connection(P2PInterface())
+        [peer_id] = {p['id'] for p in node.getpeerinfo()} - known
+        member = next(mn for mn in self.mninfo if mn.get_node(self) is not node)
+        assert node.mnauth(peer_id, protx_hash or member.proTxHash, member.pubKeyOperator)
+        return peer
+
+    def expect_ban(self, node, message, log, setup=None, member=False):
+        """A fresh peer sends `message` (after the `setup` messages) and is disconnected for it."""
+        peer = self.member_peer(node) if member else node.add_p2p_connection(P2PInterface())
         for msg in setup or []:
             peer.send_message(msg)
         peer.sync_with_ping()
@@ -138,7 +149,29 @@ class LLMQP384P2PTest(DashTestFramework):
 
         request_id, msg_hash = self.new_request()
         sign_hash = self.sign_hash(request_id, msg_hash)
-        peer = receiver.add_p2p_connection(P2PInterface())
+        enough = self.share_batch(1, [(index, self.partial(index, sign_hash)) for index in others[:self.llmq_threshold]])
+
+        self.log.info("Shares are taken from the members of the quorum, over connections on which they proved a masternode key")
+        stranger = receiver.add_p2p_connection(P2PInterface())
+        stranger.send_message(self.session(1, request_id, msg_hash))
+        with receiver.assert_debug_log(["P-384 shares from a peer that is no masternode"]):
+            stranger.send_message(enough)
+            stranger.sync_with_ping()
+        assert stranger.is_connected
+        assert not self.has_recsig(receiver, request_id, msg_hash)
+        # ten times, and the peer is gone
+        for _ in range(9):
+            stranger.send_message(enough)
+        stranger.wait_for_disconnect()
+        # a masternode that is no member of the quorum
+        outsider = self.member_peer(receiver, protx_hash=random.randbytes(32).hex())
+        outsider.send_message(self.session(1, request_id, msg_hash))
+        with receiver.assert_debug_log(["P-384 shares from a masternode that is no member of the quorum"]):
+            outsider.send_message(enough)
+            outsider.wait_for_disconnect()
+        assert not self.has_recsig(receiver, request_id, msg_hash)
+
+        peer = self.member_peer(receiver)
         peer.send_message(self.session(1, request_id, msg_hash))
         # one share short of the threshold: nothing is recovered
         peer.send_message(self.share_batch(1, [(index, self.partial(index, sign_hash)) for index in others[:self.llmq_threshold - 1]]))
@@ -163,26 +196,26 @@ class LLMQP384P2PTest(DashTestFramework):
         # a valid proof of another member's share
         swapped = good[:-1] + [(good[-1][0], self.partial(good[0][0], sign_hash))]
         self.expect_ban(receiver, self.share_batch(2, swapped), "invalid sig shares from other node, banning",
-                        setup=[self.session(2, request_id, msg_hash)])
+                        setup=[self.session(2, request_id, msg_hash)], member=True)
         # a valid share for another message
         other_hash = self.sign_hash(request_id, random.randbytes(32))
         replayed = good[:-1] + [(good[-1][0], self.partial(good[-1][0], other_hash))]
         self.expect_ban(receiver, self.share_batch(2, replayed), "invalid sig shares from other node, banning",
-                        setup=[self.session(2, request_id, msg_hash)])
+                        setup=[self.session(2, request_id, msg_hash)], member=True)
         # a point that is not on the curve: a share is read as bytes, and decoded when it is verified
         off_curve = good[:-1] + [(good[-1][0], b'\x02' + b'\xff' * 48 + good[-1][1][49:])]
         self.expect_ban(receiver, self.share_batch(2, off_curve), "invalid sig shares from other node, banning",
-                        setup=[self.session(2, request_id, msg_hash)])
+                        setup=[self.session(2, request_id, msg_hash)], member=True)
         assert not self.has_recsig(receiver, request_id, msg_hash)
 
         self.log.info("Malformed batches get the peer banned before any share is checked")
         setup = [self.session(3, request_id, msg_hash)]
-        self.expect_ban(receiver, self.share_batch(3, [good[0], good[0]]), "Misbehaving", setup=setup)
-        self.expect_ban(receiver, self.share_batch(3, [(self.llmq_size, good[0][1])]), "quorumMember out of bounds", setup=setup)
+        self.expect_ban(receiver, self.share_batch(3, [good[0], good[0]]), "Misbehaving", setup=setup, member=True)
+        self.expect_ban(receiver, self.share_batch(3, [(self.llmq_size, good[0][1])]), "quorumMember out of bounds", setup=setup, member=True)
         # BLS shares for a P-384 session, and a truncated share
         self.expect_ban(receiver, self.share_batch(3, [(good[0][0], b'\x00' * 96)], msgtype=b"qbsigs"),
-                        "shares of the wrong scheme", setup=setup)
-        self.expect_ban(receiver, self.share_batch(3, [(good[0][0], good[0][1][:-1])]), "Misbehaving", setup=setup)
+                        "shares of the wrong scheme", setup=setup, member=True)
+        self.expect_ban(receiver, self.share_batch(3, [(good[0][0], good[0][1][:-1])]), "Misbehaving", setup=setup, member=True)
         assert not self.has_recsig(receiver, request_id, msg_hash)
 
     # ---- recovered signatures ----
@@ -245,9 +278,10 @@ class LLMQP384P2PTest(DashTestFramework):
         # a certificate for the same request under the BLS quorum type of the same quorum hash
         self.expect_ban(target, self.recovered_sig(request_id, msg_hash, self.certificate(
             self.sign_hash(request_id, msg_hash, llmq_type=LLMQ_TEST), signers)), log)
-        # one signer short of the threshold, and one more than the threshold
-        self.expect_ban(target, self.recovered_sig(request_id, msg_hash, self.certificate(sign_hash, signers[:-1])), log)
-        self.expect_ban(target, self.recovered_sig(request_id, msg_hash, self.certificate(sign_hash, signers + [self.llmq_size - 1])), log)
+        # one signer short of the threshold, and one more than the threshold: refused when read
+        layout = "not the layout of a certificate of its quorum type"
+        self.expect_ban(target, self.recovered_sig(request_id, msg_hash, self.certificate(sign_hash, signers[:-1])), layout)
+        self.expect_ban(target, self.recovered_sig(request_id, msg_hash, self.certificate(sign_hash, signers + [self.llmq_size - 1])), layout)
         assert not self.has_recsig(target, request_id, msg_hash)
 
         self.log.info("A valid certificate is kept when the same peer sends an invalid one right after it")
@@ -347,7 +381,6 @@ class LLMQP384P2PTest(DashTestFramework):
 
         self.log.info("Certificates that do not verify cost the sender and do not hide the valid ChainLock")
         bad_certs = [
-            good[:-1] + bytes([good[-1] ^ 1]),
             # signed for the next height, for another block, and under the BLS quorum type
             self.certificate(self.chainlock_sign_hash(height + 1, block_hash), signers),
             self.certificate(self.chainlock_sign_hash(height, block_hash ^ 1), signers),
@@ -359,6 +392,16 @@ class LLMQP384P2PTest(DashTestFramework):
                 self.offer_chainlock(peer, height, block_hash, bad)
             assert_equal(self.p384_chainlock_height(target), height - 1)
         assert peer.is_connected
+
+        self.log.info("Evaluations of members and one that is none: made to cost a verification, and the sender is gone at once")
+        crafter = target.add_p2p_connection(P2PInterface())
+        with target.assert_debug_log(["crafted P-384 ChainLock"]):
+            clhash = self.chainlock_hash(height, block_hash)
+            crafter.send_message(msg_inv([CInv(MSG_P384_CLSIG, clhash)]))
+            crafter.wait_for_getdata([clhash])
+            crafter.send_message(msg_p384clsig(height, block_hash, good[:-1] + bytes([good[-1] ^ 1])))
+            crafter.wait_for_disconnect()
+        assert_equal(self.p384_chainlock_height(target), height - 1)
 
         self.log.info("The valid ChainLock is taken from the same peer afterwards")
         self.offer_chainlock(peer, height, block_hash, good)
@@ -455,7 +498,7 @@ class LLMQP384P2PTest(DashTestFramework):
         def shares_message(shares, indexes):
             return self.share_batch(1, [(i, tvrf.evaluate(shares[i], sign_hash, random.randrange(1, p384.N))) for i in indexes])
 
-        peer = receiver.add_p2p_connection(P2PInterface())
+        peer = self.member_peer(receiver)
         peer.send_message(self.session(1, request_id, msg_hash))
         peer.send_message(shares_message(first_shares, range(self.llmq_threshold - 1)))
         peer.sync_with_ping()
@@ -482,7 +525,7 @@ class LLMQP384P2PTest(DashTestFramework):
         # Shares of the quorum as it is now. With the first of them the receiver holds a threshold
         # of shares, the lowest of which are the two from before and make no certificate. Left in
         # place they would be taken again with every share that follows.
-        peer = receiver.add_p2p_connection(P2PInterface())
+        peer = self.member_peer(receiver)
         peer.send_message(self.session(1, request_id, msg_hash))
         with receiver.assert_debug_log([f"own certificate is invalid, dropping {self.llmq_threshold - 1} of {self.llmq_threshold} shares"]):
             peer.send_message(shares_message(second_shares, range(self.llmq_threshold - 1, self.llmq_size)))

@@ -26,6 +26,7 @@
 #include <key_io.h>
 #include <llmq/blockprocessor.h>
 #include <llmq/context.h>
+#include <llmq/p384_stage.h>
 #include <evo/evodb.h>
 #include <masternode/sync.h>
 #include <net.h>
@@ -1076,15 +1077,25 @@ static RPCHelpMan submitblock()
 {
     std::shared_ptr<CBlock> blockptr = std::make_shared<CBlock>();
     CBlock& block = *blockptr;
-    if (!DecodeHexBlk(block, request.params[0].get_str())) {
-        throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block decode failed");
+    ChainstateManager& chainman = EnsureAnyChainman(request.context);
+    {
+        // A block is read as a block of its own place in the chain, as one from a peer is: its
+        // header names the parent after the four bytes of the version
+        const std::string& hex{request.params[0].get_str()};
+        bool forms_known{Consensus::g_p384_active_at_tip};
+        if (const auto parent{hex.size() >= 72 ? TryParseHex<uint8_t>(hex.substr(8, 64)) : std::nullopt}; parent && parent->size() == 32) {
+            forms_known = llmq::IsP384ActiveForBlockAfter(uint256{*parent}, chainman);
+        }
+        const Consensus::P384FormsScope forms{forms_known};
+        if (!DecodeHexBlk(block, hex)) {
+            throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block decode failed");
+        }
     }
 
     if (block.vtx.empty() || !block.vtx[0]->IsCoinBase()) {
         throw JSONRPCError(RPC_DESERIALIZATION_ERROR, "Block does not start with a coinbase");
     }
 
-    ChainstateManager& chainman = EnsureAnyChainman(request.context);
     uint256 hash = block.GetHash();
     {
         LOCK(cs_main);

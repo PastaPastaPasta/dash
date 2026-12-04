@@ -69,6 +69,14 @@ bool IsP384DeploymentActive(const CBlockIndex* pindexPrev, const ChainstateManag
     return DeploymentActiveAfter(pindexPrev, chainman, Consensus::DEPLOYMENT_P384TVRF);
 }
 
+bool IsP384ActiveForBlockAfter(const uint256& prev_hash, const ChainstateManager& chainman)
+{
+    if (!IsP384DeploymentPossible(chainman.GetConsensus())) return false;
+    LOCK(::cs_main);
+    const CBlockIndex* const prev{chainman.m_blockman.LookupBlockIndex(prev_hash)};
+    return IsP384DeploymentActive(prev != nullptr ? prev : chainman.ActiveTip(), chainman);
+}
+
 std::optional<int> GetP384ActivationHeight(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
 {
     if (!IsP384DeploymentActive(pindexPrev, chainman)) return std::nullopt;

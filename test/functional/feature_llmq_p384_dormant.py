@@ -11,20 +11,33 @@ offered to two nodes, as a transaction for the mempool and inside a block:
   in this build. Its answers are compared with a table. Run with P384_DORMANT_DEVELOP=1 and
   DASHD pointing at a build of the branch's base, the same table is compared with what that
   build answers: the two then answer alike.
-- node 1 runs a network on which the deployment is scheduled and far from active. There the
-  forms are known to the parser, and every one of them must still be refused.
+- node 1 runs a network on which the deployment is scheduled and far from active. Every form
+  gets the same answer there: a block the deployment is not active for is validated as on a
+  network without it.
 
 The table has the forms somebody thought of. The sweep that follows it does not depend on
 that. From the source tree it takes every P2P message name, every inventory type, every
-special transaction type and every payload size limit, and offers each to a node on a network
-where the deployment cannot activate (messages and inventory also to a blocks-only node; each
-transaction type with payloads at and around each limit, for the mempool, in a block, and in
-a block behind a transaction that is not final). What the node does with each (whether the
-peer stays connected, what it is scored, how the message is counted, whether the object is
-asked for, the reject reason, the status of the block's chain tip) is compared with what a
-build of the branch's base did: test/functional/data/p384_dormant_reference.json. A name or
-type the reference does not have, because the base does not, must get the answer the base
-gives to one it does not know.
+special transaction type and every payload size limit, and offers each to a node (messages
+and inventory also to a blocks-only node; each transaction type with payloads at and around
+each limit, for the mempool, in a block, and in a block behind a transaction that is not
+final). What the node does with each (whether the peer stays connected, what it is scored,
+how the message is counted, whether the object is asked for, the reject reason, the status of
+the block's chain tip) is compared with what a build of the branch's base did:
+test/functional/data/p384_dormant_reference.json. A name or type the reference does not have,
+because the base does not, must get the answer the base gives to one it does not know.
+
+The sweep also offers every message that can carry a P-384 object in the form that carries
+one, as large as the form allows (400 valid points or partial evaluations, or as many as fit),
+several times over one connection: recovered signatures, InstantSend locks, ChainLocks,
+commitments, signature shares and their sessions, DKG messages, quorum data, masternode
+authentication, and the transactions and blocks whose payloads have a P-384 form. Besides
+the answer, the instructions the node executes for the burst are counted (perf stat, where
+it is available) and bounded by what the base spent on the same bytes: nowhere a point is
+decompressed for a message the deployment is not active for.
+
+The sweep runs on a node where the deployment cannot activate, and on a node for each state
+in which it is configured and not active: defined, started and locked in. All four must give
+the base's answers.
 
 The reference is written by this test, run against the base:
   P384_DORMANT_DEVELOP=1 P384_DORMANT_WRITE=1 DASHD=<dashd of the base> DASHCLI=<its dash-cli> <this test>
@@ -36,6 +49,10 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import signal
+import subprocess
+import time
 from io import BytesIO
 
 from test_framework.messages import (
@@ -56,6 +73,7 @@ from test_framework.messages import (
     hash256,
     uint256_from_str,
 )
+from test_framework import p384
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import DashTestFramework
 from test_framework.util import assert_equal, assert_raises_rpc_error
@@ -67,6 +85,38 @@ UNKNOWN_MESSAGE = "zzunknown"
 UNKNOWN_TYPE = 250
 LLMQ_P384_CHAINLOCKS = 120
 P384_AUTH_FLAG = 0x100
+DELAYS = "-p384tvrfdelays=8:16:40:12:80:1"
+# The deployment configured and not active, by what getdeploymentinfo calls the state: its start
+# far in the future; started with a threshold that this chain does not meet; locked in by the
+# blocks of the node itself and not active before a height this test does not reach.
+STATES = {
+    "defined": ["-vbparams=p384tvrf:999999999998:999999999999:100000:10:8:6:5:0", DELAYS],
+    "started": ["-vbparams=p384tvrf:0:999999999999:100000:100:100:100:5:0", DELAYS],
+    "locked_in": ["-vbparams=p384tvrf:0:999999999999:100000:10:8:6:5:0", DELAYS],
+}
+# A valid compressed point, and a partial evaluation with it: what costs a square root to read
+POINT = p384.point_to_bytes(p384.G)
+EVAL = POINT + b'\x01' * 16 + (1).to_bytes(48, 'big')
+MEMBERS = 400
+# The instructions a node may execute for a burst: three times what the base did for the same
+# bytes, and what it does in the meantime anyway (an idle node: a tenth of a million a second).
+# One decompressed point costs 0.6 million, so one per message of the smallest burst (12 messages)
+# is more than the allowance, and 400 per message are a thousand times it.
+COST_FACTOR = 3
+COST_IDLE = 5_000_000
+
+
+def certificate(signers=MEMBERS):
+    bits = bytes([0xff] * (signers // 8)) + (bytes([(1 << (signers % 8)) - 1]) if signers % 8 else b'')
+    return ser_compact_size(signers) + bits + EVAL * signers
+
+
+def bitset(size):
+    return ser_compact_size(size) + bytes([0xff] * ((size + 7) // 8))
+
+
+def h(n):
+    return hashlib.sha256(b"p384 dormant heavy %d" % n).digest()
 
 
 class P384DormantTest(DashTestFramework):
@@ -79,9 +129,10 @@ class P384DormantTest(DashTestFramework):
         if DEVELOP:
             self.set_dash_test_params(3, 1, [[], [], []])
         else:
-            # scheduled, and not active within this test
-            scheduled = ["-vbparams=p384tvrf:0:999999999999:100000:10:8:6:5:0", "-p384tvrfdelays=8:16:40:12:80:1"]
-            self.set_dash_test_params(4, 1, [[], scheduled, [], []])
+            # scheduled, and not active within this test; then a node for each state of that
+            scheduled = STATES["locked_in"]
+            self.state_nodes = {state: 3 + i for i, state in enumerate(STATES)}
+            self.set_dash_test_params(7, 1, [[], scheduled, []] + [STATES[state] for state in STATES] + [[]])
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -131,8 +182,32 @@ class P384DormantTest(DashTestFramework):
         assert_equal(node.getblockcount(), height)
         return reason
 
+    def deployment_state(self, node):
+        info = node.getdeploymentinfo()['deployments']['p384tvrf']
+        assert not info['active']
+        return info['bip9']['status_next']
+
+    def reach_states(self):
+        """Bring each state node to its state. The node that locks in mines the blocks that signal."""
+        locked_in = self.nodes[self.state_nodes["locked_in"]]
+        for _ in range(12):
+            if self.deployment_state(locked_in) == "locked_in":
+                break
+            self.generate(locked_in, 10)
+        started = self.nodes[self.state_nodes["started"]]
+        for _ in range(12):
+            if self.deployment_state(started) == "started":
+                break
+            self.generate(self.nodes[0], 20)
+        for state, index in self.state_nodes.items():
+            assert_equal(self.deployment_state(self.nodes[index]), state)
+            self.log.info(f"  node {index}: p384tvrf is {state}")
+
     def run_test(self):
         node = self.nodes[0]
+        if not DEVELOP:
+            self.log.info("The deployment is defined on one node, started on another and locked in on a third")
+            self.reach_states()
         self.generate(node, 10)
         self.coins = [c for c in node.listunspent() if c['amount'] >= 1][:12]
         assert len(self.coins) >= 10
@@ -230,33 +305,19 @@ class P384DormantTest(DashTestFramework):
             self.test_sweep()
             return
 
-        self.log.info("Where the deployment is scheduled and not active, every form is refused in a block")
+        self.log.info("Where the deployment is scheduled and not active, every form gets the same answers")
         scheduled = self.nodes[1]
         assert_equal(scheduled.getbestblockhash(), tip)
         assert_equal(scheduled.getdeploymentinfo()['deployments']['p384tvrf']['active'], False)
-        forms["commitment of type 120"] = (null_commitment(LLMQ_P384_CHAINLOCKS, 5, True), None, "bad-qc-commitment-type")
-        expected = {
-            "transaction type 18": "bad-protx-p384-inactive",
-            "EHF signal version 2": "bad-mnhf-payload",
-            "EHF signal for bit 16": "bad-mnhf-non-ehf",
-            "commitment of type 120, as a BLS one": "bad-qc-commitment-type",
-            # the commitment in the form of the type, which the rules on commitment counts let through
-            "commitment of type 120": "bad-qc-commitment-type",
-            # known to the parser, with an id that covers its payload up to the fee, and too early
-            "asset unlock version 3": "bad-assetunlocktx-version",
-            "ProUpServTx with the P-384 flag": "bad-protx-payload",
-            # parsed, the masternode found, and refused for the stage
-            "ProUpRevTx with the P-384 flag": "bad-protx-payload",
-            "coinbase version 5 without its fields": "bad-cbtx-payload",
-            "coinbase version 5": "bad-cbtx-version",
-        }
         refused = {}
         for name, (tx, _, _) in forms.items():
-            # version, index and fee: what the id of an asset unlock covers where version 3 is known
-            hashed = 1 + 8 + 4 if name == "asset unlock version 3" else None
-            refused[name] = self.in_block(scheduled, tx, coinbase_payload=coinbase_forms.get(name), hashed_payload_bytes=hashed)
-            self.log.info(f"  {name}: block {refused[name]}")
-        assert_equal(refused, expected)
+            mempool = None if tx is None else scheduled.testmempoolaccept([tx])[0]['reject-reason']
+            refused[name] = (mempool, self.in_block(scheduled, tx, coinbase_payload=coinbase_forms.get(name)))
+            self.log.info(f"  {name}: mempool {refused[name][0]}, block {refused[name][1]}")
+        assert_equal(refused, answers)
+        # the commitment in the form of the type: bytes that are no commitment where the form is not known
+        in_its_form = null_commitment(LLMQ_P384_CHAINLOCKS, 5, True)
+        assert_equal(self.in_block(scheduled, in_its_form), self.in_block(node, in_its_form))
         self.test_sweep()
 
     # ---- the sweep ----
@@ -265,7 +326,26 @@ class P384DormantTest(DashTestFramework):
         with open(os.path.join(self.config["environment"]["SRCDIR"], *path), encoding='utf8') as f:
             return f.read()
 
-    def probe(self, node, send, name=None):
+    def count_instructions(self, node, action):
+        """The user-space instructions the node executes while `action` runs, or None without perf.
+        All threads but the one that reads the sockets: it checksums what it reads, the same in
+        every build, and it spins on the socket of a peer that is being disconnected."""
+        if not self.perf:
+            action()
+            return None
+        perf = subprocess.Popen(["perf", "stat", "--per-thread", "-x,", "-e", "instructions:u", "-p", str(node.process.pid)],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True)
+        time.sleep(0.3)
+        try:
+            action()
+        finally:
+            perf.send_signal(signal.SIGINT)
+            _, err = perf.communicate()
+        counts = [line.split(',') for line in err.splitlines() if 'instructions' in line]
+        counts = [int(fields[1]) for fields in counts if len(fields) > 2 and fields[1].isdigit() and not fields[0].startswith("d-net-")]
+        return sum(counts) if counts else None
+
+    def probe(self, node, send, name=None, counted_cost=False):
         """A fresh peer sends something. Returns the peer, whether it is still connected, what it
         was scored and, for a message called `name`, the name its bytes were counted under."""
         known = {p['id'] for p in node.getpeerinfo()}
@@ -274,13 +354,16 @@ class P384DormantTest(DashTestFramework):
         before = next(p for p in node.getpeerinfo() if p['id'] == peer_id)['bytesrecv_per_msg']
         with open(node.debug_log_path, 'rb') as log:
             log.seek(0, os.SEEK_END)
-            send(peer)
-            try:
-                peer.sync_with_ping(timeout=10)
-            except Exception:
-                pass
-            if not peer.is_connected:
-                peer.wait_for_disconnect()
+
+            def exchange():
+                send(peer)
+                try:
+                    peer.sync_with_ping(timeout=60 if counted_cost else 10)
+                except Exception:
+                    pass
+                if not peer.is_connected:
+                    peer.wait_for_disconnect()
+            cost = self.count_instructions(node, exchange) if counted_cost else exchange()
             written = log.read().decode('utf8', errors='replace')
         score = sum(int(to) - int(was) for was, to in re.findall(rf"Misbehaving: peer={peer_id} \((\d+) -> (\d+)\)", written))
         answer = {"connected": peer.is_connected, "score": score}
@@ -289,33 +372,124 @@ class P384DormantTest(DashTestFramework):
             # (a pong is sent by the test's peer anyway, so its own count says nothing)
             now = after[0]['bytesrecv_per_msg'] if after else {}
             answer["counted"] = next((n for n in (name, '*other*') if name != 'pong' and now.get(n, 0) > before.get(n, 0)), None)
+        if counted_cost:
+            return peer, answer, cost
         return peer, answer
 
-    def observe(self):
-        node = self.nodes[0]
-        # a node that relays no transactions, on a network where the deployment cannot activate
-        index = 1 if DEVELOP else 2
-        blocksonly = self.nodes[index]
-        self.restart_node(index, extra_args=self.extra_args[index] + ["-blocksonly"])
+    def cheapest(self, node, sends, name):
+        """The answer to what a fresh peer sends, and the fewest instructions of the times it is
+        sent (each time something the node has not seen): the node does other things in the
+        meantime, some of them large and seldom."""
+        answers, costs = [], []
+        for send in sends if self.perf else sends[:1]:
+            _, answer, cost = self.probe(node, send, name, counted_cost=True)
+            node.disconnect_p2ps()
+            answers.append(answer)
+            costs.append(cost)
+        assert all(answer == answers[0] for answer in answers), answers
+        return answers[0], None if None in costs else min(costs)
+
+    def heavy(self, attempt):
+        """Every message that can carry a P-384 object, in the form that carries one and as large
+        as the form allows: name -> (message name, payload, how many are sent over one connection).
+        Each attempt has other transactions: one that was refused is not looked at again."""
+        cert = certificate()
+        quorum_hash, request_id, msg_hash, protx_hash = h(1), h(2), h(3), h(4)
+        tip = bytes.fromhex(self.nodes[0].getbestblockhash())[::-1]
+        share = bytes([LLMQ_P384_CHAINLOCKS]) + quorum_hash + (7).to_bytes(2, 'little') + request_id + msg_hash + EVAL
+        commitment = ((5).to_bytes(2, 'little') + bytes([LLMQ_P384_CHAINLOCKS]) + quorum_hash + bitset(MEMBERS) + bitset(MEMBERS) +
+                      ser_compact_size(MEMBERS) + POINT * MEMBERS + cert + ser_compact_size(MEMBERS) + (b'\x01' * 96) * MEMBERS)
+        dkg_head = bytes([LLMQ_P384_CHAINLOCKS]) + quorum_hash + protx_hash
+        vector = ser_compact_size(MEMBERS) + POINT * MEMBERS
+        payloads = {
+            "recovered signature": (b"qsigrec", bytes([LLMQ_P384_CHAINLOCKS]) + quorum_hash + request_id + msg_hash + cert, 20),
+            "InstantSend lock version 2": (b"isdlock", bytes([2]) + ser_compact_size(1) + h(5) + bytes(4) + h(6) + tip + cert, 20),
+            "ChainLock": (b"p384clsig", (5).to_bytes(4, 'little') + tip + cert, 20),
+            "commitment version 5": (b"qfcommit", commitment, 12),
+            "shares of a session": (b"qbp384sigs", ser_compact_size(1) + bytes([1]) + ser_compact_size(MEMBERS) +
+                                    b''.join(i.to_bytes(2, 'little') + EVAL for i in range(MEMBERS)), 20),
+            "shares": (b"qsigshare", ser_compact_size(32) + share * 32, 20),
+            "session of a P-384 quorum": (b"qsigsesann", bytes([1, LLMQ_P384_CHAINLOCKS]) + quorum_hash + request_id + msg_hash, 20),
+            "share inventory": (b"qsigsinv", bytes([1]) + bitset(MEMBERS), 20),
+            "share request": (b"qgetsigs", bytes([1]) + bitset(MEMBERS), 20),
+            "DKG contribution": (b"qcontrib", dkg_head + vector + bytes(96) + ser_compact_size(MEMBERS) + (POINT + bytes(64)) * MEMBERS, 12),
+            "DKG complaint": (b"qcomplaint", dkg_head + bitset(MEMBERS) + bitset(MEMBERS) + bytes(96), 20),
+            "DKG justification": (b"qjustify", dkg_head + ser_compact_size(MEMBERS) + (bytes(4) + bytes(48)) * MEMBERS + bytes(96), 20),
+            "DKG premature commitment": (b"qpcommit", dkg_head + bitset(MEMBERS) + POINT + h(7) + EVAL + bytes(96), 20),
+            "quorum data request": (b"qgetdata", bytes([LLMQ_P384_CHAINLOCKS]) + quorum_hash + (3).to_bytes(2, 'little') + protx_hash, 20),
+            "quorum data": (b"qdata", bytes([LLMQ_P384_CHAINLOCKS]) + quorum_hash + (3).to_bytes(2, 'little') + protx_hash + bytes([0]) + vector, 20),
+            "masternode authentication": (b"mnauthp384", protx_hash + bytes(96), 20),
+        }
+        # The transactions whose payloads have a P-384 form, with as much of it as a payload holds
+        # (of the larger limit, where the type has one)
+        signers = 400
+        ehf = bytes([2, 16]) + tip + certificate(signers)
+        unlock = (bytes([3]) + (7).to_bytes(8, 'little') + (1000).to_bytes(4, 'little') + (5).to_bytes(4, 'little') + tip +
+                  bytes([1]) + ser_compact_size(len(certificate(signers))) + certificate(signers))
+        qc_payload = (1).to_bytes(2, 'little') + (5).to_bytes(4, 'little') + commitment
+        keys = (1).to_bytes(2, 'little') + protx_hash + POINT + h(8) + bytes(96) + bytes(96)
+        txs = {
+            "transaction: EHF signal version 2": self.bare(7, ehf),
+            "transaction: asset unlock version 3": self.bare(9, unlock, [CTxOut(COIN + attempt, b'\x51')]),
+            "transaction: commitment version 5": self.bare(6, qc_payload, [CTxOut(attempt, b'\x51')] if attempt else None),
+            "transaction: P-384 key (type 18)": self.bare(18, keys, [CTxOut(COIN + attempt, b'\x51')]),
+        }
+        if attempt:
+            txs["transaction: EHF signal version 2"] = self.bare(7, ehf, [CTxOut(attempt, b'\x51')])
+        for name, tx_hex in txs.items():
+            payloads[name] = (b"tx", bytes.fromhex(tx_hex), 20)
+        return payloads, txs
+
+    def heavy_blocks(self, txs, attempt):
+        """Blocks on the tip with each of those transactions, and with a coinbase of version 5 that
+        carries a certificate."""
+        cbtx = self.template.vtx[0].vExtraPayload
+        blocks = {}
+        coinbase_v5 = (5).to_bytes(2, 'little') + cbtx[2:] + ser_uint256(0) + ser_compact_size(0) + bytes(49) + certificate()
+        for name, (tx_hex, coinbase_payload) in ({name.replace("transaction", "block"): (tx_hex, None) for name, tx_hex in txs.items()} |
+                                                 {"block: coinbase version 5 with a certificate": (None, coinbase_v5)}).items():
+            block = copy.deepcopy(self.template)
+            if tx_hex is not None:
+                tx = CTransaction()
+                tx.deserialize(BytesIO(bytes.fromhex(tx_hex)))
+                tx.rehash()
+                block.vtx.append(tx)
+            if coinbase_payload is not None:
+                block.vtx[0].vExtraPayload = coinbase_payload
+                block.vtx[0].rehash()
+            block.nTime += attempt
+            block.hashMerkleRoot = block.calc_merkle_root()
+            block.solve()
+            blocks[name] = block
+        return blocks
+
+    def observe(self, node, blocksonly=None):
+        """What `node` does with everything the sweep offers. The blocks-only passes go to
+        `blocksonly`, or to `node` itself started again as a node that relays no transactions."""
         junk = bytes(8)
         seen = {}
+        costs = {}
+        index = self.nodes.index(node)
+
+        def second_node():
+            if blocksonly is not None:
+                self.restart_node(self.nodes.index(blocksonly), extra_args=self.extra_args[self.nodes.index(blocksonly)] + ["-blocksonly"])
+                return blocksonly
+            self.restart_node(index, extra_args=self.extra_args[index] + ["-blocksonly"])
+            return node
 
         messages = sorted(set(re.findall(r'inline constexpr const char\* \w+\{"(\w+)"\};', self.source('src', 'protocol.h'))))
         assert len(messages) > 60 and "qbp384sigs" in messages and "version" in messages
-        seen["messages"] = {}
-        for name in messages + [UNKNOWN_MESSAGE]:
-            seen["messages"][name] = {}
-            for kind, target in (("relay", node), ("blocksonly", blocksonly)):
-                _, seen["messages"][name][kind] = self.probe(target, lambda peer: peer.send_message(msg_generic(name.encode(), junk)), name)
-                target.disconnect_p2ps()
-
         inv_types = sorted({int(n) for n in re.findall(r'\bMSG_\w+\s*=\s*(\d+),', self.source('src', 'protocol.h'))})
         assert len(inv_types) > 20 and 120 in inv_types
-        seen["inventory"] = {}
-        for inv_type in inv_types + [UNKNOWN_TYPE]:
-            item = CInv(inv_type, int.from_bytes(hashlib.sha256(b"p384 dormant %d" % inv_type).digest(), 'little'))
-            seen["inventory"][str(inv_type)] = {}
-            for kind, target in (("relay", node), ("blocksonly", blocksonly)):
+
+        def messages_and_inventory(kind, target):
+            for name in messages + [UNKNOWN_MESSAGE]:
+                _, answer = self.probe(target, lambda peer: peer.send_message(msg_generic(name.encode(), junk)), name)
+                seen.setdefault("messages", {}).setdefault(name, {})[kind] = answer
+                target.disconnect_p2ps()
+            for inv_type in inv_types + [UNKNOWN_TYPE]:
+                item = CInv(inv_type, int.from_bytes(hashlib.sha256(b"p384 dormant %d" % inv_type).digest(), 'little'))
                 answers = {}
                 for message_name, message in (("inv", msg_inv([item])), ("getdata", msg_getdata([item]))):
                     peer, answer = self.probe(target, lambda peer: peer.send_message(message))
@@ -324,7 +498,33 @@ class P384DormantTest(DashTestFramework):
                     answer["notfound"] = "notfound" in peer.last_message
                     answers[message_name] = answer
                     target.disconnect_p2ps()
-                seen["inventory"][str(inv_type)][kind] = answers
+                seen.setdefault("inventory", {}).setdefault(str(inv_type), {})[kind] = answers
+
+        messages_and_inventory("relay", node)
+
+        def burst(message_name, payload, count):
+            def send(peer):
+                try:
+                    for _ in range(count):
+                        peer.send_message(msg_generic(message_name, payload))
+                except IOError:
+                    # disconnected for what it sent so far
+                    pass
+            return send
+
+        attempts = [self.heavy(attempt) for attempt in range(3)]
+        seen["heavy"] = {}
+        for name, (message_name, _, _) in attempts[0][0].items():
+            seen["heavy"][name], costs[name] = self.cheapest(node, [burst(*payloads[name]) for payloads, _ in attempts], message_name.decode())
+        blocks = [self.heavy_blocks(txs, attempt) for attempt, (_, txs) in enumerate(attempts)]
+        tip = node.getbestblockhash()
+        for name in blocks[0]:
+            sends = [burst(b"block", of_attempt[name].serialize(), 1) for of_attempt in blocks]
+            answer, costs[name] = self.cheapest(node, sends, "block")
+            assert_equal(node.getbestblockhash(), tip)
+            status = [t['status'] for t in node.getchaintips() if t['hash'] == blocks[0][name].hash]
+            answer["block"] = status[0] if status else "absent"
+            seen["heavy"][name] = answer
 
         tx_types = sorted({int(n) for n in re.findall(r'\bTRANSACTION_\w+\s*=\s*(\d+),', self.source('src', 'primitives', 'transaction.h'))})
         assert len(tx_types) > 10 and 18 in tx_types
@@ -332,7 +532,7 @@ class P384DormantTest(DashTestFramework):
         assert_equal(limits[0], 10000)
         assert len(limits) >= 2
         sizes = sorted({1} | {limit + d for limit in limits for d in (-1, 0, 1)})
-        utxo = self.coins.pop()
+        utxo = self.coins[-1]
         not_final = CTransaction()
         not_final.vin = [CTxIn(COutPoint(0x1234, 0), nSequence=0)]
         not_final.vout = [CTxOut(1000, b'\x51')]
@@ -346,13 +546,15 @@ class P384DormantTest(DashTestFramework):
                 tx.vin = [CTxIn(COutPoint(int(utxo['txid'], 16), utxo['vout']))]
                 tx.vout = [CTxOut(int(utxo['amount'] * COIN) - 100000, bytes.fromhex(utxo['scriptPubKey']))]
                 tx.vExtraPayload = bytes(size)
-                tx_hex = node.signrawtransactionwithwallet(tx.serialize().hex())['hex']
+                tx_hex = self.nodes[0].signrawtransactionwithwallet(tx.serialize().hex())['hex']
                 seen["transactions"][f"{tx_type}/{size}"] = {
                     "mempool": node.testmempoolaccept([tx_hex])[0].get('reject-reason', 'accepted'),
                     "block": self.block_answer(node, [tx_hex]),
                     "block after a transaction that is not final": self.block_answer(node, [not_final.serialize().hex(), tx_hex]),
                 }
-        return seen
+
+        messages_and_inventory("blocksonly", second_node())
+        return seen, costs
 
     def block_answer(self, node, txs):
         """What the node says to the next block with these transactions, and what becomes of the block's chain tip."""
@@ -374,12 +576,15 @@ class P384DormantTest(DashTestFramework):
         return [reason, status[0] if status else "absent"]
 
     def test_sweep(self):
-        self.log.info("Every message, inventory type and transaction type of the source tree gets the answer the base gives")
         path = os.path.join(self.config["environment"]["SRCDIR"], 'test', 'functional', 'data', 'p384_dormant_reference.json')
-        seen = self.observe()
-        counts = {section: len(entries) for section, entries in seen.items()}
-        self.log.info(f"  offered: {counts}")
+        self.perf = shutil.which("perf") is not None and subprocess.run(
+            ["perf", "stat", "-e", "instructions:u", "true"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode == 0
+        if not self.perf:
+            self.log.warning("perf stat is not available: the answers are compared, the instructions are not counted")
         if WRITE_REFERENCE:
+            self.log.info("Every message, inventory type and transaction type of the source tree, offered to the base")
+            seen, costs = self.observe(self.nodes[0], self.nodes[1])
+            seen["instructions"] = costs
             with open(path, 'w', encoding='utf8') as f:
                 json.dump(seen, f, indent=1, sort_keys=True)
                 f.write("\n")
@@ -387,18 +592,31 @@ class P384DormantTest(DashTestFramework):
             return
         with open(path, encoding='utf8') as f:
             reference = json.load(f)
+        base_costs = reference.pop("instructions")
         unknown = {"messages": UNKNOWN_MESSAGE, "inventory": str(UNKNOWN_TYPE)}
+        targets = [("the base", self.nodes[0], self.nodes[1])] if DEVELOP else (
+            [("cannot activate", self.nodes[0], self.nodes[2])] + [(state, self.nodes[index], None) for state, index in self.state_nodes.items()])
         differences = []
-        for section, entries in seen.items():
-            for key, answer in entries.items():
-                expected = reference[section].get(key)
-                if expected is None:
-                    # the base does not know it: the answer it gives to what it does not know
-                    stand_in = unknown.get(section) or f"{UNKNOWN_TYPE}/{key.split('/')[1]}"
-                    expected = json.loads(json.dumps(reference[section][stand_in]).replace(f'"{UNKNOWN_MESSAGE}"', f'"{key}"'))
-                    self.log.info(f"  {section} {key}: not in the reference, compared with {stand_in}")
-                if answer != expected:
-                    differences.append(f"{section} {key}: {json.dumps(answer, sort_keys=True)} where the base has {json.dumps(expected, sort_keys=True)}")
+        for label, node, blocksonly in targets:
+            self.log.info(f"Every message, inventory type and transaction type of the source tree gets the answer the base gives: {label}")
+            seen, costs = self.observe(node, blocksonly)
+            self.log.info(f"  offered: { {section: len(entries) for section, entries in seen.items()} }")
+            for section, entries in seen.items():
+                for key, answer in entries.items():
+                    expected = reference[section].get(key)
+                    if expected is None:
+                        # the base does not know it: the answer it gives to what it does not know
+                        stand_in = unknown.get(section) or f"{UNKNOWN_TYPE}/{key.split('/')[1]}"
+                        expected = json.loads(json.dumps(reference[section][stand_in]).replace(f'"{UNKNOWN_MESSAGE}"', f'"{key}"'))
+                    if answer != expected:
+                        differences.append(f"{label}: {section} {key}: {json.dumps(answer, sort_keys=True)} where the base has {json.dumps(expected, sort_keys=True)}")
+            for name, cost in costs.items():
+                if cost is None or base_costs.get(name) is None:
+                    continue
+                bound = COST_FACTOR * base_costs[name] + COST_IDLE
+                self.log.info(f"  {name}: {cost / 1e6:.1f} M instructions, the base {base_costs[name] / 1e6:.1f} M")
+                if cost > bound:
+                    differences.append(f"{label}: {name}: {cost} instructions, more than {COST_FACTOR} times the base's {base_costs[name]} and {COST_IDLE}")
         for difference in differences:
             self.log.error("  " + difference)
         assert not differences, f"{len(differences)} answers differ from the base's"

@@ -68,7 +68,49 @@ constexpr bool IsLLMQTypeP384(LLMQType type)
  * versions are unknown, as on a node without the feature.
  */
 inline std::atomic<bool> g_p384_possible{false};
-inline bool P384Possible() { return g_p384_possible.load(std::memory_order_relaxed); }
+//! Set while a thread decides about something the deployment is not active for: see P384FormsScope
+inline thread_local bool t_p384_forms_unknown{false};
+inline bool P384Possible() { return g_p384_possible.load(std::memory_order_relaxed) && !t_p384_forms_unknown; }
+
+/**
+ * Dormancy: on a network where the deployment can activate, nothing about a peer's message, a
+ * transaction for the mempool or a block differs from a network where it cannot, unless the
+ * deployment is active for it (for a block: for the block after its parent; for a message or a
+ * mempool transaction: for the block after the tip).
+ *
+ * The one invariant is kept in one way. Whoever decides about such a thing opens this scope
+ * with whether the deployment is active for it, and inside a scope opened with `false`
+ * P384Possible() is false: the thread reads every form, counts every message and gives every
+ * verdict as the code of a network without the deployment does. No P-384 form is parsed there,
+ * so no point is decompressed.
+ *
+ * A scope is opened where the block or the tip is known: for each message in
+ * PeerManagerImpl::ProcessMessages, for a mempool transaction in MemPoolAccept, and per block
+ * in ConnectBlock, DisconnectBlock, AcceptBlock, TestBlockValidity and the block assembler.
+ * What a scope covers is decided on the thread that opened it and until it closes; the
+ * identifier of a transaction is the exception, it is computed once when the transaction is read.
+ */
+class P384FormsScope
+{
+    const bool m_previous;
+
+public:
+    explicit P384FormsScope(bool active) : m_previous{t_p384_forms_unknown} { t_p384_forms_unknown = !active; }
+    ~P384FormsScope() { t_p384_forms_unknown = m_previous; }
+    P384FormsScope(const P384FormsScope&) = delete;
+    P384FormsScope& operator=(const P384FormsScope&) = delete;
+};
+
+//! Whether the deployment is active for the block after the tip of the active chain. Written with the tip.
+inline std::atomic<bool> g_p384_active_at_tip{false};
+/**
+ * For what is done for a peer outside a scope (counting its bytes, on the network thread): the
+ * forms exist for peers only while the deployment is active at the tip.
+ */
+inline bool P384KnownToPeers() { return P384Possible() && g_p384_active_at_tip.load(std::memory_order_relaxed); }
+
+//! (dormancy) A quorum type that a peer cannot name while the forms are unknown, as on a network without them
+inline bool IsHiddenFromPeers(LLMQType type) { return IsLLMQTypeP384(type) && !P384Possible(); }
 
 //! Whether a message or payload of this quorum type is read and written in its P-384 form
 inline bool UsesP384Form(LLMQType type) { return IsLLMQTypeP384(type) && P384Possible(); }
