@@ -137,6 +137,12 @@ MessageProcessingResult ChainlockHandler::ProcessCoinbaseChainLock(const CBlock&
     return ProcessNewChainLock(/*from=*/-1, clsig, qman, ::SerializeHash(clsig));
 }
 
+// A lock is handed to a node for heights up to this far above its tip, where the stages may not
+// be known yet: the chain parameters keep the enforcement of certificates that far above the
+// activation (PQCLParams::ActivationNearEnforcement), so that what is decided here for a height
+// at or above it is decided by a tip that knows the stages.
+static_assert(Consensus::PQCLParams::LOCK_LOOKAHEAD >= llmq::SIGN_HEIGHT_OFFSET);
+
 bool ChainlockHandler::IsCertificateHeight(int height) const
 {
     const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip())};

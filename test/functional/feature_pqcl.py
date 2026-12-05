@@ -50,8 +50,9 @@ QUORUM_SIZE = 4
 THRESHOLD = 3
 CYCLE = 8
 MIN_ACTIVATION_HEIGHT = 250
-# A height of the chain parameters, whenever the version bit locks in
-ENFORCE_HEIGHT = 340
+# A height of the chain parameters, whenever the version bit locks in. No height at which the
+# bit can become active (a multiple of its window of ten blocks) is fewer than eight below it.
+ENFORCE_HEIGHT = 348
 
 
 class CollectingPeer(P2PInterface):

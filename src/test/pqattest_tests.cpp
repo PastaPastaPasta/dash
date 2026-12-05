@@ -1837,6 +1837,49 @@ BOOST_FIXTURE_TEST_CASE(attestation_data_format_is_marked, TestChainV19Setup)
     }
 }
 
+BOOST_AUTO_TEST_CASE(certificates_are_not_enforced_just_above_a_version_bit_activation)
+{
+    // A node that is below the activation does not know the stages, and is handed locks for
+    // heights up to eight blocks above its tip
+    Consensus::PQCLParams pqcl;
+    const auto near = [&](int enforce, int64_t period, int min_activation_height) {
+        pqcl.enforceHeight = enforce;
+        return pqcl.ActivationNearEnforcement(period, min_activation_height);
+    };
+    BOOST_CHECK(!near(Consensus::PQCLParams::NEVER, 10, 0));
+    // The bit becomes active at a multiple of its period: the last one at or below the height
+    BOOST_CHECK_EQUAL(near(340, 10, 250).value_or(-1), 340);
+    BOOST_CHECK_EQUAL(near(303, 10, 300).value_or(-1), 300);
+    BOOST_CHECK_EQUAL(near(347, 10, 250).value_or(-1), 340);
+    BOOST_CHECK(!near(348, 10, 250));
+    BOOST_CHECK(!near(349, 10, 250));
+    // It does not become active below its minimum activation height
+    BOOST_CHECK(!near(347, 10, 341));
+    BOOST_CHECK_EQUAL(near(347, 10, 340).value_or(-1), 340);
+    // Every multiple is that close with a period shorter than the margin
+    BOOST_CHECK_EQUAL(near(349, 4, 0).value_or(-1), 348);
+    BOOST_CHECK_EQUAL(near(10 * 2016 + 7, 2016, 0).value_or(-1), 10 * 2016);
+    BOOST_CHECK(!near(10 * 2016 + 8, 2016, 0));
+    BOOST_CHECK(!near(10 * 2016 - 1, 2016, 0));
+
+    // A chain whose activation is by version bit is refused such a height when it starts
+    const auto regtest_with = [](const std::string& params, const std::string& how, const std::string& value) {
+        ArgsManager args;
+        args.ForceSetArg("-pqclparams", params);
+        args.ForceSetArg(how, value);
+        return CreateChainParams(args, ChainType::REGTEST);
+    };
+    const std::string bit{"pqcl:0:999999999999:300:10:8:6:5:0"};
+    BOOST_CHECK_THROW(regtest_with("mldsa65:4:3:8:303", "-vbparams", bit), std::runtime_error);
+    BOOST_CHECK_THROW(regtest_with("mldsa65:4:3:8:340", "-vbparams", bit), std::runtime_error);
+    BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:308", "-vbparams", bit));
+    // Below the first height at which the bit can become active, the stage is not reached at all
+    BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:293", "-vbparams", bit));
+    BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8", "-vbparams", bit));
+    // With the activation at a configured height the stages are known at every tip
+    BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:303", "-pqclactivationheight", "300"));
+}
+
 BOOST_AUTO_TEST_CASE(chain_parameters)
 {
     const auto main{CreateChainParams(ArgsManager{}, ChainType::MAIN)};
@@ -1850,6 +1893,10 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK_EQUAL(consensus.pqcl.enforceHeight, Consensus::PQCLParams::NEVER);
         BOOST_CHECK_EQUAL(consensus.pqcl.freezeHeight, Consensus::PQCLParams::NEVER);
         BOOST_CHECK_EQUAL(consensus.pqcl.freezeContestWindow, 0);
+        // What a chain that is configured by options is refused for when it starts
+        BOOST_CHECK(!consensus.pqcl.ActivationNearEnforcement(
+            deployment.nWindowSize ? deployment.nWindowSize : consensus.nMinerConfirmationWindow,
+            deployment.min_activation_height));
         BOOST_CHECK_GE(consensus.pqcl.minXmssHeight, 16);
         // Certificates of a scheme of which no key can be registered would never have a quorum
         BOOST_CHECK(consensus.pqcl.SchemesConsistent());

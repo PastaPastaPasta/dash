@@ -190,8 +190,9 @@ static void ApplyVersionBitsParameters(
     }
 }
 
-static void ApplyPQCLOptions(Consensus::PQCLParams& pqcl, const CChainParams::PQCLOptions& opts)
+static void ApplyPQCLOptions(Consensus::Params& consensus, const CChainParams::PQCLOptions& opts)
 {
+    Consensus::PQCLParams& pqcl{consensus.pqcl};
     const auto apply_quorum = [](Consensus::PQQuorumParams& quorum, const CChainParams::PQCLOptions::Quorum& shape) {
         if (shape.size < 1 || shape.size > Consensus::MAX_PQ_QUORUM_SIZE || shape.threshold < 1 ||
             shape.threshold > shape.size || shape.cycle_length < 1) {
@@ -225,6 +226,21 @@ static void ApplyPQCLOptions(Consensus::PQCLParams& pqcl, const CChainParams::PQ
             "and a registration lead of %d blocks the activation must not lie above %d",
             pqcl.freezeHeight, pqcl.activationHeight, pqcl.freezeContestWindow, pqcl.freezeRegistrationLead,
             pqcl.freezeHeight - pqcl.freezeContestWindow - pqcl.freezeRegistrationLead));
+    }
+    // With a version bit the activation is known to a node only when it is reached
+    const Consensus::BIP9Deployment& bit{consensus.vDeployments[Consensus::DEPLOYMENT_PQCL]};
+    if (pqcl.activationHeight == Consensus::PQCLParams::NEVER && bit.nStartTime != Consensus::BIP9Deployment::NEVER_ACTIVE &&
+        bit.nStartTime != Consensus::BIP9Deployment::ALWAYS_ACTIVE) {
+        const int64_t period{bit.nWindowSize ? bit.nWindowSize : consensus.nMinerConfirmationWindow};
+        if (const auto activation{pqcl.ActivationNearEnforcement(period, bit.min_activation_height)}) {
+            throw std::runtime_error(strprintf(
+                "pqcl: certificates enforced from height %d come too soon after height %d, at which the version bit "
+                "can become active (a multiple of its window of %d blocks): a node that is still below the "
+                "activation would take a BLS ChainLock for a height that is a certificate's. The enforcement "
+                "height must lie at least %d blocks above every such height: its remainder by %d at least %d",
+                pqcl.enforceHeight, *activation, period, Consensus::PQCLParams::LOCK_LOOKAHEAD, period,
+                Consensus::PQCLParams::LOCK_LOOKAHEAD));
+        }
     }
 }
 
@@ -791,7 +807,7 @@ public:
         UpdateLLMQDevnetParameters(opts);
         UpdateDevnetPowTargetSpacing(opts);
         ApplyVersionBitsParameters(consensus, opts.version_bits_parameters);
-        ApplyPQCLOptions(consensus.pqcl, opts.pqcl);
+        ApplyPQCLOptions(consensus, opts.pqcl);
 
         fDefaultConsistencyChecks = false;
         fRequireRoutableExternalIP = true;
@@ -1201,7 +1217,7 @@ private:
         }
 
         ApplyVersionBitsParameters(consensus, opts.version_bits_parameters);
-        ApplyPQCLOptions(consensus.pqcl, opts.pqcl);
+        ApplyPQCLOptions(consensus, opts.pqcl);
     }
 
     /**
