@@ -581,6 +581,11 @@ class PQCLSignerTest(PQCLTestFramework):
         self.wait_until(lambda: node.pqcl("status")["signerPeers"] > 0, timeout=30)
         time.sleep(12)
         assert_equal(self.key_info(alone), before)
+        # It has its peer, and says what does keep it from signing
+        status = node.pqcl("status")
+        assert_equal((status["signer"], status["signerHeight"], "signerWaits" in status),
+                     ("not signed: another block of this height is the tip; the block that waited is attested if it "
+                      "is the tip again", height, False))
         node.invalidateblock(other)
         node.reconsiderblock(waited)
         assert_equal(node.getbestblockhash(), waited)

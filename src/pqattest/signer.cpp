@@ -321,7 +321,19 @@ void Signer::Tick()
     // While another block is the tip, the one that waited stays remembered: nothing of its height
     // was signed, and if it is the tip again it is attested then. Attest() and Declined() forget
     // it; a block index is not freed while the node runs.
-    if (WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip()) != waiting) return;
+    const CBlockIndex* const tip{WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip())};
+    if (tip != waiting) {
+        static constexpr const char* OTHER_TIP{"not signed: another block of this height is the tip; the block that "
+                                               "waited is attested if it is the tip again"};
+        LOCK(m_mutex);
+        // Not where that other block was attested: one that is locked is, whatever waited
+        if (tip != nullptr && tip->nHeight == waiting->nHeight && m_waiting_tip == waiting &&
+            m_status_height == waiting->nHeight && m_last_height != waiting->nHeight && m_last_status != OTHER_TIP) {
+            m_last_status = OTHER_TIP;
+            LogPrint(BCLog::PQCL, "pqattest::Signer::%s -- height %d: %s\n", __func__, waiting->nHeight, m_last_status);
+        }
+        return;
+    }
     if (m_retry) m_retry();
 }
 
