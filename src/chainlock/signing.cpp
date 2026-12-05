@@ -46,7 +46,10 @@ void ChainLockSigner::Start()
 {
     m_scheduler->scheduleEvery(
         [&]() {
-            if (!m_chainlocks.IsSigningEnabled()) return;
+            // Attestations do not wait for a spork: where this node attests, the tip is looked at
+            // again whatever the spork says about BLS signing
+            const bool attests{m_attestation_signer != nullptr && pqattest::CanActivate(Params().GetConsensus())};
+            if (!attests && !m_chainlocks.IsSigningEnabled()) return;
             // regularly retry signing the current chaintip as it might have failed before due to missing islocks
             TrySignChainTip();
             Cleanup();
