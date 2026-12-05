@@ -124,6 +124,37 @@ const uint256 SIGNED_BLOCK{uint256S("51")};
 const uint256 SIGNED_MSG{uint256S("52")};
 std::array<SignedKey, 2> g_signed;
 
+//! An ML-DSA-65 key and a signature of the input's own making, then damaged as the input says. A
+//! signature made of input alone is refused at the first bound the library checks: what lies
+//! behind that is reached by signatures that were valid, under keys that differ.
+void VerifyOwnKey(FuzzedDataProvider& provider)
+{
+    auto seed{provider.ConsumeBytes<uint8_t>(mldsa65::SEED_SIZE)};
+    seed.resize(mldsa65::SEED_SIZE);
+    auto rnd{provider.ConsumeBytes<uint8_t>(mldsa65::RND_SIZE)};
+    rnd.resize(mldsa65::RND_SIZE);
+    const uint256 msg{ConsumeUInt256(provider)};
+    const Span<const uint8_t> msg_bytes{msg.begin(), msg.size()};
+    const Span<const uint8_t> context{reinterpret_cast<const uint8_t*>(MLDSA_CONTEXT.data()), MLDSA_CONTEXT.size()};
+    std::vector<uint8_t> pubkey;
+    SecureVector seckey;
+    std::vector<uint8_t> sig;
+    const bool made{mldsa65::KeyGen(seed, pubkey, seckey) && mldsa65::Sign(seckey, msg_bytes, context, rnd, sig)};
+    assert(made);
+    assert(mldsa65::Verify(pubkey, msg_bytes, context, sig));
+
+    std::vector<uint8_t> other_sig{sig};
+    std::vector<uint8_t> other_pubkey{pubkey};
+    const bool in_key{provider.ConsumeBool()};
+    std::vector<uint8_t>& damaged{in_key ? other_pubkey : other_sig};
+    for (int changes{provider.ConsumeIntegralInRange<int>(1, 4)}; changes > 0; --changes) {
+        damaged[provider.ConsumeIntegralInRange<size_t>(0, damaged.size() - 1)] ^= provider.ConsumeIntegralInRange<uint8_t>(1, 255);
+    }
+    // Two changes of one byte may undo each other
+    if (other_sig == sig && other_pubkey == pubkey) return;
+    assert(!mldsa65::Verify(other_pubkey, msg_bytes, context, other_sig));
+}
+
 void initialize_pqattest_verify()
 {
     static const auto testing_setup = MakeNoLogFileContext<>();
@@ -345,8 +376,14 @@ FUZZ_TARGET(pqattest_deserialize)
 FUZZ_TARGET(pqattest_verify, .init = initialize_pqattest_verify)
 {
     FuzzedDataProvider provider{buffer.data(), buffer.size()};
-    if (provider.ConsumeBool()) {
+    switch (provider.ConsumeIntegralInRange<int>(0, 2)) {
+    case 0:
+        break;
+    case 1:
         VerifyDamaged(provider);
+        return;
+    default:
+        VerifyOwnKey(provider);
         return;
     }
     const uint256 msg{ConsumeUInt256(provider)};
