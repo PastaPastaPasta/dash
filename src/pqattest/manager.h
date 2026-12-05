@@ -159,13 +159,13 @@ private:
         INVALID
     };
     Outcome AcceptCertificate(const CertCPtr& cert, bool verified, std::string* error) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    void EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex) const;
+    void EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex, bool was_lock = false) const;
     /** Counts the lock that the best certificate replaced as displaced if it is not on the best
      *  certificate's chain. Waits while the best certificate's block is not known. */
     void CheckReplacedLock(const CBlockIndex* best_index) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void AddPending(Pending&& pending) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void DropAgedPending(std::chrono::seconds now) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
-    void WriteCertificate(const CChainLockCert& cert) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
+    void WriteCertificate(const CChainLockCert& cert, bool is_lock) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     void Prune(int tip_height) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);
     /** The certificate database, or null if there is none and `create` is false. */
     CDBWrapper* OpenDb(bool create) const EXCLUSIVE_LOCKS_REQUIRED(m_mutex);

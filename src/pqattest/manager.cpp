@@ -30,6 +30,8 @@ namespace {
 
 constexpr uint8_t DB_CERT{'c'};
 constexpr uint8_t DB_BEST{'b'};
+//! Whether the best certificate was this node's ChainLock when it was stored
+constexpr uint8_t DB_BEST_IS_LOCK{'l'};
 constexpr uint8_t DB_PRUNED_BELOW{'p'};
 constexpr uint8_t DB_RULES{'r'};
 
@@ -147,6 +149,7 @@ void Manager::Start()
     m_chainlocks.SetCertificatesEnforced(tip != nullptr && stages.Enforced(tip->nHeight));
 
     CertCPtr best;
+    bool was_lock{false};
     {
         LOCK(m_mutex);
         int32_t best_height{-1};
@@ -168,6 +171,7 @@ void Manager::Start()
             return;
         }
         if (!db->Read(DB_BEST, best_height) || !db->Read(std::make_pair(DB_CERT, best_height), cert)) return;
+        if (!db->Read(DB_BEST_IS_LOCK, was_lock)) was_lock = false;
         best = std::make_shared<const CChainLockCert>(std::move(cert));
     }
     // What is on disk was verified when it was stored. Its block may be one this node was still
@@ -180,13 +184,16 @@ void Manager::Start()
         m_best_cert = best;
         m_certs.emplace(best->GetInvId(), best);
     }
-    LogPrintf("pqattest::Manager::%s -- loaded best certificate %s\n", __func__, best->ToString());
-    EnforceIfDue(*best, pindex);
+    LogPrintf("pqattest::Manager::%s -- loaded best certificate %s%s\n", __func__, best->ToString(),
+              was_lock ? ", which was the ChainLock" : "");
+    // What a lock is was decided when it came. A node whose tip does not tell the stages now
+    // (it lies below the block under an activation by version bit) holds its lock all the same.
+    EnforceIfDue(*best, pindex, was_lock);
 }
 
-void Manager::EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex) const
+void Manager::EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex, bool was_lock) const
 {
-    if (m_clhandler == nullptr || !GetStages().Enforced(cert.nHeight)) return;
+    if (m_clhandler == nullptr || (!was_lock && !GetStages().Enforced(cert.nHeight))) return;
     m_clhandler->ProcessCertificateLock(chainlock::ChainLockSig{cert.nHeight, cert.blockHash, CBLSSignature{}},
                                         cert.GetHash(), pindex);
 }
@@ -248,7 +255,7 @@ void Manager::DropAgedPending(std::chrono::seconds now)
     std::erase_if(m_pending, [&](const Pending& pending) { return now - pending.added > MAX_PENDING_AGE; });
 }
 
-void Manager::WriteCertificate(const CChainLockCert& cert)
+void Manager::WriteCertificate(const CChainLockCert& cert, bool is_lock)
 {
     // A certificate that cannot be stored still locks its block for as long as this process
     // runs. The disk is the environment's to fail: say so and go on.
@@ -258,6 +265,7 @@ void Manager::WriteCertificate(const CChainLockCert& cert)
         CDBBatch batch{*db};
         batch.Write(std::make_pair(DB_CERT, cert.nHeight), cert);
         batch.Write(DB_BEST, cert.nHeight);
+        batch.Write(DB_BEST_IS_LOCK, is_lock);
         batch.Write(DB_RULES, CertificateRules(m_chain_id, m_chainman.GetConsensus().pqcl));
         if (m_keep_certificates > 0) {
             // Nothing is stored below the first certificate this database gets.
@@ -444,6 +452,7 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified,
             return result(Outcome::INVALID, CertErrorString(cert_error));
         }
     }
+    const bool is_lock{GetStages().Enforced(cert->nHeight)};
     {
         LOCK(m_mutex);
         if (m_best_cert && cert->nHeight <= m_best_cert->nHeight) {
@@ -457,7 +466,7 @@ Manager::Outcome Manager::AcceptCertificate(const CertCPtr& cert, bool verified,
         m_best_cert = cert;
         CheckReplacedLock(pindex);
         m_certs.emplace(cert_id, cert);
-        WriteCertificate(*cert);
+        WriteCertificate(*cert, is_lock);
     }
     LogPrint(BCLog::PQCL, "pqattest::Manager::%s -- new best certificate %s, hash=%s\n", __func__, cert->ToString(),
              cert->GetHash().ToString());

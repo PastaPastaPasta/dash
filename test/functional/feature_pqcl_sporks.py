@@ -18,9 +18,13 @@ certificate waits for one:
 - a node that holds a certificate as its lock keeps to it at any tip, below the
   enforcement height and below the activation as well: taken there, it comes
   back; a BLS signature for a higher block is nothing to it, and a higher
-  certificate is its next lock.
+  certificate is its next lock;
+- that a certificate was a node's lock is stored with it: a node that is started
+  with its tip below the activation, where it does not know the stages of its
+  chain, holds it as its lock from the start, with SPORK_19 off and on.
 """
 
+import shutil
 import time
 
 from test_framework.messages import hash256, ser_string
@@ -29,6 +33,7 @@ from test_framework.util import (
     assert_equal,
     assert_greater_than,
     assert_raises_rpc_error,
+    force_finish_mnsync,
     set_node_times,
 )
 
@@ -59,6 +64,11 @@ class PQCLSporksTest(PQCLTestFramework):
         self.nodes[0].sporkupdate(name, value)
         self.wait_for_sporks_same()
 
+    def join(self, node):
+        for other in self.nodes:
+            if other is not node:
+                self.connect_nodes(other.index, node.index)
+
     def locked_by_its_certificate(self, block_hash):
         self.wait_for_cert(block_hash)
         self.wait_for_chainlocked_block_all_nodes(block_hash)
@@ -80,6 +90,16 @@ class PQCLSporksTest(PQCLTestFramework):
         self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.mine_quorum()
         self.set_spork("SPORK_17_QUORUM_DKG_ENABLED", OFF)
+        # The chain of a node as it is before the deployment is active, for the last scenario
+        plain = self.plain_node()
+        chain_dir = plain.datadir_path / self.chain
+        chain_before = plain.datadir_path / "chain-before-the-activation"
+        height_before = plain.getblockcount()
+        self.stop_node(plain.index)
+        shutil.copytree(chain_dir, chain_before)
+        self.start_node(plain.index)
+        force_finish_mnsync(plain)
+        self.join(plain)
         self.activate_by_name("pqcl")
         stages = node0.pqcl("status")["stages"]
         activation, enforcement = stages["activationHeight"], stages["enforcementHeight"]
@@ -140,7 +160,6 @@ class PQCLSporksTest(PQCLTestFramework):
         # SPORK_19 is off. Below the enforcement height nothing but the lock itself says that
         # locks count, and below the block under the activation the node does not know the
         # stages of its chain.
-        plain = self.plain_node()
         others = [node for node in self.nodes if node is not plain]
         held = plain.getbestchainlock()
         assert_equal(held["blockhash"], plain.getbestblockhash())
@@ -185,6 +204,39 @@ class PQCLSporksTest(PQCLTestFramework):
         self.wait_until(lambda: plain.getbestblockhash() == higher, timeout=60)
         self.wait_for_chainlocked_block(plain, higher)
         self.locked_by_its_certificate(self.mine(1)[0])
+
+        self.log.info("A node started with its tip below the activation holds the certificate it stored as its lock")
+        # Its chain is put back to what it was before the deployment was active, and its stored
+        # certificates are left: at that tip the node does not know the stages of its chain,
+        # and does not have the block the certificate is for. That the certificate was its lock
+        # is stored with it.
+        assert_greater_than(activation - 1, height_before)
+        for spork_19 in (OFF, 0):
+            self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", spork_19)
+            held = plain.getbestchainlock()
+            assert_equal((held["blockhash"], held["signature"]), (node0.getbestblockhash(), ZERO_SIG))
+            self.stop_node(plain.index)
+            certificates = plain.datadir_path / "certificates-kept"
+            shutil.move(chain_dir / "pqcl" / "certs", certificates)
+            sporks = (chain_dir / "sporks.dat").read_bytes()
+            shutil.rmtree(chain_dir)
+            shutil.copytree(chain_before, chain_dir)
+            (chain_dir / "pqcl").mkdir(exist_ok=True)
+            shutil.move(certificates, chain_dir / "pqcl" / "certs")
+            (chain_dir / "sporks.dat").write_bytes(sporks)
+            self.start_node(plain.index)
+            force_finish_mnsync(plain)
+            assert_equal(plain.getblockcount(), height_before)
+            assert plain.pqcl("status")["stages"]["activationHeight"] is None
+            best = plain.getbestchainlock()
+            assert_equal((best["blockhash"], best["height"], best["signature"], best["known_block"]),
+                         (held["blockhash"], held["height"], ZERO_SIG, False))
+            # It builds nothing below its lock, and with the others it is on the locked chain
+            assert_raises_rpc_error(-1, "would conflict with ChainLockSig", self.generate, plain, 1, sync_fun=self.no_op)
+            self.join(plain)
+            self.sync_blocks()
+            self.wait_for_chainlocked_block(plain, held["blockhash"])
+            self.locked_by_its_certificate(self.mine(1)[0])
 
 
 if __name__ == '__main__':
