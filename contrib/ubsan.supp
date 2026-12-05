@@ -21,12 +21,11 @@ shift-base:inv_steps
 shift-base:smb_apply
 shift-base:smb_steps
 shift-base:SHA384_512ProcessMessageBlock
+# The same in SHA-256, which the library does not use and the test programs do, for their inputs
+shift-base:SHA224_256ProcessMessageBlock
 # The standard library
 unsigned-integer-overflow:*/include/c++/
 implicit-integer-sign-change:*/include/c++/
 implicit-signed-integer-truncation:*/include/c++/
 implicit-unsigned-integer-truncation:*/include/c++/
 shift-base:*/include/c++/
-# The words of the arithmetic on secrets wrap by design (include/bls24/fr.h)
-unsigned-integer-overflow:bls24/fr.h
-implicit-unsigned-integer-truncation:bls24/fr.h

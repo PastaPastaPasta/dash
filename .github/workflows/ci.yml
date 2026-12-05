@@ -65,7 +65,7 @@ jobs:
           - { triplet: aarch64-linux-gnu, packages: g++-aarch64-linux-gnu qemu-user }
           - { triplet: riscv64-linux-gnu, packages: g++-riscv64-linux-gnu qemu-user }
           - { triplet: powerpc64-linux-gnu, packages: g++-powerpc64-linux-gnu qemu-user }
-          - { triplet: x86_64-w64-mingw32, packages: g++-mingw-w64-x86-64-posix wine64 }
+          - { triplet: x86_64-w64-mingw32, packages: g++-mingw-w64-x86-64-posix wine wine64 }
     steps:
       - uses: actions/checkout@v4
       - name: Install the cross compiler and the emulator
@@ -99,6 +99,8 @@ jobs:
       - name: Test
         run: ctest --test-dir build -j "$(sysctl -n hw.ncpu)" -LE reference
 
+  # RELIC's own test programs are not built here: they reach functions the library does not,
+  # which the integer checks would have to be told about one by one.
   sanitizers:
     name: ASan, UBSan and integer checks
     runs-on: ubuntu-24.04
@@ -111,7 +113,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Configure
         run: >
-          cmake -B build -DCMAKE_BUILD_TYPE=Debug -DBLS24_WERROR=ON -DBLS24_BUILD_RELIC_TESTS=ON -DBLS24_BUILD_FUZZ=ON
+          cmake -B build -DCMAKE_BUILD_TYPE=Debug -DBLS24_WERROR=ON -DBLS24_BUILD_FUZZ=ON
           "-DCMAKE_C_FLAGS=-O1 -fsanitize=address,undefined,integer -fno-omit-frame-pointer"
           "-DCMAKE_CXX_FLAGS=-O1 -fsanitize=address,undefined,integer -fno-omit-frame-pointer"
       - name: Build
