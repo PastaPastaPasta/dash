@@ -795,6 +795,14 @@ class PQCLNetworkTest(PQCLTestFramework):
         asked_of_both(withheld)
         with plain.assert_debug_log(["asked beside from peer"]):
             run_out_on_plain()
+        # A certificate that the node is handed by RPC is had as one that a peer sent
+        cert_inv = msg_inv([CInv(MSG_PQCL_CERT, cert.inv_id())])
+        for peer in (first, slow):
+            peer.send_message(cert_inv)
+            peer.wait_until(lambda: cert.inv_id() in peer.requested)
+        with plain.assert_debug_log([], unexpected_msgs=["asked beside from peer"]):
+            assert plain.pqcl("submitcert", cert.serialize().hex())["accepted"]
+            run_out_on_plain()
         plain.disconnect_p2ps()
         self.reconnect_isolated_node(plain.index, 0)
         for mn in self.mninfo:

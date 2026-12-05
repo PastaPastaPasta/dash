@@ -763,6 +763,10 @@ private:
      *  used for version 2 asset unlocks. */
     void ForgetTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(!m_object_request_mutex, ::cs_main);
 
+    /** The node has the object: no peer is asked for it anymore, on whatever way it came (a
+     *  peer, the node's own signer, RPC). */
+    void ForgetObjectRequest(const CInv& inv) EXCLUSIVE_LOCKS_REQUIRED(!m_object_request_mutex);
+
     /** Helper to process result of external handlers of message */
     void PostProcessMessage(MessageProcessingResult&& ret, NodeId node) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_object_request_mutex, !m_peer_mutex);
@@ -4058,7 +4062,7 @@ void PeerManagerImpl::PostProcessMessage(MessageProcessingResult&& result, NodeI
     for (const auto& inv : result.m_inventory) {
         // An inv being relayed is available locally, so there is no need to request it from
         // anyone anymore.
-        WITH_LOCK(m_object_request_mutex, m_object_request.ForgetTxHash(inv));
+        ForgetObjectRequest(inv);
         RelayInv(inv);
     }
 }
@@ -7269,15 +7273,22 @@ GetDataResponse PeerManagerImpl::PeerConsumeGetDataResponse(NodeId nodeid, const
     return GetDataResponse::UNREQUESTED;
 }
 
-void PeerManagerImpl::PeerForgetObjectRequest(const CInv& inv)
+void PeerManagerImpl::ForgetObjectRequest(const CInv& inv)
 {
     WITH_LOCK(m_object_request_mutex, m_object_request.ForgetTxHash(inv));
-    if (inv.type != MSG_PQCL_ATT && inv.type != MSG_PQCL_CERT) return;
-    // The node has the object. A peer that was asked for it beside, and has not sent it yet, is
-    // not counted for it: it did not keep the node waiting, somebody else was quicker.
-    for (auto& [id, state] : m_node_states) {
-        std::erase_if(state.m_pqcl_asked_beside, [&](const auto& asked) { return asked.first == inv; });
+    if (inv.type == MSG_PQCL_ATT || inv.type == MSG_PQCL_CERT) {
+        // The node has the object. A peer that was asked for it beside, and has not sent it yet,
+        // is not counted for it.
+        LOCK(::cs_main);
+        for (auto& [id, state] : m_node_states) {
+            std::erase_if(state.m_pqcl_asked_beside, [&](const auto& asked) { return asked.first == inv; });
+        }
     }
+}
+
+void PeerManagerImpl::PeerForgetObjectRequest(const CInv& inv)
+{
+    ForgetObjectRequest(inv);
 }
 
 void PeerManagerImpl::PeerPushInventory(NodeId nodeid, const CInv& inv)
