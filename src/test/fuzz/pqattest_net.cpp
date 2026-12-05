@@ -56,7 +56,8 @@ public:
         vRecv >> n >> accepted;
         const CInv inv{attestation ? MSG_PQCL_ATT : MSG_PQCL_CERT, ObjectId(n)};
         LOCK(::cs_main);
-        (void)m_peer_manager->PeerConsumeGetDataResponse(pfrom.GetId(), inv);
+        // An object that was not asked for is dropped unread, as that handler drops it
+        if (m_peer_manager->PeerConsumeGetDataResponse(pfrom.GetId(), inv) == GetDataResponse::UNREQUESTED) return;
         m_peer_manager->PeerEraseObjectRequest(pfrom.GetId(), inv);
         if (accepted & 1) m_peer_manager->PeerForgetObjectRequest(inv);
     }
