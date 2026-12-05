@@ -2201,6 +2201,11 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     ChainstateManager& chainman = *Assert(node.chainman);
 
+    // Whether InstantSend locks are still read follows from where the chain stands, and is known
+    // before a wallet, the mempool or a peer asks
+    WITH_LOCK(::cs_main,
+              node.isman->SetOffForNextBlock(pqattest::InstantSendOffAfter(chainman.ActiveChain().Tip(), chainman)));
+
     assert(!node.dstxman);
     node.dstxman = std::make_unique<CDSTXManager>(*node.chainlocks);
 
