@@ -619,9 +619,10 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::UpdatedBlockTip
         LOCK(m_mutex);
         if (m_best_cert == best) CheckReplacedLock(best_index);
     }
-    // A certificate accepted before the tip reached the enforcement height locks nothing until
-    // then, and the handler drops its lock when enforcement switches ChainLocks on.
-    if (enforced && best && m_chainlocks.GetBestChainLockHeight() < best->nHeight) {
+    // A certificate at or above the enforcement height is handed over as the lock when it is
+    // accepted, and the handler keeps it whatever the spork does. This hands it over where it
+    // was not: it was accepted or loaded at a tip that did not tell the stages.
+    if (best && m_chainlocks.GetBestChainLockHeight() < best->nHeight) {
         if (const CBlockIndex* const pindex{LookupBlock(best->blockHash)}) EnforceIfDue(*best, pindex);
     }
     return RetryPending();

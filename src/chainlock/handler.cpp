@@ -246,15 +246,14 @@ void ChainlockHandler::UpdatedBlockTip(const CBlockIndex* pindexNew, const CBloc
 void ChainlockHandler::CheckActiveState()
 {
     bool oldIsEnabled = isEnabled;
-    isEnabled = m_chainlocks.IsEnabled();
+    isEnabled = m_chainlocks.IsSwitchedOn();
 
     if (!oldIsEnabled && isEnabled) {
         // ChainLocks got activated just recently, but it's possible that it was already running before, leaving
         // us with some stale values which we should not try to enforce anymore (there probably was a good reason
-        // to disable spork19)
+        // to disable spork19). A certificate is not such a value: no spork switched it off.
         LOCK(cs);
-        m_chainlocks.ResetChainlock();
-        lastNotifyChainLockBlockIndex = nullptr;
+        if (m_chainlocks.DropLocksSwitchedOff()) lastNotifyChainLockBlockIndex = nullptr;
     }
 }
 
@@ -309,17 +308,13 @@ bool ChainlockHandler::IsTxSafeForMining(const uint256& txid) const
 // This should also not be called from validation signals, as this might result in recursive calls
 void ChainlockHandler::EnforceBestChainLock()
 {
-    if (!isEnabled) {
-        return;
-    }
-
     AssertLockNotHeld(cs);
     AssertLockNotHeld(cs_main);
 
 
-    auto [clsig, currentBestChainLockBlockIndex] = m_chainlocks.GetBestChainlockWithPindex();
+    const auto [clsig, currentBestChainLockBlockIndex, certificate] = m_chainlocks.GetLockToEnforce(isEnabled);
     if (currentBestChainLockBlockIndex == nullptr) {
-        // we don't have the header/block, so we can't do anything right now
+        // we don't have the header/block, or it is a BLS lock while those are switched off
         return;
     }
 
@@ -330,9 +325,11 @@ void ChainlockHandler::EnforceBestChainLock()
     // and mark all of them as conflicting.
     LogPrint(BCLog::CHAINLOCKS, "ChainlockHandler::%s -- enforcing block %s via CLSIG (%s)\n", __func__,
              currentBestChainLockBlockIndex->GetBlockHash().ToString(), clsig.ToString());
-    if (IsCertificateHeight(clsig.getHeight())) {
+    if (certificate) {
         // The higher certificate wins on every node, also where its block is on a branch that the
-        // lock before it ruled out. What was marked as conflicting on the way to it is not.
+        // lock before it ruled out. What was marked as conflicting on the way to it is not. That
+        // the lock is a certificate is what it was taken as, not what the tip of this moment
+        // makes of its height.
         LOCK(::cs_main);
         const CChain& chain{m_chainman.ActiveChain()};
         bool conflicting{false};
