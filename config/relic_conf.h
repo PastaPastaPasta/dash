@@ -3,7 +3,7 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 /*
- * Build configuration of the vendored RELIC (src/relic) for Dash Core: one
+ * Build configuration of the RELIC subset in relic/: one
  * pairing-friendly curve, BLS24-509, on the portable C backend.
  *
  * Upstream generates this header from include/relic_conf.h.in with CMake. The

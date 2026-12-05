@@ -4,18 +4,17 @@
 
 #include <bls24/bls24.h>
 
+#include <bls24/cleanse.h>
 #include <bls24/fr.h>
-#include <crypto/common.h>
-#include <crypto/sha256.h>
-#include <support/cleanse.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <memory>
 #include <new>
+#include <type_traits>
 #include <utility>
+#include <vector>
 
 #include <relic.h>
 
@@ -85,8 +84,8 @@ public:
         bn_new(m_value);
     }
     explicit Number(const uint8_t* scalar) : Number() { bn_read_bin(m_value, scalar, SCALAR_SIZE); }
-    explicit Number(const uint256& id) : Number() { bn_read_bin(m_value, id.begin(), id.size()); }
-    ~Number() { memory_cleanse(m_value, sizeof(m_value)); }
+    explicit Number(const Bytes32& id) : Number() { bn_read_bin(m_value, id.data(), id.size()); }
+    ~Number() { Cleanse(m_value, sizeof(m_value)); }
     Number(const Number&) = delete;
     Number& operator=(const Number&) = delete;
 
@@ -118,8 +117,13 @@ void SubMod(Number& out, const Number& a, const Number& b, const Number& order)
 
 static_assert(fr::BYTES == SCALAR_SIZE);
 
+bool IsZero(const Bytes32& id)
+{
+    return std::all_of(id.begin(), id.end(), [](uint8_t b) { return b == 0; });
+}
+
 //! The three flag bits of an encoding, or no value when they are no valid combination
-bool ReadFlags(Span<const uint8_t> bytes, bool& infinity, bool& sign)
+bool ReadFlags(std::span<const uint8_t> bytes, bool& infinity, bool& sign)
 {
     const uint8_t flags{static_cast<uint8_t>(bytes[0] & FLAG_MASK)};
     if (!(flags & FLAG_COMPRESSED)) return false;
@@ -133,7 +137,7 @@ bool ReadFlags(Span<const uint8_t> bytes, bool& infinity, bool& sign)
 }
 
 template <size_t SIZE>
-std::array<uint8_t, SIZE + 1> ToRelic(Span<const uint8_t> bytes, bool sign)
+std::array<uint8_t, SIZE + 1> ToRelic(std::span<const uint8_t> bytes, bool sign)
 {
     // RELIC's compressed form: a byte that is 2 or 3 with the sign, then the abscissa
     std::array<uint8_t, SIZE + 1> relic;
@@ -143,7 +147,7 @@ std::array<uint8_t, SIZE + 1> ToRelic(Span<const uint8_t> bytes, bool sign)
     return relic;
 }
 
-bool DecodeCurvePoint(G1& out, Span<const uint8_t> bytes, bool& infinity)
+bool DecodeCurvePoint(G1& out, std::span<const uint8_t> bytes, bool& infinity)
 {
     out = G1{};
     bool sign;
@@ -158,7 +162,7 @@ bool DecodeCurvePoint(G1& out, Span<const uint8_t> bytes, bool& infinity)
     return true;
 }
 
-bool DecodeCurvePoint(G2& out, Span<const uint8_t> bytes, bool& infinity)
+bool DecodeCurvePoint(G2& out, std::span<const uint8_t> bytes, bool& infinity)
 {
     out = G2{};
     bool sign;
@@ -230,7 +234,7 @@ bool PairingProductIsOne(const std::vector<ep_st>& g1, const std::vector<ep4_st>
 }
 
 //! Bytes of RELIC numbers, one per factor, as its simultaneous multiplications take them
-std::vector<bn_st> Numbers(Span<const Scalar> factors)
+std::vector<bn_st> Numbers(std::span<const Scalar> factors)
 {
     std::vector<bn_st> numbers(factors.size());
     for (size_t i{0}; i < factors.size(); i++) {
@@ -252,7 +256,7 @@ std::vector<bn_st> Numbers(Span<const Scalar> factors)
  * on the heap, so the whole vector is summed at once: split into small groups, as it would have
  * to be for the stack, the same sum costs more than twice the additions.
  */
-G2 BucketSum(Span<const G2* const> points, const std::vector<bn_st>& factors)
+G2 BucketSum(std::span<const G2* const> points, const std::vector<bn_st>& factors)
 {
     constexpr int SUBSCALARS{8};
     const size_t n{points.size()};
@@ -339,13 +343,6 @@ Scalar ToScalar(const Number& number)
 }
 } // namespace
 
-static std::atomic<bool> g_enabled{false};
-static thread_local int t_without_curve{0};
-bool Enabled() { return t_without_curve == 0 && g_enabled.load(std::memory_order_relaxed); }
-void SetEnabled(bool enabled) { g_enabled.store(enabled, std::memory_order_relaxed); }
-WithoutCurve::WithoutCurve() { ++t_without_curve; }
-WithoutCurve::~WithoutCurve() { --t_without_curve; }
-
 G1::G1()
 {
     Enter();
@@ -365,9 +362,8 @@ bool G1::operator==(const G1& other) const
     return ep_cmp(P(*this), P(other)) == RLC_EQ;
 }
 
-bool G1::Decode(Span<const uint8_t> bytes)
+bool G1::Decode(std::span<const uint8_t> bytes)
 {
-    if (!Enabled()) return false;
     Enter();
     bool infinity;
     if (!DecodeCurvePoint(*this, bytes, infinity)) return false;
@@ -431,9 +427,8 @@ bool G2::operator==(const G2& other) const
     return ep4_cmp(P(*this), P(other)) == RLC_EQ;
 }
 
-bool G2::Decode(Span<const uint8_t> bytes)
+bool G2::Decode(std::span<const uint8_t> bytes)
 {
-    if (!Enabled()) return false;
     Enter();
     bool infinity;
     if (!DecodeCurvePoint(*this, bytes, infinity)) return false;
@@ -490,11 +485,11 @@ bool IsSecretScalar(const uint8_t* scalar)
 
 void ScalarAdd(uint8_t* out, const uint8_t* a, const uint8_t* b) { fr::Native::AddBytes(out, a, b); }
 
-bool SecretKeyShare(uint8_t* out, Span<const uint8_t* const> coefficients, const uint256& id)
+bool SecretKeyShare(uint8_t* out, std::span<const uint8_t* const> coefficients, const Bytes32& id)
 {
     // The share of id zero is the secret itself
-    if (coefficients.empty() || id.IsNull()) return false;
-    fr::Native::Evaluate(out, coefficients.data(), coefficients.size(), id.begin(), id.size());
+    if (coefficients.empty() || IsZero(id)) return false;
+    fr::Native::Evaluate(out, coefficients.data(), coefficients.size(), id.data(), id.size());
     return true;
 }
 
@@ -507,7 +502,7 @@ G2 PublicKeyOf(const uint8_t* secret)
     return pk;
 }
 
-G1 HashToG1(Span<const uint8_t> message, std::string_view dst)
+G1 HashToG1(std::span<const uint8_t> message, std::string_view dst)
 {
     Enter();
     G1 point;
@@ -517,7 +512,7 @@ G1 HashToG1(Span<const uint8_t> message, std::string_view dst)
     return point;
 }
 
-G1 Sign(const uint8_t* secret, const uint256& hash)
+G1 Sign(const uint8_t* secret, const Bytes32& hash)
 {
     G1 sig{HashToG1(hash, SIG_DST)};
     const Number k{secret};
@@ -526,7 +521,7 @@ G1 Sign(const uint8_t* secret, const uint256& hash)
 }
 
 //! What a proof of possession signs: the encoding of the key, then the context
-static std::vector<uint8_t> PossessionMessage(const G2& pk, Span<const uint8_t> context)
+static std::vector<uint8_t> PossessionMessage(const G2& pk, std::span<const uint8_t> context)
 {
     std::vector<uint8_t> message(G2_SIZE + context.size());
     pk.Encode(message.data());
@@ -534,7 +529,7 @@ static std::vector<uint8_t> PossessionMessage(const G2& pk, Span<const uint8_t> 
     return message;
 }
 
-G1 ProvePossession(const uint8_t* secret, Span<const uint8_t> context)
+G1 ProvePossession(const uint8_t* secret, std::span<const uint8_t> context)
 {
     G1 proof{HashToG1(PossessionMessage(PublicKeyOf(secret), context), POP_DST)};
     const Number k{secret};
@@ -542,13 +537,13 @@ G1 ProvePossession(const uint8_t* secret, Span<const uint8_t> context)
     return proof;
 }
 
-bool Verify(const G2& pk, const uint256& hash, const G1& sig)
+bool Verify(const G2& pk, const Bytes32& hash, const G1& sig)
 {
     const G2* const pks[]{&pk};
-    return VerifyAggregated(pks, Span{&hash, 1}, sig);
+    return VerifyAggregated(pks, std::span<const Bytes32>{&hash, 1}, sig);
 }
 
-bool VerifyAggregated(Span<const G2* const> pks, Span<const uint256> hashes, const G1& sig)
+bool VerifyAggregated(std::span<const G2* const> pks, std::span<const Bytes32> hashes, const G1& sig)
 {
     Enter();
     if (pks.empty() || pks.size() != hashes.size() || sig.IsInfinity()) return false;
@@ -565,14 +560,14 @@ bool VerifyAggregated(Span<const G2* const> pks, Span<const uint256> hashes, con
     return PairingProductIsOne(g1, g2);
 }
 
-bool VerifyPossession(const G2& pk, const G1& proof, Span<const uint8_t> context)
+bool VerifyPossession(const G2& pk, const G1& proof, std::span<const uint8_t> context)
 {
     Enter();
     if (pk.IsInfinity() || proof.IsInfinity()) return false;
     return PairingProductIsOne({*P(proof), *P(HashToG1(PossessionMessage(pk, context), POP_DST))}, {*P(pk)});
 }
 
-G1 WeightedSum(Span<const G1* const> points, Span<const Scalar> factors)
+G1 WeightedSum(std::span<const G1* const> points, std::span<const Scalar> factors)
 {
     Enter();
     assert(points.size() == factors.size());
@@ -592,7 +587,7 @@ G1 WeightedSum(Span<const G1* const> points, Span<const Scalar> factors)
     return sum;
 }
 
-G2 WeightedSum(Span<const G2* const> points, Span<const Scalar> factors)
+G2 WeightedSum(std::span<const G2* const> points, std::span<const Scalar> factors)
 {
     Enter();
     assert(points.size() == factors.size());
@@ -614,11 +609,11 @@ G2 WeightedSum(Span<const G2* const> points, Span<const Scalar> factors)
     return sum;
 }
 
-bool PublicKeyShare(G2& out, Span<const G2* const> coefficients, const uint256& id)
+bool PublicKeyShare(G2& out, std::span<const G2* const> coefficients, const Bytes32& id)
 {
     Enter();
     // No member has id zero: its share would be the quorum key
-    if (coefficients.empty() || id.IsNull()) return false;
+    if (coefficients.empty() || IsZero(id)) return false;
     // Every coefficient times a power of the id
     const Number x{id};
     Number order, power;
@@ -635,7 +630,7 @@ bool PublicKeyShare(G2& out, Span<const G2* const> coefficients, const uint256& 
     return Ok();
 }
 
-bool Recover(G1& out, Span<const G1* const> shares, Span<const uint256> ids)
+bool Recover(G1& out, std::span<const G1* const> shares, std::span<const Bytes32> ids)
 {
     Enter();
     if (shares.empty() || shares.size() != ids.size()) return false;
@@ -647,7 +642,7 @@ bool Recover(G1& out, Span<const G1* const> shares, Span<const uint256> ids)
     //   prod_{j != i} x_j / (x_j - x_i) = (prod_j x_j) / (x_i * prod_{j != i} (x_j - x_i))
     Number numerator;
     bn_set_dig(numerator.get(), 1);
-    for (const uint256& id : ids) {
+    for (const Bytes32& id : ids) {
         MulMod(numerator, numerator, Number{id}, order);
     }
     if (bn_is_zero(numerator.get())) return false;
@@ -676,8 +671,8 @@ bool Recover(G1& out, Span<const G1* const> shares, Span<const uint256> ids)
     return Ok();
 }
 
-bool RevealedSharesFactors(std::vector<Scalar>& out, size_t coefficients, Span<const uint256> ids,
-                           Span<const Scalar> shares, Span<const Scalar> weights)
+bool RevealedSharesFactors(std::vector<Scalar>& out, size_t coefficients, std::span<const Bytes32> ids,
+                           std::span<const Scalar> shares, std::span<const Scalar> weights)
 {
     Enter();
     out.clear();
@@ -692,7 +687,7 @@ bool RevealedSharesFactors(std::vector<Scalar>& out, size_t coefficients, Span<c
     Number share_sum, product;
     bn_zero(share_sum.get());
     for (size_t i{0}; i < ids.size(); i++) {
-        if (ids[i].IsNull() || !IsSecretScalar(shares[i].data())) return false;
+        if (IsZero(ids[i]) || !IsSecretScalar(shares[i].data())) return false;
         const Number x{ids[i]};
         const Number weight{weights[i].data()};
         MulMod(product, weight, Number{shares[i].data()}, order);
@@ -723,10 +718,10 @@ G2 GeneratorOfG2()
     return generator;
 }
 
-Scalar ScalarFromId(const uint256& id)
+Scalar ScalarFromId(const Bytes32& id)
 {
     Scalar scalar{};
-    std::memcpy(scalar.data() + SCALAR_SIZE - id.size(), id.begin(), id.size());
+    std::memcpy(scalar.data() + SCALAR_SIZE - id.size(), id.data(), id.size());
     return scalar;
 }
 
@@ -752,14 +747,14 @@ bool InSubgroupByOrder(const G2& point)
     return Ok() && product.IsInfinity();
 }
 
-bool DecodeAnyCurvePoint(G1& out, Span<const uint8_t> bytes)
+bool DecodeAnyCurvePoint(G1& out, std::span<const uint8_t> bytes)
 {
     Enter();
     bool infinity;
     return DecodeCurvePoint(out, bytes, infinity);
 }
 
-bool DecodeAnyCurvePoint(G2& out, Span<const uint8_t> bytes)
+bool DecodeAnyCurvePoint(G2& out, std::span<const uint8_t> bytes)
 {
     Enter();
     bool infinity;

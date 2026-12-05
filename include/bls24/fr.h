@@ -2,10 +2,10 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#ifndef BITCOIN_BLS24_FR_H
-#define BITCOIN_BLS24_FR_H
+#ifndef BLS24_FR_H
+#define BLS24_FR_H
 
-#include <support/cleanse.h>
+#include <bls24/cleanse.h>
 
 #include <array>
 #include <cstddef>
@@ -95,7 +95,7 @@ struct Field {
         }
         Element(const Element&) = default;
         Element& operator=(const Element&) = default;
-        ~Element() { memory_cleanse(w.data(), sizeof(w)); }
+        ~Element() { Cleanse(w.data(), sizeof(w)); }
     };
 
     //! a - ORDER if that is not negative or carry is set, else a
@@ -164,7 +164,7 @@ struct Field {
             out.w[i] = t[i];
         }
         const Word carry{t[WORDS]};
-        memory_cleanse(t.data(), sizeof(t));
+        Cleanse(t.data(), sizeof(t));
         return Reduced(out, carry);
     }
 
@@ -219,4 +219,4 @@ struct Field {
 using Native = Field<NativeWord>;
 } // namespace bls24::fr
 
-#endif // BITCOIN_BLS24_FR_H
+#endif // BLS24_FR_H
