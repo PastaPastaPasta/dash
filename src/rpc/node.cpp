@@ -912,7 +912,8 @@ static RPCHelpMan setclockoffset()
         throw std::runtime_error("setclockoffset is for regression testing (-regtest mode) only");
     }
     const int64_t seconds{request.params[0].getInt<int64_t>()};
-    constexpr int64_t max_offset{int64_t{100} * 365 * 24 * 60 * 60};
+    // Ten years either way: a clock that is set back to before 1970 is none (NodeClock::now())
+    constexpr int64_t max_offset{int64_t{10} * 365 * 24 * 60 * 60};
     if (seconds < -max_offset || seconds > max_offset) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, strprintf("The offset must be in the range [-%s, %s], not %s.", max_offset, max_offset, seconds));
     }
