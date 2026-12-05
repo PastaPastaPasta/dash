@@ -263,21 +263,25 @@ def title_row(kicker, heading, *aside):
                  cls="title-row")
 
 
-def payload(value, depth=0):
-    """A decoded payload as the node gives it: names and values, nested as they are"""
+def payload(value, depth=0, links=None, key=None):
+    """A decoded payload as the node gives it: names and values, nested as they are.
+    `links` maps the name of a field to a function that gives the address of a page for its value."""
     if isinstance(value, dict):
-        return H.dl((H.div(H.dt(key), H.dd(payload(item, depth + 1))) for key, item in value.items()),
+        return H.dl((H.div(H.dt(name), H.dd(payload(item, depth + 1, links, name))) for name, item in value.items()),
                     cls="kv payload" if depth == 0 else "kv payload nested")
     if isinstance(value, list):
         if not value:
             return H.span("none", cls="muted")
         if all(not isinstance(item, (dict, list)) for item in value):
-            return H.div((H.div(payload(item, depth + 1)) for item in value), cls="stack")
-        return H.div((H.div(payload(item, depth + 1), cls="payload-item") for item in value), cls="stack")
+            return H.div((H.div(payload(item, depth + 1, links)) for item in value), cls="stack")
+        return H.div((H.div(payload(item, depth + 1, links), cls="payload-item") for item in value), cls="stack")
     if isinstance(value, bool):
         return "yes" if value else "no"
     if value is None:
         return H.span("none", cls="muted")
+    href = links[key](value) if links and key in links and isinstance(value, str) else None
+    if href:
+        return ident(value, href=href, head=16, tail=12)
     if isinstance(value, str) and len(value) > 40 and all(c in "0123456789abcdefABCDEF" for c in value):
         return H.span(ident(value, head=16, tail=12), " ", H.span(f"{len(value) // 2:,} bytes", cls="muted"), cls="hexval")
     return H.span(str(value), cls="num" if not isinstance(value, str) else "wrap")

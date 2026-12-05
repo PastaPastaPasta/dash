@@ -10,7 +10,7 @@ from . import config
 from .faucet import Faucet
 from .indexer import Indexer
 from .node import Node
-from .rpc import EXPLORER_METHODS, FAUCET_METHODS, Rpc, whitelist
+from .rpc import EXPLORER_METHODS, FAUCET_METHODS, FAUCET_PQ_METHODS, Rpc, whitelist
 from .web import App, make_server
 
 
@@ -19,6 +19,7 @@ def main():
     if sys.argv[1:] == ["rpc-methods"]:
         print("explorer:", whitelist(EXPLORER_METHODS))
         print("faucet:", whitelist(FAUCET_METHODS))
+        print("faucet with PQX_FAUCET_PQ_WALLET:", whitelist(sorted(set(FAUCET_METHODS) | set(FAUCET_PQ_METHODS))))
         return 0
     try:
         cfg = config.load()
@@ -33,8 +34,12 @@ def main():
     indexer.open()
     faucet = None
     if cfg.faucet_enabled:
-        wallet = Rpc(cfg.faucet_rpc_url, cfg.faucet_rpc_user, cfg.faucet_rpc_password, FAUCET_METHODS, wallet=cfg.faucet_wallet, record_dir=record)
-        faucet = Faucet(cfg, node, wallet, os.path.join(cfg.data_dir, "faucet.sqlite"))
+        wallet = Rpc(cfg.faucet_rpc_url, cfg.faucet_rpc_user, cfg.faucet_rpc_password, FAUCET_METHODS, wallet=cfg.faucet_wallet)
+        pq_wallet = None
+        if cfg.faucet_pq_wallet:
+            pq_wallet = Rpc(cfg.faucet_rpc_url, cfg.faucet_rpc_user, cfg.faucet_rpc_password, FAUCET_PQ_METHODS,
+                            wallet=cfg.faucet_pq_wallet)
+        faucet = Faucet(cfg, node, wallet, os.path.join(cfg.data_dir, "faucet.sqlite"), pq_wallet_rpc=pq_wallet)
     app = App(cfg, node, indexer, faucet, db_path)
     server = make_server(app, cfg.listen_host, cfg.listen_port)
     threading.Thread(target=indexer.run, name="indexer", daemon=True).start()

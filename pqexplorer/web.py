@@ -74,6 +74,13 @@ class App:
             self.local.db = db
         return db
 
+    def release_db(self):
+        """Closes the connection of the thread that served a request, when that thread ends"""
+        db = getattr(self.local, "db", None)
+        if db is not None:
+            db.close()
+            self.local.db = None
+
     def form_token(self, now=None):
         stamp = str(int(time.time() if now is None else now))
         return stamp + "." + hmac.new(self.form_key, stamp.encode(), hashlib.sha256).hexdigest()[:32]
@@ -143,6 +150,7 @@ def faucet_page(ctx, error=None, value="", sent=None):
         ("Left for the last 24 hours", ui.amount(ctx, status["left_today_sat"])),
         ("One address", f"once every {wait(cfg.faucet_address_cooldown)}"),
         ("One network address", f"once every {wait(cfg.faucet_ip_cooldown)}"),
+        ("Paid from", "a post-quantum output when one is ready, otherwise ordinary coins") if status["pq_spend"] else None,
     ])
     body = [ui.title_row(None, "Faucet"),
             H.p("Devnet coins have no value. They exist to try this network out.", cls="lead"),
@@ -299,8 +307,17 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 64
+    app = None
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.app.release_db()
 
 
 def make_server(app, host, port):
     handler = type("BoundHandler", (Handler,), {"app": app})
-    return Server((host, port), handler)
+    server = Server((host, port), handler)
+    server.app = app
+    return server

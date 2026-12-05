@@ -44,9 +44,6 @@ class Node:
     def quorums(self):
         return self.cached(5, "quorum", "listextended")
 
-    def quorum(self, llmq_type, quorum_hash):
-        return self.cached(30, "quorum", "info", llmq_type, quorum_hash)
-
     def pqcl_status(self):
         return self.cached(3, "pqcl", "status")
 

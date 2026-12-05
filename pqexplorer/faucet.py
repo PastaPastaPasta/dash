@@ -22,7 +22,8 @@ CREATE TABLE IF NOT EXISTS payouts(
   client TEXT NOT NULL,
   amount_sat INTEGER NOT NULL,
   status TEXT NOT NULL,
-  txid TEXT
+  txid TEXT,
+  source TEXT
 );
 CREATE INDEX IF NOT EXISTS payouts_address ON payouts(address, ts);
 CREATE INDEX IF NOT EXISTS payouts_client ON payouts(client, ts);
@@ -65,11 +66,21 @@ def wait_text(seconds):
     return f"{minutes} minute{'s' if minutes != 1 else ''}"
 
 
+PQ_SCRIPT_PREFIX = "5220"  # OP_2 and a push of 32 bytes: a post-quantum output
+DUST_SAT = 10_000
+
+
+def coins(sat):
+    return f"{sat // COIN}.{sat % COIN:08d}"
+
+
 class Faucet:
-    def __init__(self, cfg, node, wallet_rpc, db_path, clock=time.time):
+    def __init__(self, cfg, node, wallet_rpc, db_path, clock=time.time, pq_wallet_rpc=None):
         self.cfg = cfg
         self.node = node
         self.wallet = wallet_rpc
+        self.pq_wallet = pq_wallet_rpc
+        self.pq_fee_sat = int(cfg.faucet_pq_fee * COIN)
         self.db_path = db_path
         self.clock = clock
         self.lock = threading.Lock()
@@ -78,6 +89,9 @@ class Faucet:
         self.cap_sat = int(cfg.faucet_daily_cap * COIN)
         db = sqlite3.connect(self.db_path)
         db.executescript(SCHEMA)
+        if "source" not in {row[1] for row in db.execute("PRAGMA table_info(payouts)")}:
+            db.execute("ALTER TABLE payouts ADD COLUMN source TEXT")
+        db.commit()
         db.close()
 
     @contextlib.contextmanager
@@ -108,7 +122,7 @@ class Faucet:
         with self.connect() as db:
             paid = self.paid_today(db, int(self.clock()))
         return {"balance": self.cache.get("balance", 10, balance), "paid_today_sat": paid,
-                "left_today_sat": max(0, self.cap_sat - paid)}
+                "left_today_sat": max(0, self.cap_sat - paid), "pq_spend": self.pq_wallet is not None}
 
     def validate(self, text):
         """The address in the node's spelling, or Refused"""
@@ -148,8 +162,13 @@ class Faucet:
                     raise Refused("The faucet has given out its limit for the last 24 hours. Try again later.")
                 row = db.execute("INSERT INTO payouts(ts, address, client, amount_sat, status) VALUES(?, ?, ?, ?, 'pending')",
                                  (now, address, client, self.amount_sat)).lastrowid
+            source = "wallet"
             try:
-                txid = self.wallet.call("sendtoaddress", address, f"{self.cfg.faucet_amount:.8f}")
+                txid = self.pay_from_pq_output(address)
+                if txid is not None:
+                    source = "pq"
+                else:
+                    txid = self.wallet.call("sendtoaddress", address, coins(self.amount_sat))
             except RpcError as e:
                 self.finish(row, "failed")
                 if e.code == -6:
@@ -161,9 +180,41 @@ class Faucet:
             if not isinstance(txid, str) or len(txid) != 64:
                 self.finish(row, "unknown")
                 raise Refused("The node gave an answer the faucet does not understand.")
-            self.finish(row, "sent", txid)
+            self.finish(row, "sent", txid, source)
         return address, txid
 
-    def finish(self, row, status, txid=None):
+    def pay_from_pq_output(self, address):
+        """Pays from one post-quantum output of the second wallet, with the change back to that output's
+        address. Returns the transaction id, or None if nothing was sent this way: the caller then pays
+        from the ordinary wallet. Raises only where a transaction may have gone out."""
+        if self.pq_wallet is None:
+            return None
+        try:
+            info = self.pq_wallet.call("pqgetwalletinfo")
+            # A wallet that may sign with a state is not used: the faucet signs without one, always
+            if not info.get("active") or info.get("stateful_allowed") is not False:
+                return None
+            need = self.amount_sat + self.pq_fee_sat
+            coin = next((c for c in self.pq_wallet.call("listunspent", 1)
+                         if c.get("spendable") and c.get("safe", True) and str(c.get("scriptPubKey", "")).startswith(PQ_SCRIPT_PREFIX)
+                         and len(c["scriptPubKey"]) == 68 and c.get("address") != address and int(c["amount"] * COIN) >= need), None)
+            if coin is None:
+                return None
+            change = int(coin["amount"] * COIN) - need
+            outputs = [{address: coins(self.amount_sat)}]
+            if change >= DUST_SAT:
+                outputs.append({coin["address"]: coins(change)})
+            raw = self.pq_wallet.call("createrawtransaction", [{"txid": coin["txid"], "vout": coin["vout"]}], outputs)
+            signed = self.pq_wallet.call("signrawtransactionwithwallet", raw)
+            if not signed.get("complete"):
+                return None
+        except (RpcError, RpcUnavailable, KeyError, TypeError, ValueError):
+            return None
+        try:
+            return self.pq_wallet.call("sendrawtransaction", signed["hex"])
+        except RpcError:
+            return None  # the node refused it: nothing went out
+
+    def finish(self, row, status, txid=None, source=None):
         with self.connect() as db:
-            db.execute("UPDATE payouts SET status=?, txid=? WHERE id=?", (status, txid, row))
+            db.execute("UPDATE payouts SET status=?, txid=?, source=? WHERE id=?", (status, txid, source, row))

@@ -91,14 +91,26 @@ def finality_chips(ctx, entry, cert=None):
         chips = [ui.chip("Not locked yet", "wait")]
     else:
         chips = [ui.chip("ChainLocked", "ok"), ui.chip(entry["kind"], entry["tone"])]
-    if cert and not (entry["locked"] and "certificate" in entry["kind"]):
-        chips.append(cert_chip(cert))
+    if cert and entry["locked"] and "certificate" in entry["kind"]:
+        chips[-1] = cert_chip(ctx, cert)
+    elif cert:
+        chips.append(cert_chip(ctx, cert))
     return H.span(chips, cls="chips")
 
 
-def cert_chip(cert):
+def committee(ctx):
+    """Size and threshold of the committee that signs certificates, as `pqcl status` gives them"""
+    return (ctx.node.pqcl_status() or {}).get("chainlocksQuorum") or {}
+
+
+def signers_text(ctx, cert):
+    needed = committee(ctx).get("threshold")
+    return f"{cert['signerCount']} signers" + (f", {needed} needed" if needed else "")
+
+
+def cert_chip(ctx, cert):
     scheme = ui.SCHEMES.get(cert["scheme"], cert["scheme"])
-    return ui.chip(f"{scheme} certificate · {cert['signerCount']} signers", "lattice",
+    return ui.chip(f"{scheme} certificate · {signers_text(ctx, cert)}", "lattice",
                    title=f"Certificate {cert['hash']}, {cert['size']:,} bytes")
 
 
@@ -272,7 +284,8 @@ def block(ctx, ref):
     if cert:
         lock_rows += [
             ("Certificate", join(ui.chip(ui.SCHEMES.get(cert["scheme"], cert["scheme"]), "lattice"), " ",
-                                 H.span(f"{cert['signerCount']} signers", cls="num"))),
+                                 H.span(signers_text(ctx, cert), cls="num"),
+                                 H.span(f" of {committee(ctx)['size']} members", cls="muted") if committee(ctx).get("size") else None)),
             ("Signer bitmap", H.span(cert["signers"], cls="mono")),
             ("Certificate hash", ui.ident(cert["hash"], head=16, tail=12)),
             ("Certificate size", ui.size(cert["size"])),
@@ -294,7 +307,7 @@ def block(ctx, ref):
                 H.a(f"block {ui.number(locked_height)}", href=ctx.url(f"/block/{locked_height}")), " ", ui.chip(kind[0], kind[1]),
                 " ", H.span(f"height difference {cb['bestCLHeightDiff']}", cls="muted"))))
         elif "bestCLHeightDiff" in cb:
-            rows.append(("Best ChainLock in coinbase", H.span("none", cls="muted")))
+            rows.append(("Best ChainLock in coinbase", H.span("none: the payload carries no signature", cls="muted")))
         if "bls24SwitchHeight" in cb:
             rows.append(("BLS24-509 switch height", H.span(ui.number(cb["bls24SwitchHeight"]), cls="num") if cb["bls24SwitchHeight"]
                          else H.span("not decided", cls="muted")))
@@ -479,7 +492,10 @@ def transaction(ctx, txid):
     payload_key = next((key for key in ui.PAYLOAD_KEYS if key in tx), None)
     if tx["type"]:
         short, long = ui.SPECIAL_TYPES.get(tx["type"], (f"type {tx['type']}", "Special transaction"))
-        body = ui.payload(tx[payload_key]) if payload_key else H.p(
+        links = {"proTxHash": lambda value: ctx.url(f"/masternode/{value}"),
+                 "withdrawalAddress": lambda value: ctx.url(f"/address/{value}"),
+                 "collateralHash": lambda value: ctx.url(f"/tx/{value}") if set(value) != {"0"} else None}
+        body = ui.payload(tx[payload_key], links=links) if payload_key else H.p(
             "The node did not decode this payload.", H.span(f" {tx.get('extraPayloadSize', 0):,} bytes", cls="num"), cls="muted")
         cards.append(ui.card(f"{long} payload", body,
                              aside=H.span(ui.chip(short, "pq" if tx["type"] in (13, 17, 19) else "plain"), " ",
@@ -685,6 +701,7 @@ def masternode(ctx, pro_tx_hash):
 
     service = (state.get("addresses") or {}).get("core_p2p") or ([state["service"]] if state.get("service") else [])
     cards.append(ui.card("Registration", ui.kv([
+        ("Registration transaction", ui.ident(mn["proTxHash"], href=ctx.url(f"/tx/{mn['proTxHash']}"))),
         ("Collateral", H.span(ui.ident(mn["collateralHash"], href=ctx.url(f"/tx/{mn['collateralHash']}")), H.span(f":{mn['collateralIndex']}", cls="muted"))),
         ("Collateral address", address_link(ctx, mn.get("collateralAddress"), 34, 0)) if mn.get("collateralAddress") else None,
         ("Service", H.span(", ".join(service), cls="mono")) if service else None,
@@ -716,6 +733,18 @@ def deployment_status(entry):
     return ui.chip("Scheduled" if entry.get("height") is not None else "Not active", "wait")
 
 
+def deployment_height(ctx, entry):
+    """The height the node gives for a deployment; for one that is locked in, the earliest height it can be active at"""
+    if entry.get("height") is not None:
+        if entry.get("active"):
+            return H.a(ui.number(entry["height"]), href=ctx.url(f"/block/{entry['height']}"), cls="num")
+        return H.span(ui.number(entry["height"]), cls="num muted")
+    bip9 = entry.get("bip9") or {}
+    if bip9.get("status") == "locked_in" and bip9.get("min_activation_height"):
+        return H.span(f"not before {ui.number(bip9['min_activation_height'])}", cls="num muted")
+    return H.span("", cls="muted")
+
+
 def quorum_curve(name, attestation_names, scheme):
     """The node does not state a quorum type's curve; its name does"""
     if name in attestation_names:
@@ -727,7 +756,8 @@ def quorum_curve(name, attestation_names, scheme):
 
 def network(ctx):
     best = ctx.node.best_chainlock()
-    deployments = (ctx.node.deployments() or {}).get("deployments") or {}
+    deployment_info = ctx.node.deployments() or {}
+    deployments = deployment_info.get("deployments") or {}
     status = ctx.node.pqcl_status()
     pqinfo = ctx.node.pqinfo()
     quorums = ctx.node.quorums()
@@ -740,14 +770,15 @@ def network(ctx):
         signature = best.get("proof") if best.get("proof_scheme") else best.get("signature")
         rows += [
             ("Best ChainLock", join(H.a(f"block {ui.number(best['height'])}", href=ctx.url(f"/block/{best['blockhash']}")), " ", ui.chip(kind[0], kind[1]))),
-            ("Signature" if not best.get("proof_scheme") else "Certificate", join(ui.size(len(signature) // 2), " ", ui.ident(signature, head=16, tail=12))) if signature else None,
+            ("Certificate", ui.size(len(signature) // 2)) if signature and best.get("proof_scheme") else
+            ("Signature", join(ui.size(len(signature) // 2), " ", ui.ident(signature, head=16, tail=12))) if signature else None,
             ("Certificate hash", ui.ident(best["proof_hash"], head=16, tail=12)) if best.get("proof_hash") else None,
         ]
     else:
         rows.append(("Best ChainLock", H.span("The node reports none.", cls="muted")))
     if status and status.get("bestCertificate"):
         cert = status["bestCertificate"]
-        rows.append(("Best certificate", join(H.a(f"block {ui.number(cert['height'])}", href=ctx.url(f"/block/{cert['blockHash']}")), " ", cert_chip(cert))))
+        rows.append(("Best certificate", join(H.a(f"block {ui.number(cert['height'])}", href=ctx.url(f"/block/{cert['blockHash']}")), " ", cert_chip(ctx, cert))))
     recent = store.blocks_before(ctx.db, None, 12)
     marks = finality(ctx, [r["height"] for r in recent])
     recent_rows = []
@@ -758,7 +789,7 @@ def network(ctx):
             H.a(ui.number(r["height"]), href=ctx.url(f"/block/{r['height']}"), cls="num strong"),
             ui.chip("ChainLocked", "ok") if mark and mark["locked"] else ui.chip("Not locked yet", "wait") if mark else H.span("unknown", cls="muted"),
             ui.chip(mark["kind"], mark["tone"]) if mark and mark["locked"] else H.span("", cls="muted"),
-            join(ui.chip(ui.SCHEMES.get(cert["scheme"], cert["scheme"]), "lattice"), " ", H.span(f"{cert['signerCount']} signers", cls="num")) if cert
+            join(ui.chip(ui.SCHEMES.get(cert["scheme"], cert["scheme"]), "lattice"), " ", H.span(signers_text(ctx, cert), cls="num")) if cert
             else H.span("none" if certificates_active(ctx, r["height"]) else "", cls="muted"),
         ])
     cards.append(ui.card("Finality", ui.kv(rows),
@@ -772,11 +803,7 @@ def network(ctx):
         if entry is None:
             dep_rows.append([H.span(name, cls="mono strong"), label, ui.chip("Not scheduled", "plain"), H.span("", cls="muted")])
             continue
-        since = (entry.get("bip9") or {}).get("since")
-        height = entry.get("height", since)
-        dep_rows.append([H.span(name, cls="mono strong"), label, deployment_status(entry),
-                         H.a(ui.number(height), href=ctx.url(f"/block/{height}"), cls="num") if height is not None and entry.get("active")
-                         else H.span(ui.number(height) if height is not None else "", cls="num muted")])
+        dep_rows.append([H.span(name, cls="mono strong"), label, deployment_status(entry), deployment_height(ctx, entry)])
     dep_body = [ui.table((("Name", "c-name"), ("Feature", "c-feature hide-s"), ("Status", "c-status"), ("Height", "c-height")), dep_rows)]
     bls24 = deployments.get("bls24") or {}
     switch = bls24.get("bls24_switch")
@@ -868,8 +895,10 @@ def network(ctx):
                              id_="quorums"))
 
     if pqinfo:
+        retirement = deployment_info.get("pq_retirement") or {}
         flags = [("Post-quantum outputs", "active" if pqinfo.get("active") else "not active"),
                  ("ECDSA retired", "yes" if pqinfo.get("ecdsa_retired") else "no"),
+                 ("Grace period after a retirement", H.span(f"{ui.number(retirement['grace'])} blocks", cls="num")) if "grace" in retirement else None,
                  ("Masternode payouts to post-quantum addresses", "yes" if pqinfo.get("masternode_payouts") else "no")]
         limits = pqinfo.get("limits") or {}
         if limits:
@@ -892,10 +921,11 @@ def search(ctx):
         q = q.lower()
         if store.block_by_hash(ctx.db, q):
             return 302, ctx.url(f"/block/{q}")
-        if store.tx(ctx.db, q) or ctx.app.indexer.mempool.get(q):
-            return 302, ctx.url(f"/tx/{q}")
+        # a masternode is named by the id of its registration, which is a transaction too: its page links to that
         if any(mn["proTxHash"] == q for mn in ctx.node.masternodes()):
             return 302, ctx.url(f"/masternode/{q}")
+        if store.tx(ctx.db, q) or ctx.app.indexer.mempool.get(q):
+            return 302, ctx.url(f"/tx/{q}")
         if ctx.node.transaction(q):
             return 302, ctx.url(f"/tx/{q}")
     elif q.isalnum() and len(q) <= 120:

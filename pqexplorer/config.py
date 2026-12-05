@@ -59,6 +59,8 @@ class Config:
     faucet_address_cooldown: int
     faucet_ip_cooldown: int
     faucet_daily_cap: Decimal
+    faucet_pq_wallet: str
+    faucet_pq_fee: Decimal
 
     @property
     def faucet_enabled(self):
@@ -79,6 +81,8 @@ def load(env=None):
             raise ConfigError("PQX_FAUCET_WALLET is not set: the faucet pays from a wallet of its own")
         if faucet_cap < faucet_amount:
             raise ConfigError("PQX_FAUCET_DAILY_CAP is below PQX_FAUCET_AMOUNT")
+        if env.get("PQX_FAUCET_PQ_WALLET") == env.get("PQX_FAUCET_WALLET"):
+            raise ConfigError("PQX_FAUCET_PQ_WALLET must be another wallet than PQX_FAUCET_WALLET")
     return Config(
         rpc_url=rpc_url,
         rpc_user=env.get("PQX_RPC_USER", ""),
@@ -99,4 +103,6 @@ def load(env=None):
         faucet_address_cooldown=integer(env, "PQX_FAUCET_ADDRESS_COOLDOWN", "3600"),
         faucet_ip_cooldown=integer(env, "PQX_FAUCET_IP_COOLDOWN", "600"),
         faucet_daily_cap=faucet_cap,
+        faucet_pq_wallet=env.get("PQX_FAUCET_PQ_WALLET", ""),
+        faucet_pq_fee=amount(env, "PQX_FAUCET_PQ_FEE", "0.001"),
     )

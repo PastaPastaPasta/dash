@@ -11,6 +11,7 @@ log = logging.getLogger("pqexplorer.indexer")
 
 BATCH = 50
 MEMPOOL_LIMIT = 1000
+MEMPOOL_RECHECK = 50
 
 
 class Mempool:
@@ -106,6 +107,11 @@ class Indexer:
         row = store.tip(self.db)
         self.state.set(indexed_height=row["height"] if row else -1)
 
+    def close(self):
+        if self.db is not None:
+            self.db.close()
+            self.db = None
+
     def transaction(self):
         return Transaction(self.db)
 
@@ -152,16 +158,19 @@ class Indexer:
         old, _ = self.mempool.snapshot()
         known = {tx["txid"]: tx for tx in old}
         txs, order = {}, []
+        again = MEMPOOL_RECHECK
         for txid in txids[:MEMPOOL_LIMIT]:
             tx = known.get(txid)
-            if tx is None:
+            # An InstantSend lock comes a moment after the transaction: ask again until it is there
+            recheck = tx is not None and not tx.get("instantlock_internal") and again > 0
+            if tx is None or recheck:
+                again -= recheck
                 try:
-                    tx = self.rpc.call("getrawtransaction", txid, True)
+                    fresh = self.rpc.call("getrawtransaction", txid, True)
                 except RpcError:
                     continue  # mined or dropped since
-                tx["seen"] = int(time.time())
-            else:
-                tx = dict(tx)
+                fresh["seen"] = tx["seen"] if tx else int(time.time())
+                tx = fresh
             txs[txid] = tx
             order.append(txid)
         order.sort(key=lambda txid: -txs[txid]["seen"])

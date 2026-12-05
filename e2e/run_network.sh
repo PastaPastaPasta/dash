@@ -37,7 +37,7 @@ INI
 exec docker run -d --name "$NAME" --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -e DASHD=/usr/local/bin/dashd -e DASHCLI=/usr/local/bin/dash-cli \
-  -v "$NET_DIR:/data" -v "$CORE_TESTS:/core:ro" \
+  -v "$NET_DIR:/data" -v "$CORE_TESTS:/core:ro" -v "$here/..:/repo:ro" \
   -p "127.0.0.1:$RPC_PORT:$NODE0_RPC" \
   "$IMAGE" nice -n 10 python3 /core/test/functional/pqx_scenario.py \
     --tmpdir /data/run --nocleanup --portseed "$PORTSEED" --descriptors \

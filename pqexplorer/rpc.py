@@ -30,7 +30,6 @@ EXPLORER_METHODS = (
     "protx info",
     "protx pq_status",
     "quorum listextended",
-    "quorum info",
     "masternode count",
     "pqcl status",
     "pqcl getcert",
@@ -38,6 +37,10 @@ EXPLORER_METHODS = (
 
 # Everything the faucet asks its wallet.
 FAUCET_METHODS = ("sendtoaddress", "getbalances")
+
+# What it asks a second wallet when it is set to pay from post-quantum outputs (off by default).
+FAUCET_PQ_METHODS = ("getbalances", "pqgetwalletinfo", "listunspent", "createrawtransaction", "signrawtransactionwithwallet",
+                     "sendrawtransaction")
 
 
 def whitelist(methods):
@@ -122,7 +125,7 @@ def record(directory, method, params, answer):
     path = os.path.join(directory, f"{method}-{record_key(method, params)}.json")
     tmp = f"{path}.{threading.get_ident()}.tmp"
     with open(tmp, "w") as f:
-        json.dump({"method": method, "params": list(params), "answer": answer}, f, default=str)
+        json.dump({"method": method, "params": list(params), "answer": answer}, f, default=float)
     os.replace(tmp, path)
 
 

@@ -18,6 +18,7 @@ import hmac
 import json
 import os
 import secrets
+import sys
 import time
 from decimal import Decimal
 from pathlib import Path
@@ -34,17 +35,12 @@ from feature_pq_combined_orders import (
 from test_framework.util import assert_equal, rpc_port
 
 PQ_KINDS = ("shrincs", "slhdsa", "hybrid", "fallback", "mldsa")
-START_BACK = 30 * 3600
+START_BACK = 4 * 3600
 ENFORCE_AFTER = 288
 
-EXPLORER_METHODS = [
-    "getblockchaininfo", "getblockcount", "getbestblockhash", "getblockhash", "getblock",
-    "getblockheader", "getrawtransaction", "getrawmempool", "getmempoolinfo", "getbestchainlock",
-    "getdeploymentinfo", "getpqinfo", "getnetworkinfo", "validateaddress", "decodescript",
-    "protxlist", "protxinfo", "protxpq_status", "quorumlist", "quorumlistextended", "quoruminfo",
-    "masternodecount", "pqclstatus", "pqclgetcert", "pqclquorum", "getislocks",
-]
-FAUCET_METHODS = ["sendtoaddress", "getbalances"]
+# The explorer's and the faucet's own lists of RPC methods: the node lets these users call nothing else
+sys.path.insert(0, os.environ.get("PQX_REPO", "/repo"))
+from pqexplorer.rpc import EXPLORER_METHODS, FAUCET_METHODS, FAUCET_PQ_METHODS, whitelist  # noqa: E402
 
 
 def rpcauth(user, password):
@@ -96,19 +92,17 @@ class PqxScenario(PqCombinedTest):
         for args in self.extra_args:
             args.extend(common)
 
-        whitelist = {"explorer": EXPLORER_METHODS, "faucet": FAUCET_METHODS}
-        override = self.control / "whitelist.json"
-        if override.exists():
-            whitelist.update(json.loads(override.read_text()))
-        self.creds = {user: secrets.token_urlsafe(24) for user in whitelist}
+        allowed = {"explorer": whitelist(EXPLORER_METHODS),
+                   "faucet": whitelist(sorted(set(FAUCET_METHODS) | set(FAUCET_PQ_METHODS)))}
+        self.creds = {user: secrets.token_urlsafe(24) for user in allowed}
         exposed = ["-rpcbind=0.0.0.0", "-rpcallowip=0.0.0.0/0", "-rpcwhitelistdefault=0", "-rpcserialversion=1"]
-        for user, methods in whitelist.items():
+        for user, methods in allowed.items():
             exposed.append(f"-rpcauth={rpcauth(user, self.creds[user])}")
-            exposed.append(f"-rpcwhitelist={user}:{','.join(methods)}")
+            exposed.append(f"-rpcwhitelist={user}:{methods}")
         self.extra_args[0].extend(exposed)
         creds_file = self.control / "creds.json"
         creds_file.touch(mode=0o600)
-        creds_file.write_text(json.dumps({"users": self.creds, "whitelist": whitelist}))
+        creds_file.write_text(json.dumps({"users": self.creds, "whitelist": allowed}))
         super(PqCombinedTest, self).setup_network()
 
     # ---- objects for the explorer
@@ -149,25 +143,44 @@ class PqxScenario(PqCombinedTest):
         self.note("pq", {"addresses": addresses, "funding": {k: v[0] for k, v in funding.items()},
                          "spends": spends, "spend_block": mined, "legacy": legacy, "onward": onward})
 
-    def faucet_wallet(self, load):
-        """The faucet's wallet is on node 0 only while the network holds: the framework's own
-        wallet calls name no wallet and fail with two loaded."""
+    def special_transactions(self):
+        """One transaction of each special type the chain has, the newest of each"""
+        node = self.nodes[0]
+        found = {}
+        for height in range(node.getblockcount(), 0, -1):
+            for tx in node.getblock(node.getblockhash(height), 2)["tx"]:
+                if tx["type"] not in (0, 5, 6):
+                    found.setdefault(str(tx["type"]), tx["txid"])
+        self.note("special", found)
+
+    def faucet_wallets(self, load):
+        """The faucet's wallets ("faucet" with ordinary coins, "faucetpq" with post-quantum outputs) are
+        loaded on node 0 only while the network holds: the framework's own wallet calls name no wallet
+        and fail with more than one loaded."""
         node = self.nodes[0]
         if not load:
-            if "faucet" in node.listwallets():
-                node.unloadwallet("faucet")
+            for name in ("faucet", "faucetpq"):
+                if name in node.listwallets():
+                    node.unloadwallet(name)
             return
-        if any(w["name"] == "faucet" for w in node.listwalletdir()["wallets"]):
+        existing = {w["name"] for w in node.listwalletdir()["wallets"]}
+        if "faucet" in existing:
             node.loadwallet("faucet")
-        else:
-            node.createwallet(wallet_name="faucet", descriptors=True)
-            address = node.get_wallet_rpc("faucet").getnewaddress()
-            wallet = self.wallet()
-            for _ in range(20):
-                wallet.sendtoaddress(address, 25)
-            self.sync_mempools()
-            self.mine_transactions()
-            self.note("faucet", {"address": address})
+            node.loadwallet("faucetpq")
+            return
+        wallet = self.wallet()
+        node.createwallet(wallet_name="faucet", descriptors=True)
+        node.createwallet(wallet_name="faucetpq", descriptors=True)
+        address = node.get_wallet_rpc("faucet").getnewaddress()
+        # ML-DSA-44: a key that signs without a state
+        pq_address = node.get_wallet_rpc("faucetpq").pqgetnewaddress("", "mldsa")
+        for _ in range(20):
+            wallet.sendtoaddress(address, 25)
+        for _ in range(2):
+            wallet.sendtoaddress(pq_address, 5)
+        self.sync_mempools()
+        self.mine_transactions()
+        self.note("faucet", {"address": address, "pq_address": pq_address})
 
     # ---- holding the network
 
@@ -213,6 +226,11 @@ class PqxScenario(PqCombinedTest):
             txid = cmd.get("txid") or wallet.sendtoaddress(cmd.get("address") or wallet.getnewaddress(), cmd.get("amount", 1))
             self.wait_for_instantlock(txid, timeout=120)
             return txid
+        if op == "clock":
+            while int(time.time()) > self.mocktime:
+                # the scheduler is moved with the clock, an hour at most at a time
+                self.bump_mocktime(min(3600, int(time.time()) - self.mocktime))
+            return self.mocktime
         if op == "bump":
             self.bump_mocktime(int(cmd.get("seconds", 1)))
             return self.mocktime
@@ -224,7 +242,7 @@ class PqxScenario(PqCombinedTest):
         raise ValueError(f"unknown command {op}")
 
     def hold(self, stage):
-        self.faucet_wallet(True)
+        self.faucet_wallets(True)
         self.write_state(stage)
         self.log.info(f"Holding at stage {stage}, height {self.nodes[0].getblockcount()}")
         cmd_dir, done_dir = self.control / "cmd", self.control / "done"
@@ -237,7 +255,7 @@ class PqxScenario(PqCombinedTest):
             cmd = json.loads(path.read_text())
             path.unlink()
             if cmd["op"] in ("continue", "stop"):
-                self.faucet_wallet(False)
+                self.faucet_wallets(False)
                 (done_dir / path.name).write_text(json.dumps({"ok": True, "result": cmd["op"]}))
                 return cmd["op"]
             try:
@@ -274,6 +292,8 @@ class PqxScenario(PqCombinedTest):
         self.one_chain()
         tip = self.mine_until_attested()
         self.wait_for_chainlocked_block_all_nodes(tip)
+
+        self.special_transactions()
 
         if self.hold("shadow") == "stop":
             return

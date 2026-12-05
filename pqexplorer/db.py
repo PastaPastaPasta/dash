@@ -84,7 +84,7 @@ class IndexInconsistent(Exception):
 
 def connect(path, *, readonly=False):
     if readonly:
-        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10, check_same_thread=False)
     else:
         # the indexer opens it in the main thread and writes from its own
         db = sqlite3.connect(path, timeout=30, isolation_level=None, check_same_thread=False)
