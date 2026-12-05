@@ -11,6 +11,8 @@
 
 #include <univalue.h>
 
+bool pqattest::IsOperatorAuthSize(size_t size) { return size == CBLSSignature::SerSize; }
+
 bool CProUpAttTx::IsTriviallyValid(TxValidationState& state) const
 {
     if (nVersion != CURRENT_VERSION) {
@@ -27,8 +29,8 @@ bool CProUpAttTx::IsTriviallyValid(TxValidationState& state) const
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-pop-size");
     }
     // A key is replaced by a key of its scheme, and gives up its own slot
-    if (vchAuthSig.size() !=
-        (authType == AUTH_OPERATOR ? CBLSSignature::SerSize : pqattest::ManagementSignatureSize(key.GetScheme()))) {
+    if (authType == AUTH_OPERATOR ? !pqattest::IsOperatorAuthSize(vchAuthSig.size())
+                                  : vchAuthSig.size() != pqattest::ManagementSignatureSize(key.GetScheme())) {
         return state.Invalid(TxValidationResult::TX_BAD_SPECIAL, "bad-proupatt-auth-size");
     }
     if (authType == AUTH_OPERATOR ? nAuthExpiry != 0 : nAuthExpiry <= 0) {

@@ -24,6 +24,9 @@ struct RPCResult;
 namespace pqattest {
 /** RPC help for CAttestationKey::ToJson() */
 [[nodiscard]] RPCResult AttestationKeyJsonHelp(const std::string& key);
+/** Whether an operator's signature of a ProUpAttTx may have this size, before it is known which
+ *  key signs for the operator (VerifyOperatorAuth) */
+[[nodiscard]] bool IsOperatorAuthSize(size_t size);
 } // namespace pqattest
 
 /** Registers or replaces a masternode's attestation key of one scheme, or

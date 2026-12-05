@@ -19,6 +19,16 @@
 
 namespace pqattest {
 
+bool VerifyOperatorAuth(const CDeterministicMNState& state, const uint256& hash, Span<const uint8_t> sig)
+{
+    // The transaction type is younger than the basic scheme on every chain
+    CBLSSignature signature;
+    signature.SetBytes(sig, BLSScheme::Basic);
+    return signature.IsValid() && signature.VerifyInsecure(state.pubKeyOperator.Get(), hash, BLSScheme::Basic);
+}
+
+uint256 OperatorAuthKeyHash(const CDeterministicMNState& state) { return state.OperatorKey().GetHash(); }
+
 CDeterministicMNCPtr FindAttestationKeyHolder(const CDeterministicMNList& mn_list, const uint256& key_id)
 {
     CDeterministicMNCPtr holder;
@@ -163,10 +173,7 @@ bool CheckPayload(const CTransaction& tx, const std::optional<CProUpAttTx>& opt_
             // The transaction type is younger than the basic scheme on every chain. As for every
             // provider transaction the operator key is the tip's: a peer that relays this just
             // after the key changed is scored, here as there.
-            CBLSSignature sig;
-            sig.SetBytes(opt_ptx->vchAuthSig, BLSScheme::Basic);
-            if (!sig.IsValid() || !sig.VerifyInsecure(dmn->pdmnState->pubKeyOperator.Get(),
-                                                      ::SerializeSigHash(*opt_ptx), BLSScheme::Basic)) {
+            if (!VerifyOperatorAuth(*dmn->pdmnState, ::SerializeSigHash(*opt_ptx), opt_ptx->vchAuthSig)) {
                 return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-protx-sig");
             }
         } else {
@@ -225,7 +232,7 @@ bool PendingUpdateCheck::IsStale(const CTransaction& tx, const uint256* operator
     if (NamesVoidedSlot(*opt_ptx, m_list, m_void_since)) return true;
     if (operator_key_hash != nullptr && opt_ptx->authType == CProUpAttTx::AUTH_OPERATOR) {
         const auto dmn{m_list.GetMN(opt_ptx->proTxHash)};
-        if (!dmn || dmn->pdmnState->OperatorKey().GetHash() != *operator_key_hash) return true;
+        if (!dmn || OperatorAuthKeyHash(*dmn->pdmnState) != *operator_key_hash) return true;
     }
     return false;
 }
@@ -277,7 +284,7 @@ bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
         (was_in_slot == nullptr) == (in_slot == nullptr) && (was_in_slot == nullptr || *was_in_slot == *in_slot) &&
         prev_dmn->pdmnState->attKeys.SinceHeight(scheme) == dmn->pdmnState->attKeys.SinceHeight(scheme)};
     if (by_operator) {
-        if (prev_dmn->pdmnState->OperatorKey().GetHash() != dmn->pdmnState->OperatorKey().GetHash() || !slot_unchanged) {
+        if (OperatorAuthKeyHash(*prev_dmn->pdmnState) != OperatorAuthKeyHash(*dmn->pdmnState) || !slot_unchanged) {
             return ignored("overtaken within its block");
         }
     } else if (in_slot == nullptr || !slot_unchanged) {

@@ -30,6 +30,7 @@
 #include <evo/assetlocktx.h>
 #include <evo/providertx.h>
 #include <pqattest/protx.h>
+#include <pqattest/protx_check.h>
 #include <evo/deterministicmns.h>
 #include <instantsend/instantsend.h>
 
@@ -730,7 +731,7 @@ void CTxMemPool::addUncheckedProTx(indexed_transaction_set::iterator& newit, con
         if (proTx.authType == CProUpAttTx::AUTH_OPERATOR) {
             mapProTxRefs.emplace(proTx.proTxHash, tx_hash);
             if (auto dmn = DMNManager().GetListAtChainTip().GetMN(proTx.proTxHash)) {
-                newit->validForProTxKey = dmn->pdmnState->OperatorKey().GetHash();
+                newit->validForProTxKey = pqattest::OperatorAuthKeyHash(*dmn->pdmnState);
             }
         }
     }

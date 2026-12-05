@@ -6,6 +6,7 @@
 #define BITCOIN_PQATTEST_PROTX_CHECK_H
 
 #include <evo/types.h>
+#include <span.h>
 #include <uint256.h>
 
 #include <gsl/pointers.h>
@@ -16,6 +17,7 @@ class BlockValidationState;
 class CBlockIndex;
 class CDeterministicMNList;
 class CDeterministicMNManager;
+class CDeterministicMNState;
 class CTransaction;
 class TxValidationState;
 namespace Consensus {
@@ -34,6 +36,16 @@ struct AttestationTxRules {
     //! Operator-key authorisation has ended
     bool frozen{false};
 };
+
+/** Whether `sig` is the operator's signature of `hash` for the masternode whose state this is.
+ *  Which BLS key signs for the operator, and with it the key, the size and the check of the
+ *  signature, is one rule for every transaction the operator signs; a ProUpAttTx asks it here
+ *  and in OperatorAuthKeyHash() alone, and IsOperatorAuthSize() for the size before any state
+ *  is known. On this branch the key is the BLS12-381 operator key, basic scheme. */
+[[nodiscard]] bool VerifyOperatorAuth(const CDeterministicMNState& state, const uint256& hash, Span<const uint8_t> sig);
+/** What tells that the key VerifyOperatorAuth() checks against has changed: an update that the
+ *  operator signed waits on it in the mempool. */
+[[nodiscard]] uint256 OperatorAuthKeyHash(const CDeterministicMNState& state);
 
 /** The masternode or departed attester holding the attestation key with this id in any slot, or null. */
 [[nodiscard]] CDeterministicMNCPtr FindAttestationKeyHolder(const CDeterministicMNList& mn_list, const uint256& key_id);
