@@ -56,6 +56,7 @@ ENFORCE_HEIGHT = ACTIVATION + 40
 PUSHED_HEADERS = 40
 #: Seconds between blocks on a real network
 SPACING = 150
+SPORK_OFF = 4070908800
 
 
 class AttestationPeer(P2PInterface):
@@ -493,9 +494,66 @@ class PQCLSignerTest(PQCLTestFramework):
         assert_equal(self.key_info(alone)["attestedHeights"], before["attestedHeights"] + 2)
         assert_equal(self.key_info(alone)["floor"], before["floor"])
         self.connect_running(self.plain.index, 0)
+        # The clocks of the nodes that were set aside are where they were two blocks ago: a member
+        # that came back so would find its peers' clocks ahead of its own, and may give up its floor
+        for behind in bystanders + [self.plain]:
+            behind.setmocktime(self.mocktime)
         self.bring_back(bystanders)
         self.sync_blocks()
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
+        self.log.info("A tip that waited is put to the tests of a tip again: locked against meanwhile, it is not attested")
+        # The certificate is the lock here: one for a block the member does not have is a lock
+        # at that height all the same. Whether SPORK_19 has BLS ChainLocks on makes no difference.
+        assert node0.pqcl("status")["enforced"]
+        for spork_19 in (0, SPORK_OFF):
+            node0.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", spork_19)
+            self.wait_for_sporks_same()
+            self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == node0.getblockcount(), timeout=30)
+            before = self.key_info(alone)
+            others = [other for other in self.nodes if other is not node]
+            self.set_aside([node])
+            # The network goes on without the member: the three others are a threshold
+            self.bump_mocktime(SPACING)
+            locked = self.generate(node0, 1, sync_fun=lambda: self.sync_blocks(others))[0]
+            self.wait_for_cert(locked, others)
+            cert = node0.pqcl("getcert", node0.getblockcount())
+            assert_equal(cert["blockHash"], locked)
+            # The member has another block at that height, and waits with it for a peer of its own
+            own = self.generate(node, 1, sync_fun=self.no_op)[0]
+            assert own != locked
+
+            def waits_with_its_block():
+                status = node.pqcl("status")
+                return "waiting for 1 outbound peers that answer" in status.get("signer", "") and status["signerHeight"] == cert["height"]
+            self.wait_until(waits_with_its_block, timeout=30)
+            assert_equal(self.key_info(alone), before)
+            assert node.pqcl("submitcert", cert["hex"])["accepted"]
+            assert_equal(node.getbestblockhash(), own)
+            # The wait ends, with a peer that has neither block. The member looks at its tip again
+            # every five seconds, and every time finds a lock at its height that is not its block
+            self.set_aside(others)
+            node.setnetworkactive(True)
+            self.stand_by(node)
+            # It says so, and no longer waits
+            self.wait_until(lambda: node.pqcl("status").get("signer") == "not signed: a lock at or above this height is held",
+                            timeout=60)
+            assert_greater_than(node.pqcl("status")["signerPeers"], 0)
+            assert_equal(node.pqcl("status")["signerHeight"], cert["height"])
+            assert_equal(node.getbestblockhash(), own)
+            assert_equal(self.key_info(alone), before)
+            # Back among the others it takes the locked block, and attests that
+            node.disconnect_p2ps()
+            for other in (node0, self.plain):
+                other.setnetworkactive(True)
+            self.connect_running(self.plain.index, 0)
+            self.bring_back(bystanders + [node])
+            self.sync_blocks()
+            self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == cert["height"], timeout=30)
+            assert_equal(self.key_info(alone)["attestedHeights"], before["attestedHeights"] + 1)
+            self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+        node0.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0)
+        self.wait_for_sporks_same()
 
         self.log.info("A member whose clock is ahead finds every tip old, and says so")
         # Under a mock time, as here. With a clock that runs it asks its peers what time it is

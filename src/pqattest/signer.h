@@ -314,6 +314,11 @@ public:
      *  height may have arrived since). */
     [[nodiscard]] bool Waiting(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
+    /** The caller of Attest() does not pass a tip again that waited (Waiting), and
+     *  will not: a lock at or above its height is held. The tip no longer waits,
+     *  and the status says why it is not signed. */
+    void Declined(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
     /** Called every few seconds: Heartbeat(), and when that finds the signer no
      *  longer waiting for its peers while a tip is (Waiting) that is still this
      *  node's tip, the caller of Attest() is asked to look at its tip again

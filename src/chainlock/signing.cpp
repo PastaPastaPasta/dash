@@ -143,12 +143,14 @@ void ChainLockSigner::TrySignChainTip()
 
     if (m_chainlocks.GetBestChainLockHeight() >= pindex->nHeight) {
         // already got the same CLSIG or a better one
+        if (attest_again) m_attestation_signer->Declined(*pindex);
         return;
     }
 
     if (m_chainlocks.HasConflictingChainLock(pindex->nHeight, pindex->GetBlockHash())) {
         // don't sign if another conflicting CLSIG is already present. EnforceBestChainLock will later enforce
         // the correct chain.
+        if (attest_again) m_attestation_signer->Declined(*pindex);
         return;
     }
 

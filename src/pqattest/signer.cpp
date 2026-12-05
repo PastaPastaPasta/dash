@@ -296,6 +296,16 @@ bool Signer::Waiting(const CBlockIndex& tip)
     return m_waiting_tip == &tip && m_witness_hold.empty();
 }
 
+void Signer::Declined(const CBlockIndex& tip)
+{
+    LOCK(m_mutex);
+    if (m_waiting_tip != &tip) return;
+    m_waiting_tip = nullptr;
+    m_last_status = "not signed: a lock at or above this height is held";
+    m_status_height = tip.nHeight;
+    LogPrint(BCLog::PQCL, "pqattest::Signer::%s -- height %d: %s\n", __func__, tip.nHeight, m_last_status);
+}
+
 void Signer::Tick()
 {
     Heartbeat();
