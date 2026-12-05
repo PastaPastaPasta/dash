@@ -653,7 +653,7 @@ public:
     std::optional<std::string> FetchBlock(NodeId peer_id, const CBlockIndex& block_index) override
         EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     bool GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) const override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
-    OutboundWitness GetOutboundWitness(const CBlockIndex* tip, int depth, SteadyClock::time_point since) override
+    OutboundWitness GetOutboundWitness(const OutboundWitnessQuery& query) override
         EXCLUSIVE_LOCKS_REQUIRED(!::cs_main, !m_peer_mutex);
     void PingOutboundPeers() override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
     PeerManagerInfo GetInfo() const override EXCLUSIVE_LOCKS_REQUIRED(!m_peer_mutex);
@@ -1999,9 +1999,10 @@ static bool IsOutboundWitness(const CNode& node)
     return !node.IsInboundConn() && !node.IsFeelerConn() && !node.IsAddrFetchConn() && !node.m_masternode_probe_connection;
 }
 
-PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockIndex* tip, int depth,
-                                                                 SteadyClock::time_point since)
+PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const OutboundWitnessQuery& query)
 {
+    const CBlockIndex* const tip{query.tip};
+    const int depth{query.depth};
     std::vector<std::pair<NodeId, bool>> outbound;
     {
         LOCK(cs_main);
@@ -2021,6 +2022,7 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockInd
     OutboundWitness witness;
     std::vector<std::chrono::seconds> offsets;
     std::vector<std::chrono::seconds> fresh_offsets;
+    std::vector<std::chrono::seconds> after_offsets;
     const auto steady_now{SteadyClock::now()};
     const auto now{GetTime<std::chrono::seconds>()};
     // With a mock time the node's clock does not run: no time has passed since the handshake
@@ -2040,7 +2042,12 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockInd
         }
         offsets.push_back(offset);
         // With a clock that runs every such peer says what this node's clock is now
-        if (clock_runs || taken_steady > since) fresh_offsets.push_back(offset);
+        if (clock_runs || taken_steady > query.since) fresh_offsets.push_back(offset);
+        if (taken_steady < query.made_before) {
+            ++witness.before;
+            if (peer->m_last_message_steady.load() > query.heard_after) ++witness.stayed;
+        }
+        if (taken_steady > query.made_after) after_offsets.push_back(offset);
     }
     const auto lower_median = [](std::vector<std::chrono::seconds>& values) -> std::optional<std::chrono::seconds> {
         if (values.empty()) return std::nullopt;
@@ -2051,6 +2058,9 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const CBlockInd
     witness.fresh = static_cast<int>(fresh_offsets.size());
     witness.fresh_clock_offset = lower_median(fresh_offsets);
     if (!fresh_offsets.empty()) witness.fresh_clock_offset_upper = fresh_offsets[fresh_offsets.size() / 2];
+    witness.after = static_cast<int>(after_offsets.size());
+    witness.after_clock_offset = lower_median(after_offsets);
+    if (!after_offsets.empty()) witness.after_clock_offset_upper = after_offsets[after_offsets.size() / 2];
     return witness;
 }
 

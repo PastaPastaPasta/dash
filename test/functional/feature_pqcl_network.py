@@ -218,6 +218,9 @@ class PQCLNetworkTest(PQCLTestFramework):
         for index in dropped:
             node = self.nodes[index]
             self.wait_until(lambda: not any(named(peer, others) for peer in node.getpeerinfo()))
+            # Its clock is the test's again before it meets a peer: a peer's clock is read
+            # once, when the connection is made
+            node.setmocktime(self.mocktime)
             for other in others:
                 self.connect_running(index, other)
 

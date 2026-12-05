@@ -243,8 +243,12 @@ RPCHelpMan pqcl_status()
                  "-pqclfloorpeers no key attests a height it has no record of"},
                 {RPCResult::Type::NUM, "signerClockOffset", /*optional=*/true,
                  "Masternodes only: median of those peers' clocks less this node's clock, in seconds. When the "
-                 "peers it newly connects to are more than two block intervals ahead, the keys give up their "
-                 "restart floors"},
+                 "peers find it more than two block intervals further behind than it is known to be, the keys "
+                 "give up their restart floors"},
+                {RPCResult::Type::STR, "signerWaits", /*optional=*/true,
+                 "Masternodes only: why no key attests a height it has no record of at the moment, if the reason "
+                 "is that outbound peers do not answer (too few of them, or of those connected to before this "
+                 "node's clock jumped)"},
                 {RPCResult::Type::ARR, "registrationSchemes", "The schemes of which this chain registers keys",
                  {{RPCResult::Type::STR, "", "Scheme"}}},
             }},
@@ -303,6 +307,7 @@ RPCHelpMan pqcl_status()
                 const pqattest::PeerWitness witness{node.pqcl_signer->LastWitness()};
                 ret.pushKV("signerPeers", witness.live);
                 if (witness.clock_offset) ret.pushKV("signerClockOffset", witness.clock_offset->count());
+                if (const std::string hold{node.pqcl_signer->WitnessHold()}; !hold.empty()) ret.pushKV("signerWaits", hold);
             }
             UniValue schemes{UniValue::VARR};
             for (uint8_t scheme{1}; scheme <= 2; ++scheme) {

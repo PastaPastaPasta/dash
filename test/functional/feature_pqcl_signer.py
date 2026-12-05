@@ -496,6 +496,8 @@ class PQCLSignerTest(PQCLTestFramework):
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
 
         self.log.info("A member whose clock is ahead finds every tip old, and says so")
+        # Under a mock time, as here. With a clock that runs it asks its peers what time it is
+        # (feature_pqcl_clock.py).
         fast = seated[3]
         ahead = 6 * SPACING
         node = self.restart_member(fast, lambda: setattr(fast.get_node(self), "mocktime", self.mocktime + ahead))
@@ -506,6 +508,30 @@ class PQCLSignerTest(PQCLTestFramework):
         assert "floor" not in self.key_info(fast)
         # Put right, it gets its floor like any member that restarts
         self.bump_mocktime(1)
+        self.generate(node0, 1, sync_fun=self.sync_blocks)
+        self.wait_for_floor(fast)
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
+        self.log.info("With a clock that runs, a member whose clock is ahead asks its peers what time it is")
+        # The clocks of this test stand still, and a node reads its peers' clocks once then.
+        # This member is given the system's clock, which runs, and is years ahead of the
+        # others': by its own clock every tip is years old, and whoever kept its clock a
+        # quarter of an hour fast would keep it from ever having a floor again.
+        fast = seated[3]
+        node = self.restart_member(fast, connect=False)
+        node.setmocktime(0)
+        for other in (0, self.plain.index):
+            self.connect_running(fast.nodeIdx, other)
+        # What its peers' clocks said when they connected. The node takes the jump of its clock
+        # for a reason to synchronise its masternode data anew, which takes it half a minute.
+        ahead = int(time.time()) - self.mocktime
+        self.sync_blocks()
+        self.generate(node0, 1, sync_fun=self.sync_blocks)
+        self.wait_until(lambda: "floor" in self.key_info(fast), timeout=120)
+        assert abs(node.pqcl("status")["signerClockOffset"] + ahead) <= 10
+        assert_greater_than(self.key_info(fast)["floor"], node0.getblockcount() - 2 + CYCLE)
+        # Back on the test's clock
+        self.restart_member(fast)
         self.generate(node0, 1, sync_fun=self.sync_blocks)
         self.wait_for_floor(fast)
         self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))

@@ -229,8 +229,9 @@ public:
         //! The median of what the live peers' clocks show now less what this node's clock
         //! shows (the lower of the two middle ones). Positive: this node's clock is behind.
         //! A peer's clock is read once, in its version message; it is taken to have run on at
-        //! the pace of this node's steady clock, so a later setting or slewing of this node's
-        //! clock shows in the difference.
+        //! the pace of this node's steady clock, so a later setting of this node's clock shows
+        //! in the difference. A slewing does not: the steady clock is slewed with it. That
+        //! shows in the readings of the peers this node connects to afterwards.
         std::optional<std::chrono::seconds> clock_offset;
         //! How many of the live peers say what this node's clock is now, and the same median
         //! over those alone. With a clock that runs, all of them. Under a mock time, in which
@@ -241,19 +242,40 @@ public:
         //! The upper of the two middle ones over the same peers: more than half of them say
         //! at most this
         std::optional<std::chrono::seconds> fresh_clock_offset_upper;
+        //! How many of the live peers sent their version message before `made_before`, and how
+        //! many of those have sent anything after `heard_after`. A connection that was made
+        //! before a moment and brings a message after it is one that this process has had all
+        //! along: a process resumed from a snapshot has its earlier self's connections, on
+        //! which nothing arrives.
+        int before{0};
+        int stayed{0};
+        //! How many of the live peers sent their version message after `made_after`, and the
+        //! two middle readings of their clocks, as above
+        int after{0};
+        std::optional<std::chrono::seconds> after_clock_offset;
+        std::optional<std::chrono::seconds> after_clock_offset_upper;
+    };
+    struct OutboundWitnessQuery {
+        const CBlockIndex* tip{nullptr};
+        int depth{0};
+        SteadyClock::time_point since{};
+        SteadyClock::time_point made_before{};
+        SteadyClock::time_point heard_after{SteadyClock::time_point::max()};
+        SteadyClock::time_point made_after{SteadyClock::time_point::max()};
     };
     static constexpr std::chrono::seconds OUTBOUND_WITNESS_LIVE{15};
     /** A peer's clock less this node's as it is now: what the version handshake found, and
      *  what this node's clock has lost since on a clock that cannot be set. A clock that was
      *  set forward since the handshake is behind by that much less, one that was set back by
-     *  that much more. (The peer's clock is taken to have run true.) */
+     *  that much more. A clock that was slewed since reads as it did: the other clock was
+     *  slewed with it. (The peer's clock is taken to have run true.) */
     static constexpr std::chrono::seconds ClockOffsetNow(std::chrono::seconds at_handshake,
                                                          std::chrono::seconds steady_elapsed,
                                                          std::chrono::seconds clock_elapsed)
     {
         return at_handshake + steady_elapsed - clock_elapsed;
     }
-    virtual OutboundWitness GetOutboundWitness(const CBlockIndex* tip, int depth, SteadyClock::time_point since) = 0;
+    virtual OutboundWitness GetOutboundWitness(const OutboundWitnessQuery& query) = 0;
     /** Asks every outbound peer that has no ping outstanding for a sign of life. */
     virtual void PingOutboundPeers() = 0;
 

@@ -2391,10 +2391,20 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                 handler->PostProcess(/*from=*/-1, std::move(result));
             });
             node.pqcl_signer->SetWitness(
-                [peerman = node.peerman.get()](const CBlockIndex* tip, int depth, SteadyClock::time_point since) {
-                    const PeerManager::OutboundWitness witness{peerman->GetOutboundWitness(tip, depth, since)};
-                    return pqattest::PeerWitness{witness.live, witness.at_tip, witness.clock_offset, witness.fresh,
-                                                 witness.fresh_clock_offset, witness.fresh_clock_offset_upper};
+                [peerman = node.peerman.get()](const pqattest::WitnessQuery& query) {
+                    const PeerManager::OutboundWitness witness{peerman->GetOutboundWitness(
+                        {query.tip, query.depth, query.since, query.made_before, query.heard_after, query.made_after})};
+                    return pqattest::PeerWitness{witness.live,
+                                                 witness.at_tip,
+                                                 witness.clock_offset,
+                                                 witness.fresh,
+                                                 witness.fresh_clock_offset,
+                                                 witness.fresh_clock_offset_upper,
+                                                 witness.before,
+                                                 witness.stayed,
+                                                 witness.after,
+                                                 witness.after_clock_offset,
+                                                 witness.after_clock_offset_upper};
                 },
                 [peerman = node.peerman.get()] { peerman->PingOutboundPeers(); });
             node.scheduler->scheduleEvery([signer = node.pqcl_signer.get()] { signer->Heartbeat(); },
