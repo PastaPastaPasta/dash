@@ -47,9 +47,9 @@ enum class LLMQType : uint8_t {
 
     // Quorums of post-quantum attestation keys, selected without a DKG. They are described by
     // Consensus::PQQuorumParams (pqattest/params.h) and are never part of Consensus::Params::llmqs.
-    LLMQ_PQ_100_75 = 130,     // 100 members, 75 threshold, one per hour: ChainLock certificates
+    LLMQ_PQ_100_67 = 130,     // 100 members, 67 threshold, one per hour: ChainLock certificates
     LLMQ_PQ_100_67_EVO = 131, // 100 EvoNodes, 67 threshold, one per hour: Platform
-    LLMQ_PQ_50_38 = 132,      // 50 members, 38 threshold, one per hour: testnet ChainLock certificates
+    LLMQ_PQ_50_34 = 132,      // 50 members, 34 threshold, one per hour: testnet ChainLock certificates
     LLMQ_PQ_25_17_EVO = 133,  // 25 EvoNodes, 17 threshold, one per hour: testnet Platform
     LLMQ_PQ_TEST = 134,       // 4 members, 3 threshold, 8 blocks. Regtest; -pqclparams may change it
     LLMQ_PQ_TEST_EVO = 135,   // 4 EvoNodes, 3 threshold, 8 blocks. Regtest; -pqclplatformparams may change it

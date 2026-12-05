@@ -407,9 +407,9 @@ void RecheckPending(benchmark::Bench& bench, int masternodes, bool indexed)
 void SelectFrom(benchmark::Bench& bench, int masternodes)
 {
     const CDeterministicMNList list{ListWithKeys(Scheme::XMSS, masternodes)};
-    const uint256 modifier{QuorumModifier(Consensus::PQ_100_75.type, BLOCK)};
+    const uint256 modifier{QuorumModifier(Consensus::PQ_100_67.type, BLOCK)};
     bench.minEpochIterations(20).run([&] {
-        const auto members{SelectMembers(Consensus::PQ_100_75, static_cast<uint8_t>(Scheme::XMSS), list, modifier, CYCLE)};
+        const auto members{SelectMembers(Consensus::PQ_100_67, static_cast<uint8_t>(Scheme::XMSS), list, modifier, CYCLE)};
         assert(members.size() == 100);
     });
 }
@@ -431,13 +431,13 @@ static void PQAttest_XMSS_Verify_h16(benchmark::Bench& bench) { XmssVerify(bench
 static void PQAttest_XMSS_Verify_h20(benchmark::Bench& bench) { XmssVerify(bench, 20); }
 static void PQAttest_CertVerify_MLDSA65_3of4(benchmark::Bench& bench) { CertVerifyMldsa(bench, 4, 3); }
 static void PQAttest_CertVerify_MLDSA65_9of12(benchmark::Bench& bench) { CertVerifyMldsa(bench, 12, 9); }
-static void PQAttest_CertVerify_MLDSA65_38of50(benchmark::Bench& bench) { CertVerifyMldsa(bench, 50, 38); }
-static void PQAttest_CertVerify_MLDSA65_75of100(benchmark::Bench& bench) { CertVerifyMldsa(bench, 100, 75); }
+static void PQAttest_CertVerify_MLDSA65_34of50(benchmark::Bench& bench) { CertVerifyMldsa(bench, 50, 34); }
+static void PQAttest_CertVerify_MLDSA65_67of100(benchmark::Bench& bench) { CertVerifyMldsa(bench, 100, 67); }
 static void PQAttest_CertVerify_MLDSA65_240of400(benchmark::Bench& bench) { CertVerifyMldsa(bench, 400, 240); }
 static void PQAttest_CertVerify_XMSS_3of4(benchmark::Bench& bench) { CertVerifyXmss(bench, 4, 3); }
 static void PQAttest_CertVerify_XMSS_9of12(benchmark::Bench& bench) { CertVerifyXmss(bench, 12, 9); }
-static void PQAttest_CertVerify_XMSS_38of50(benchmark::Bench& bench) { CertVerifyXmss(bench, 50, 38); }
-static void PQAttest_CertVerify_XMSS_75of100(benchmark::Bench& bench) { CertVerifyXmss(bench, 100, 75); }
+static void PQAttest_CertVerify_XMSS_34of50(benchmark::Bench& bench) { CertVerifyXmss(bench, 50, 34); }
+static void PQAttest_CertVerify_XMSS_67of100(benchmark::Bench& bench) { CertVerifyXmss(bench, 100, 67); }
 static void PQAttest_CertVerify_XMSS_240of400(benchmark::Bench& bench) { CertVerifyXmss(bench, 400, 240); }
 static void PQAttest_SelectQuorum_100of3000(benchmark::Bench& bench) { SelectFrom(bench, 3000); }
 static void PQAttest_StoreList_3000_MLDSA65(benchmark::Bench& bench) { StoreList(bench, Scheme::MLDSA65, 3000); }
@@ -462,13 +462,13 @@ BENCHMARK(PQAttest_XMSS_Verify_h16, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_XMSS_Verify_h20, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_MLDSA65_3of4, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_MLDSA65_9of12, benchmark::PriorityLevel::HIGH)
-BENCHMARK(PQAttest_CertVerify_MLDSA65_38of50, benchmark::PriorityLevel::HIGH)
-BENCHMARK(PQAttest_CertVerify_MLDSA65_75of100, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_CertVerify_MLDSA65_34of50, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_CertVerify_MLDSA65_67of100, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_MLDSA65_240of400, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_XMSS_3of4, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_XMSS_9of12, benchmark::PriorityLevel::HIGH)
-BENCHMARK(PQAttest_CertVerify_XMSS_38of50, benchmark::PriorityLevel::HIGH)
-BENCHMARK(PQAttest_CertVerify_XMSS_75of100, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_CertVerify_XMSS_34of50, benchmark::PriorityLevel::HIGH)
+BENCHMARK(PQAttest_CertVerify_XMSS_67of100, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_CertVerify_XMSS_240of400, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_SelectQuorum_100of3000, benchmark::PriorityLevel::HIGH)
 BENCHMARK(PQAttest_StoreList_3000_MLDSA65, benchmark::PriorityLevel::HIGH)

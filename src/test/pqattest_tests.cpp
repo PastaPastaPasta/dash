@@ -54,6 +54,7 @@
 #include <memory>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using namespace pqattest;
@@ -1958,6 +1959,17 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(0));
         BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(3));
         BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(9));
+    }
+    // The quorum of a ChainLock has one shape on every scheme: the threshold of the BLS quorum
+    // of that role, two thirds of the members and one more
+    for (const auto& [params, type, name, size, threshold] :
+         {std::tuple{main.get(), 130, "pq_100_67", 100, 67}, std::tuple{testnet.get(), 132, "pq_50_34", 50, 34}}) {
+        const auto& quorum{params->GetConsensus().pqcl.chainlocks};
+        BOOST_CHECK_EQUAL(static_cast<int>(quorum.type), type);
+        BOOST_CHECK_EQUAL(quorum.name, name);
+        BOOST_CHECK_EQUAL(quorum.size, size);
+        BOOST_CHECK_EQUAL(quorum.threshold, threshold);
+        BOOST_CHECK_EQUAL(quorum.threshold, 2 * quorum.size / 3 + 1);
     }
 
     const auto regtest_with = [](const std::vector<std::string>& values) {

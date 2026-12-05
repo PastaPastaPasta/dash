@@ -335,7 +335,7 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.pqcl.scheme = 1;              // ML-DSA-65
         consensus.pqcl.registrationSchemes = 0x01; // ML-DSA-65 alone
-        consensus.pqcl.chainlocks = Consensus::PQ_100_75;
+        consensus.pqcl.chainlocks = Consensus::PQ_100_67;
         consensus.pqcl.platform = Consensus::PQ_100_67_EVO;
 
         consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000c15981a81af44a6abe1a"); // 2563000
@@ -554,7 +554,7 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.pqcl.scheme = 1;              // ML-DSA-65
         consensus.pqcl.registrationSchemes = 0x01; // ML-DSA-65 alone
-        consensus.pqcl.chainlocks = Consensus::PQ_50_38;
+        consensus.pqcl.chainlocks = Consensus::PQ_50_34;
         consensus.pqcl.platform = Consensus::PQ_25_17_EVO;
 
         consensus.nMinimumChainWork = uint256S("0x00000000000000000000000000000000000000000000000003ed573a939487fc"); // 1550000

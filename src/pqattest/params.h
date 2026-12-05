@@ -120,9 +120,9 @@ struct PQCLParams {
     }
 };
 
-inline constexpr PQQuorumParams PQ_100_75{LLMQType::LLMQ_PQ_100_75, "pq_100_75", 100, 75, 24, 24, false};
+inline constexpr PQQuorumParams PQ_100_67{LLMQType::LLMQ_PQ_100_67, "pq_100_67", 100, 67, 24, 24, false};
 inline constexpr PQQuorumParams PQ_100_67_EVO{LLMQType::LLMQ_PQ_100_67_EVO, "pq_100_67_evo", 100, 67, 24, 24, true};
-inline constexpr PQQuorumParams PQ_50_38{LLMQType::LLMQ_PQ_50_38, "pq_50_38", 50, 38, 24, 24, false};
+inline constexpr PQQuorumParams PQ_50_34{LLMQType::LLMQ_PQ_50_34, "pq_50_34", 50, 34, 24, 24, false};
 inline constexpr PQQuorumParams PQ_25_17_EVO{LLMQType::LLMQ_PQ_25_17_EVO, "pq_25_17_evo", 25, 17, 24, 24, true};
 inline constexpr PQQuorumParams PQ_TEST{LLMQType::LLMQ_PQ_TEST, "pq_test", 4, 3, 8, 4, false};
 inline constexpr PQQuorumParams PQ_TEST_EVO{LLMQType::LLMQ_PQ_TEST_EVO, "pq_test_evo", 4, 3, 8, 4, true};
