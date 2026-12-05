@@ -1,66 +1,73 @@
-# RELIC in Dash Core
+# RELIC, the `dash-subtree` branch
 
-This directory is a subset of [RELIC](https://github.com/relic-toolkit/relic), an
-elliptic-curve and pairing library, with one local change (see below).
+This branch is a subset of [RELIC](https://github.com/relic-toolkit/relic), an
+elliptic-curve and pairing library, with one local change. It exists to be
+pulled as a git subtree: `git subtree` cannot leave paths out, so the trim and
+the change are commits here, on top of upstream's history.
 
 | | |
 |---|---|
 | Upstream | https://github.com/relic-toolkit/relic |
-| Version | release tag `0.8.0` |
-| Commit | `97db921bf8cbf9221742c7655c5099b1741cb286` (2026-11-15) |
-| Licence | Apache-2.0 OR LGPL-2.1-or-later (`LICENSE`, `LICENSE.Apache-2.0`, `LICENSE.LGPL-2.1`). Dash Core uses it under Apache-2.0. |
+| Base | release tag `0.8.0`, commit `97db921bf8cbf9221742c7655c5099b1741cb286` (2026-11-15) |
+| Licence | Apache-2.0 OR LGPL-2.1-or-later (`LICENSE`, `LICENSE.Apache-2.0`, `LICENSE.LGPL-2.1`). The consumers of this branch use it under Apache-2.0. |
 
 ## What it is used for
 
 BLS signatures on the pairing-friendly curve BLS24-509 (RELIC's `B24_P509`): the
 field tower, both curve groups, the optimal ate pairing, subgroup checks and the
-mapping of messages to the curve. `src/bls24` is the only code that includes
-RELIC's headers.
+mapping of messages to the curve.
 
-## What was copied
+## The commits on top of the base
 
-From the upstream tree at the commit above, without changes to any file but
-`src/relic_core.c`:
+1. **Trim to the BLS24-509 subset on the portable backend.** Removes files and
+   changes none. Kept, identical to the base:
+   - `COPYRIGHT`, `LICENSE*`, `README.md`
+   - `include/` (all headers)
+   - `src/relic_conf.c`, `src/relic_core.c`, `src/relic_err.c`, `src/relic_util.c`,
+     `src/relic_test.c`
+   - `src/arch`, `src/bn`, `src/dv`, `src/fp`, `src/fpx`, `src/ep`, `src/epx`,
+     `src/pp`, `src/pc`, `src/md`, `src/rand`, `src/tmpl`, `src/low/easy`
+   - `test/test_{core,bn,dv,fp,fpx,ep,epx,pp,pc,md}.c`
 
-- `COPYRIGHT`, `LICENSE*`, `README.md`
-- `include/` (all headers)
-- `src/relic_conf.c`, `src/relic_core.c`, `src/relic_err.c`, `src/relic_util.c`,
-  `src/relic_test.c`
-- `src/arch`, `src/bn`, `src/dv`, `src/fp`, `src/fpx`, `src/ep`, `src/epx`,
-  `src/pp`, `src/pc`, `src/md`, `src/rand`, `src/tmpl`, `src/low/easy`
-- `test/test_{core,bn,dv,fp,fpx,ep,epx,pp,pc,md}.c`
+   Removed: the other arithmetic backends (`src/low/*` except `easy`), binary
+   fields and curves, Edwards curves, the protocol collection (`src/cp`), block
+   ciphers, multi-party code, benchmarks, demos, presets, tools, documentation,
+   CI files and upstream's CMake files.
+2. **core: no default context when `DASH_RELIC_NO_DEFAULT_CTX` is defined**
+   (`src/relic_core.c`). With the define, the default context `first_ctx` is not
+   defined and `core_init()` fails when the thread has no context set. Upstream
+   keeps `first_ctx` in thread-local storage, 258 kB that every thread of the
+   process is given whether it uses the library or not. The consumer allocates a
+   thread's context when the thread first uses the curve and passes it with
+   `core_set()`. Without the define nothing changes; RELIC's own test programs
+   are built without it and use the default context.
+3. This file.
 
-Left out: the other arithmetic backends (`src/low/*` except `easy`), binary
-fields and curves, Edwards curves, the protocol collection (`src/cp`), block
-ciphers, multi-party code, benchmarks, demos, presets, documentation and
-upstream's CMake files.
-
-## Local change
-
-`src/relic_core.c`: with `DASH_RELIC_NO_DEFAULT_CTX` defined the default context
-`first_ctx` is not defined and `core_init()` fails when the thread has no context
-set. Upstream keeps `first_ctx` in thread-local storage, 258 kB that every thread
-of the process is given whether it uses the library or not: 17 MiB of resident
-memory for a node and 38 MiB for a masternode, measured. `src/bls24` allocates a
-thread's context when the thread first uses the curve and passes it with
-`core_set()`. The define is set in `src/bls24/relic/relic_conf.h` for every build
-but that of RELIC's own tests, which use the default context. `git diff
-974e426484b -- src/relic` shows the change.
+`git diff 0.8.0 -- . ':!DASH-VENDORING.md'` shows the trim and the change, and
+`git diff 0.8.0 --diff-filter=M` the change alone.
 
 ## How it is built
 
 Upstream configures the library through CMake options that end up in a generated
-`relic_conf.h`. Dash does not run upstream's build. `cmake/relic.cmake` lists the
-sources and `src/bls24/relic/relic_conf.h` is the configuration, written out
-once and the same for every host: BLS24-509 only, the portable C backend
-(`ARITH=easy`, no assembly and no GMP), stack allocation, one context per
-thread, error checking on.
-
-`-DBUILD_RELIC_TESTS=ON` builds upstream's own test programs against that exact
-configuration and registers them with CTest as `relic_*`.
+`relic_conf.h`. This branch has no build files. The consumer lists the sources
+and supplies `relic_conf.h`, written out once and the same for every host:
+BLS24-509 only, the portable C backend (`ARITH=easy`, no assembly and no GMP),
+stack allocation, one context per thread, error checking on.
 
 ## Updating
 
-Copy the same set of paths from a newer upstream commit, update the table above,
-regenerate nothing, and run the `relic_*` tests and `test_dash --run_test=bls24_tests`.
-If upstream adds a configuration option, add it to `src/bls24/relic/relic_conf.h`.
+The branch is never rewritten, so that every commit a consumer has pinned stays
+reachable.
+
+```bash
+git merge <new upstream tag>
+# repeat the removal for files upstream added outside the kept set, then
+# check whether the local change is still needed and update the table above
+git push <remote> dash-subtree
+# in the consumer
+git subtree pull --prefix=relic <remote> dash-subtree --squash
+```
+
+A new upstream base is its own step in the consumer: the known-answer
+transcript must be the same bytes on every host before and after, and a new
+configuration option of upstream's goes into the consumer's `relic_conf.h`.
