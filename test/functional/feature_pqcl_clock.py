@@ -17,7 +17,11 @@ does not: the node's clock is the system's, set forward and back while it runs
   right is what a process looks like that was resumed from a snapshot with its
   clock put right: the key gives its floor up;
 - a clock that was not set and that those peers find behind is what such a
-  process looks like with its clock left as it was: the same.
+  process looks like with its clock left as it was: the same;
+- peers that such a process has connected to before its clock is set right say
+  where the clock is, like any others: that they were there before says nothing;
+- a node that asks no peer (-pqclfloorpeers=0) takes a clock that is set forward
+  by more than a cycle of blocks for a process that was resumed.
 """
 
 import re
@@ -30,8 +34,22 @@ from test_framework.util import assert_equal
 ACTIVATION = 20
 #: Seconds between blocks: two of them are what a clock may be behind, or be set by, unnoticed
 SPACING = 150
+#: Blocks one attestation quorum of the chain serves
+CYCLE = 8
 FLOOR_PEERS = 2
 GIVEN_UP = "No key attests a new height until it has a new floor"
+
+
+class QuietPeer(P2PInterface):
+    """A peer that can stop answering: what is at the other end of a connection that a
+    process resumed from a snapshot has of its earlier self."""
+    def __init__(self):
+        super().__init__()
+        self.gone = False
+
+    def on_ping(self, message):
+        if not self.gone:
+            super().on_ping(message)
 
 
 class PQCLClockTest(BitcoinTestFramework):
@@ -73,9 +91,9 @@ class PQCLClockTest(BitcoinTestFramework):
             return abs(status.get("signerClockOffset", 10**9) + offset) <= 3 and "signerWaits" not in status
         self.wait_until(settled, timeout=60)
 
-    def peer_with_clock(self, ahead):
+    def peer_with_clock(self, ahead, peer=None):
         """A peer whose clock is this many seconds ahead of the system's"""
-        peer = P2PInterface()
+        peer = peer or P2PInterface()
         send_version = peer.peer_connect_send_version
 
         def send_version_with_its_clock(services):
@@ -163,6 +181,44 @@ class PQCLClockTest(BitcoinTestFramework):
             node.add_outbound_p2p_connection(self.peer_with_clock(age + behind), p2p_idx=2 * FLOOR_PEERS)
             time.sleep(12)
             assert_equal(self.floor(key_id), 0)
+
+        self.log.info("A snapshot that has peers again before its clock is set right: they say where the clock is")
+        # A clock that is right, and three peers that find it so
+        node.disconnect_p2ps()
+        self.wait_until(lambda: self.status()["signerPeers"] == 0, timeout=60)
+        node.setclockoffset(0)
+        earlier = [node.add_outbound_p2p_connection(self.peer_with_clock(0, QuietPeer()), p2p_idx=p2p_idx)
+                   for p2p_idx in range(3)]
+        self.wait_until(lambda: self.status()["signerPeers"] == 3 and "signerWaits" not in self.status(), timeout=60)
+        key_id = self.new_key()
+        time.sleep(6)
+        assert_equal(self.floor(key_id), 0)
+        # The process is resumed from a snapshot of some minutes ago: nobody is at the other
+        # end of its connections, which look alive to it for a while. Its clock is the
+        # snapshot's, so the peers it connects to now find it behind, and are outnumbered at
+        # first. Then its machine sets the clock right. The new peers were there before that
+        # and answer after it, as the peers of a process that ran on do. What they say is that
+        # the clock is behind where such a setting would have left a clock that was right.
+        with node.assert_debug_log(["behind the clocks of the outbound peers it has connected to", GIVEN_UP], timeout=60):
+            for peer in earlier:
+                peer.gone = True
+            for p2p_idx in range(FLOOR_PEERS):
+                node.add_outbound_p2p_connection(self.peer_with_clock(age), p2p_idx=3 + p2p_idx)
+            node.setclockoffset(age)
+        assert_equal(self.floor(key_id), None)
+
+        self.log.info("A node that asks no peer takes a clock set forward by more than a cycle for a snapshot that was resumed")
+        node.disconnect_p2ps()
+        self.restart_node(0, extra_args=[arg for arg in self.extra_args[0] if not arg.startswith("-pqclfloorpeers")] +
+                          ["-pqclfloorpeers=0"])
+        key_id = self.new_key()
+        with node.assert_debug_log([], unexpected_msgs=[GIVEN_UP]):
+            node.setclockoffset(CYCLE * SPACING - 60)
+            time.sleep(7)
+            assert_equal(self.floor(key_id), 0)
+        with node.assert_debug_log(["this node was not running, or its clock was set", GIVEN_UP], timeout=60):
+            node.setclockoffset(2 * CYCLE * SPACING)
+        assert_equal(self.floor(key_id), None)
 
 
 if __name__ == '__main__':

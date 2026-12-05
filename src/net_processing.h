@@ -233,6 +233,8 @@ public:
         //! in the difference. A slewing does not: the steady clock is slewed with it. That
         //! shows in the readings of the peers this node connects to afterwards.
         std::optional<std::chrono::seconds> clock_offset;
+        //! The upper of the two middle ones: more than half of the live peers say at most this
+        std::optional<std::chrono::seconds> clock_offset_upper;
         //! How many of the live peers say what this node's clock is now, and the same median
         //! over those alone. With a clock that runs, all of them. Under a mock time, in which
         //! a peer's clock is read at the handshake and never again, those that sent their
@@ -242,26 +244,23 @@ public:
         //! The upper of the two middle ones over the same peers: more than half of them say
         //! at most this
         std::optional<std::chrono::seconds> fresh_clock_offset_upper;
-        //! How many of the live peers sent their version message before `made_before`, and how
-        //! many of those have sent anything after `heard_after`. A connection that was made
-        //! before a moment and brings a message after it is one that this process has had all
-        //! along: a process resumed from a snapshot has its earlier self's connections, on
-        //! which nothing arrives.
-        int before{0};
-        int stayed{0};
-        //! How many of the live peers sent their version message after `made_after`, and the
-        //! two middle readings of their clocks, as above
-        int after{0};
-        std::optional<std::chrono::seconds> after_clock_offset;
-        std::optional<std::chrono::seconds> after_clock_offset_upper;
+        //! How many of the live peers have answered a ping that this node sent after
+        //! `answered_after`, and the two middle readings of their clocks, as above. A peer that
+        //! was heard from lately need not be there: a process resumed from a snapshot has its
+        //! earlier self's connections, and what had arrived on them. An answer to something
+        //! that was sent after a moment comes from a peer that is there after it.
+        int answered{0};
+        std::optional<std::chrono::seconds> answered_clock_offset;
+        std::optional<std::chrono::seconds> answered_clock_offset_upper;
     };
     struct OutboundWitnessQuery {
         const CBlockIndex* tip{nullptr};
         int depth{0};
         SteadyClock::time_point since{};
-        SteadyClock::time_point made_before{};
-        SteadyClock::time_point heard_after{SteadyClock::time_point::max()};
-        SteadyClock::time_point made_after{SteadyClock::time_point::max()};
+        SteadyClock::time_point answered_after{SteadyClock::time_point::max()};
+        //! This node's two clocks as the asker read them, which the peers' clocks are compared
+        //! with. Without them they are read when the question is answered.
+        std::optional<std::pair<std::chrono::seconds, SteadyClock::time_point>> clocks{};
     };
     static constexpr std::chrono::seconds OUTBOUND_WITNESS_LIVE{15};
     /** A peer's clock less this node's as it is now: what the version handshake found, and

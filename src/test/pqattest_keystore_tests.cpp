@@ -770,7 +770,6 @@ BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers
     using pqattest::ClockVerdict;
     const auto cycle{3600s};
     const auto tolerance{300s};
-    const auto patience{15s};
     ClockState state;
     SteadyClock::time_point steady{1000h};
     // A look five seconds after the one before it, by the clock that cannot be set
@@ -785,7 +784,7 @@ BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers
         look.unwitnessed = unwitnessed;
         look.behind = behind;
         look.behind_upper = behind_upper ? behind_upper : behind;
-        return pqattest::JudgeClock(look, cycle, tolerance, patience, state);
+        return pqattest::JudgeClock(look, cycle, tolerance, state);
     };
     const auto seen = [&](std::chrono::seconds behind) { return judge(5s, true, 5s, behind); };
 
@@ -867,54 +866,53 @@ BOOST_AUTO_TEST_CASE(a_clock_that_is_set_is_told_from_a_process_that_was_resumed
     using pqattest::ClockVerdict;
     const auto cycle{3600s};
     const auto tolerance{300s};
-    const auto patience{15s};
     ClockState state;
     SteadyClock::time_point steady{1000h};
-    // What the peers read: nothing at first. A clock that is set moves every reading with it,
-    // of the peers that were there and of the ones that come after.
+    // What the peers that are there read: nothing at first. A clock that is set moves every
+    // reading with it, also the reading of a connection that nobody is at the other end of
+    // any more (`dead`: what a process resumed from a snapshot has of its earlier self).
     std::chrono::seconds reading{0};
+    std::chrono::seconds dead{0};
     enum class Peers {
-        NONE,   //!< no peer answers
-        STALE,  //!< the peers of before are there and have not answered since the jump
-        STAYED, //!< they have
-        NEW,    //!< peers that the node has connected to since the jump
+        NONE,   //!< no peer is heard from
+        DEAD,   //!< the connections look alive, and nobody has answered a ping since the setting
+        ANSWER, //!< enough peers have
     };
     struct Look {
         std::chrono::milliseconds set{0};
         std::chrono::seconds ran{5};
-        Peers peers{Peers::STAYED};
-        //! What one of two new peers reads less, if they do not agree
+        Peers peers{Peers::ANSWER};
+        //! What one of two peers that answer reads less, if they do not agree
         std::chrono::seconds one_reads_less{0};
+        bool sees{true};
     };
     const auto judge = [&](const Look& with) {
         steady += with.ran;
-        reading -= std::chrono::duration_cast<std::chrono::seconds>(with.set);
+        const auto set{std::chrono::duration_cast<std::chrono::seconds>(with.set)};
+        reading -= set;
+        dead -= set;
         ClockLook look;
-        look.gap = with.ran + std::chrono::duration_cast<std::chrono::seconds>(with.set);
+        look.gap = with.ran + set;
         look.set = with.set;
         look.at = steady;
-        look.sees = true;
-        look.can_see = with.peers == Peers::STALE || with.peers == Peers::STAYED;
-        look.seen = with.peers == Peers::STAYED;
+        look.sees = with.sees;
         look.witnessed = with.peers != Peers::NONE;
         look.unwitnessed = with.ran;
-        if (look.witnessed) {
-            look.behind = reading - with.one_reads_less;
-            look.behind_upper = reading;
+        if (with.peers == Peers::DEAD) look.behind = look.behind_upper = dead;
+        if (with.peers == Peers::ANSWER) {
+            look.behind = look.answered = reading - with.one_reads_less;
+            look.behind_upper = look.answered_upper = reading;
         }
-        if (with.peers == Peers::NEW) {
-            look.after = look.behind;
-            look.after_upper = look.behind_upper;
-        }
-        return pqattest::JudgeClock(look, cycle, tolerance, patience, state);
+        return pqattest::JudgeClock(look, cycle, tolerance, state);
     };
     const auto runs_on = [&] { return judge({}); };
     BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
 
     // Whoever gives a member the time sets its clock back six minutes and right again, over
-    // and over. The connections the member had answer after each: it ran through all of it.
+    // and over. Its peers answer after each and find the clock where the setting left it.
     for (int round{0}; round < 50; ++round) {
         for (const auto set : {-360s, 360s}) {
+            // The answers of this look are to pings of before the setting
             BOOST_CHECK(judge({.set = set}) == ClockVerdict::PENDING);
             BOOST_CHECK(state.unseen.has_value());
             BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
@@ -930,119 +928,171 @@ BOOST_AUTO_TEST_CASE(a_clock_that_is_set_is_told_from_a_process_that_was_resumed
         for (int step{0}; step < 10; ++step) BOOST_CHECK(judge({.set = 299s}) == ClockVerdict::KEEP);
         BOOST_CHECK(state.allowed == 0s);
     }
-    // A second setting before the first is seen through: answers count from the last one
+    // A second setting before anybody has answered the first: answers count from the last one
     BOOST_CHECK(judge({.set = -400s}) == ClockVerdict::PENDING);
+    const auto first_setting{state.unseen->since};
     BOOST_CHECK(judge({.set = -400s}) == ClockVerdict::PENDING);
+    BOOST_CHECK(state.unseen->since > first_setting);
     BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
     BOOST_CHECK(state.allowed == 800s);
     BOOST_CHECK(judge({.set = 800s}) == ClockVerdict::PENDING);
     BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
 
     // Set forward two hours. A node drops its connections itself then (they look timed out
-    // to it), so nobody of before answers: the peers it connects to next find its clock two
-    // hours ahead of theirs, which is where the setting left it.
+    // to it): the peers it connects to next find its clock two hours ahead of theirs, which is
+    // where the setting left it.
     BOOST_CHECK(judge({.set = 7200s, .peers = Peers::NONE}) == ClockVerdict::PENDING);
     for (int look{0}; look < 100; ++look) BOOST_CHECK(judge({.peers = Peers::NONE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::KEEP);
+    BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
     BOOST_CHECK(!state.unseen);
     BOOST_CHECK(state.allowed == -7200s);
     // A clock that is two hours fast and stays so says nothing, whoever is asked
     for (int look{0}; look < 100; ++look) BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
-    // Set back again, which the connections it has now see through
     BOOST_CHECK(judge({.set = -7200s}) == ClockVerdict::PENDING);
     BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
     BOOST_CHECK(state.allowed == 0s);
     // Forward and back every few seconds for an hour: nothing is given up
     for (int round{0}; round < 300; ++round) {
         BOOST_CHECK(judge({.set = 7200s, .peers = Peers::NONE}) == ClockVerdict::PENDING);
-        BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::KEEP);
+        BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
         BOOST_CHECK(judge({.set = -7200s}) == ClockVerdict::PENDING);
         BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
     }
     BOOST_CHECK(state.allowed == 0s);
 
     // A snapshot of two hours whose clock is set right when it is resumed. The connections it
-    // has are its earlier self's: nothing arrives on them. The peers it connects to find its
-    // clock right, which is two hours behind where a setting of two hours would have left a
-    // clock that was right before.
+    // has are its earlier self's: they look alive for a while, and no ping is answered on
+    // them. The peers that do answer find its clock right, which is two hours behind where a
+    // setting of two hours would have left a clock that was right before.
     reading = 7200s; // what the clock is behind while it is the snapshot's
-    BOOST_CHECK(judge({.set = 7200s, .peers = Peers::STALE}) == ClockVerdict::PENDING);
-    for (int look{0}; look < 10; ++look) BOOST_CHECK(judge({.peers = Peers::STALE}) == ClockVerdict::PENDING);
+    BOOST_CHECK(judge({.set = 7200s, .peers = Peers::DEAD}) == ClockVerdict::PENDING);
+    for (int look{0}; look < 10; ++look) BOOST_CHECK(judge({.peers = Peers::DEAD}) == ClockVerdict::PENDING);
     BOOST_CHECK(judge({.peers = Peers::NONE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::BEHIND);
+    BOOST_CHECK(runs_on() == ClockVerdict::BEHIND);
     BOOST_CHECK(!state.unseen);
     BOOST_CHECK(state.allowed == 0s);
     BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
+    // The same, with its clock set right some seconds after it is resumed, when it has
+    // connected to new peers already. They were there before the setting and answer after it:
+    // that says where the clock is, not that the process ran on.
+    reading = 7200s;
+    dead = 0s;
+    BOOST_CHECK(judge({.peers = Peers::DEAD}) == ClockVerdict::KEEP);
+    BOOST_CHECK(judge({.set = 7200s, .peers = Peers::DEAD}) == ClockVerdict::PENDING);
+    BOOST_CHECK(runs_on() == ClockVerdict::BEHIND);
+    BOOST_CHECK(state.allowed == 0s);
+    dead = 0s;
     // A snapshot of ten minutes, clock set right: less than a cycle, more than the tolerance
     reading = 600s;
-    BOOST_CHECK(judge({.set = 600s, .peers = Peers::STALE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::BEHIND);
+    BOOST_CHECK(judge({.set = 600s, .peers = Peers::DEAD}) == ClockVerdict::PENDING);
+    BOOST_CHECK(runs_on() == ClockVerdict::BEHIND);
     BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
-    // One of the first two peers it connects to says that its clock is where it should be:
-    // one of two is not more than half, either way
+    // One of the first two peers that answer says that its clock is where it should be: one
+    // of two is not more than half, either way
     reading = 600s;
     BOOST_CHECK(judge({.set = 600s, .peers = Peers::NONE}) == ClockVerdict::PENDING);
     for (int look{0}; look < 10; ++look) {
-        BOOST_CHECK(judge({.peers = Peers::NEW, .one_reads_less = 600s}) == ClockVerdict::PENDING);
+        BOOST_CHECK(judge({.one_reads_less = 600s}) == ClockVerdict::PENDING);
     }
-    BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::BEHIND);
+    BOOST_CHECK(runs_on() == ClockVerdict::BEHIND);
     // A snapshot of four minutes, clock set right: within the tolerance, as a clock that is
     // four minutes behind is
     reading = 240s;
-    BOOST_CHECK(judge({.set = 240s, .peers = Peers::NEW}) == ClockVerdict::KEEP);
+    BOOST_CHECK(judge({.set = 240s}) == ClockVerdict::KEEP);
     state.allowed = 0s;
     // A snapshot of two hours whose clock is left as it is: the peers it connects to say so
     reading = 7200s;
     BOOST_CHECK(judge({.peers = Peers::NONE}) == ClockVerdict::HOLD);
-    BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::BEHIND);
+    BOOST_CHECK(runs_on() == ClockVerdict::BEHIND);
     BOOST_CHECK(state.allowed == 7200s);
-    // and its clock is then set right, which the peers it has by now see through
+    // and its clock is then set right, which the peers it has by now find it to be
     BOOST_CHECK(judge({.set = 7200s}) == ClockVerdict::PENDING);
     BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
     BOOST_CHECK(state.allowed == 0s);
     // The same snapshot with its clock set half the way: an hour behind where that leaves it
     reading = 7200s;
     BOOST_CHECK(judge({.set = 3600s, .peers = Peers::NONE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::BEHIND);
+    BOOST_CHECK(runs_on() == ClockVerdict::BEHIND);
     BOOST_CHECK(state.allowed == 3600s);
     reading = 0s;
     state.allowed = 0s;
 
-    // A process that was held up for two hours while its machine ran on: no clock was set.
-    // Its connections answer when it is back,
-    BOOST_CHECK(judge({.ran = 7200s, .peers = Peers::STALE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
-    // or they are gone, as a snapshot's are on a machine that brings both clocks forward:
-    // the peers' clocks do not tell the two apart, and the floors go. At once without them,
-    BOOST_CHECK(judge({.ran = 7200s, .peers = Peers::NONE}) == ClockVerdict::GAP);
-    BOOST_CHECK(judge({.ran = 7200s, .peers = Peers::NEW}) == ClockVerdict::GAP);
-    // and when they have not answered for a while
-    BOOST_CHECK(judge({.ran = 7200s, .peers = Peers::STALE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::STALE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::STALE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::STALE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::STALE}) == ClockVerdict::GAP);
+    // A process that did not run for two hours, by the clock that cannot be set: held up
+    // while its machine ran on, or resumed on a machine that brings both clocks forward. The
+    // peers' clocks do not tell the two apart, and no connection of an honest peer outlives
+    // such a time: the floors go, whoever answers.
+    for (const Peers peers : {Peers::NONE, Peers::DEAD, Peers::ANSWER}) {
+        BOOST_CHECK(judge({.ran = 7200s, .peers = peers}) == ClockVerdict::GAP);
+        BOOST_CHECK(!state.unseen);
+    }
+    // Also in the middle of a wait
+    BOOST_CHECK(judge({.set = 400s}) == ClockVerdict::PENDING);
+    BOOST_CHECK(judge({.ran = cycle + 1s}) == ClockVerdict::GAP);
     BOOST_CHECK(!state.unseen);
+    BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
+    BOOST_CHECK(judge({.set = -400s}) == ClockVerdict::PENDING);
+    BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
     BOOST_CHECK(state.allowed == 0s);
 
-    // Opposite settings that nobody saw through and that leave the clock where it was
+    // Opposite settings that nobody answered and that leave the clock where it was
     BOOST_CHECK(judge({.set = -400s, .peers = Peers::NONE}) == ClockVerdict::PENDING);
     BOOST_CHECK(judge({.set = 400s, .peers = Peers::NONE}) == ClockVerdict::PENDING);
-    BOOST_CHECK(judge({.peers = Peers::NEW}) == ClockVerdict::KEEP);
+    BOOST_CHECK(runs_on() == ClockVerdict::KEEP);
     BOOST_CHECK(!state.unseen);
     BOOST_CHECK(state.allowed == 0s);
 
-    // A node that asks no peer, or runs on a mock time: a gap between two looks is all it sees
-    const auto unasked = [&](std::chrono::seconds gap) {
-        ClockLook look;
-        look.gap = gap;
-        look.at = steady += 5s;
-        look.witnessed = true;
-        look.unwitnessed = 5s;
-        return pqattest::JudgeClock(look, cycle, tolerance, patience, state);
+    // A node that asks no peer (-pqclfloorpeers=0) has nobody to say what a setting was. A
+    // clock that was set forward by more than a cycle is what a snapshot of that age looks
+    // like that was resumed with its clock set right, and is taken for one.
+    const auto unasked = [&](std::chrono::milliseconds set, std::chrono::seconds ran = 5s) {
+        return judge({.set = set, .ran = ran, .sees = false});
     };
-    BOOST_CHECK(unasked(cycle) == ClockVerdict::KEEP);
-    BOOST_CHECK(unasked(cycle + 1s) == ClockVerdict::GAP);
+    BOOST_CHECK(unasked(0s, cycle) == ClockVerdict::KEEP);
+    BOOST_CHECK(unasked(0s, cycle + 1s) == ClockVerdict::GAP);
+    BOOST_CHECK(unasked(cycle - 5s) == ClockVerdict::KEEP);
+    BOOST_CHECK(unasked(cycle) == ClockVerdict::GAP);
+    BOOST_CHECK(unasked(3 * cycle) == ClockVerdict::GAP);
+    BOOST_CHECK(unasked(-3 * cycle) == ClockVerdict::KEEP);
+    BOOST_CHECK(!state.unseen);
+    // A wait for peers ends where they are no longer asked
+    BOOST_CHECK(judge({.set = 400s}) == ClockVerdict::PENDING);
+    BOOST_CHECK(unasked(0s) == ClockVerdict::KEEP);
+    BOOST_CHECK(!state.unseen);
+}
+
+BOOST_AUTO_TEST_CASE(what_a_clock_was_set_by_adds_up_over_any_number_of_looks)
+{
+    using namespace std::chrono_literals;
+    pqattest::ClockSettings settings;
+    const std::chrono::microseconds started{1700000000s};
+    std::chrono::microseconds wall{started};
+    const SteadyClock::time_point first{1000h};
+    SteadyClock::time_point steady{first};
+    std::chrono::milliseconds sum{0};
+    std::chrono::milliseconds was_set{0};
+    // Three weeks of looks about five seconds apart, none of them on a millisecond, and the
+    // clock set back six minutes and right again once a day
+    for (int n{0}; n < 21 * 17280; ++n) {
+        const std::chrono::nanoseconds passed{5s + std::chrono::nanoseconds{(int64_t{n} * 7919) % 999983 + 400000}};
+        steady += passed;
+        std::chrono::milliseconds expected{0};
+        if (n % 17280 == 100) expected = -360s;
+        if (n % 17280 == 200) expected = 360s;
+        was_set += expected;
+        // Both clocks run alike, and each is read in its own unit
+        wall = started + std::chrono::duration_cast<std::chrono::microseconds>(steady - first) + was_set;
+        const auto set{settings.Look(wall, steady)};
+        BOOST_REQUIRE_MESSAGE(set >= expected - 1ms && set <= expected + 1ms,
+                              strprintf("look %d: set by %d ms, found %d ms", n, expected.count(), set.count()));
+        sum += set;
+        BOOST_REQUIRE(sum >= was_set - 1ms && sum <= was_set + 1ms);
+    }
+    BOOST_CHECK(was_set == 0ms);
+    // After a time in which the clock was a mock time, the next look is a first one
+    settings.Reset();
+    BOOST_CHECK(settings.Look(wall + 1h, steady + 5s) == 0ms);
+    BOOST_CHECK(settings.Look(wall + 1h + 5s, steady + 10s) == 0ms);
+    BOOST_CHECK(settings.Look(wall + 2h + 10s, steady + 15s) == 1h);
 }
 
 BOOST_AUTO_TEST_CASE(a_store_keeps_to_the_keys_its_chain_registers)

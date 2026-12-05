@@ -483,6 +483,10 @@ struct Peer {
     std::atomic<std::chrono::seconds> m_time_offset_taken{0s};
     std::atomic<SteadyClock::time_point> m_time_offset_taken_steady{SteadyClock::time_point{}};
     std::atomic<SteadyClock::time_point> m_last_message_steady{SteadyClock::time_point{}};
+    /** When the ping that is out was sent, and when the last ping that the peer answered was
+     *  sent, by the clock that cannot be set (GetOutboundWitness). */
+    std::atomic<SteadyClock::time_point> m_ping_sent_steady{SteadyClock::time_point{}};
+    std::atomic<SteadyClock::time_point> m_answered_ping_sent_steady{SteadyClock::time_point{}};
 
     explicit Peer(NodeId id, ServiceFlags our_services)
         : m_id(id)
@@ -2047,9 +2051,9 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const OutboundW
     OutboundWitness witness;
     std::vector<std::chrono::seconds> offsets;
     std::vector<std::chrono::seconds> fresh_offsets;
-    std::vector<std::chrono::seconds> after_offsets;
-    const auto steady_now{SteadyClock::now()};
-    const auto now{GetTime<std::chrono::seconds>()};
+    std::vector<std::chrono::seconds> answered_offsets;
+    const auto steady_now{query.clocks ? query.clocks->second : SteadyClock::now()};
+    const auto now{query.clocks ? query.clocks->first : GetTime<std::chrono::seconds>()};
     // With a mock time the node's clock does not run: no time has passed since the handshake
     // but what the clock was set forward by, which the peer's is taken to have been as well
     const bool clock_runs{GetMockTime() == 0s};
@@ -2068,24 +2072,20 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const OutboundW
         offsets.push_back(offset);
         // With a clock that runs every such peer says what this node's clock is now
         if (clock_runs || taken_steady > query.since) fresh_offsets.push_back(offset);
-        if (taken_steady < query.made_before) {
-            ++witness.before;
-            if (peer->m_last_message_steady.load() > query.heard_after) ++witness.stayed;
-        }
-        if (taken_steady > query.made_after) after_offsets.push_back(offset);
+        if (peer->m_answered_ping_sent_steady.load() > query.answered_after) answered_offsets.push_back(offset);
     }
-    const auto lower_median = [](std::vector<std::chrono::seconds>& values) -> std::optional<std::chrono::seconds> {
-        if (values.empty()) return std::nullopt;
+    //! The two middle values: the lower and the upper
+    using Middle = std::pair<std::optional<std::chrono::seconds>, std::optional<std::chrono::seconds>>;
+    const auto middle = [](std::vector<std::chrono::seconds>& values) -> Middle {
+        if (values.empty()) return {};
         std::sort(values.begin(), values.end());
-        return values[(values.size() - 1) / 2];
+        return {values[(values.size() - 1) / 2], values[values.size() / 2]};
     };
-    witness.clock_offset = lower_median(offsets);
+    std::tie(witness.clock_offset, witness.clock_offset_upper) = middle(offsets);
     witness.fresh = static_cast<int>(fresh_offsets.size());
-    witness.fresh_clock_offset = lower_median(fresh_offsets);
-    if (!fresh_offsets.empty()) witness.fresh_clock_offset_upper = fresh_offsets[fresh_offsets.size() / 2];
-    witness.after = static_cast<int>(after_offsets.size());
-    witness.after_clock_offset = lower_median(after_offsets);
-    if (!after_offsets.empty()) witness.after_clock_offset_upper = after_offsets[after_offsets.size() / 2];
+    std::tie(witness.fresh_clock_offset, witness.fresh_clock_offset_upper) = middle(fresh_offsets);
+    witness.answered = static_cast<int>(answered_offsets.size());
+    std::tie(witness.answered_clock_offset, witness.answered_clock_offset_upper) = middle(answered_offsets);
     return witness;
 }
 
@@ -5720,6 +5720,7 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                 if (nonce == peer->m_ping_nonce_sent) {
                     // Matching pong received, this ping is no longer outstanding
                     bPingFinished = true;
+                    peer->m_answered_ping_sent_steady = peer->m_ping_sent_steady.load();
                     const auto ping_time = ping_end - peer->m_ping_start.load();
                     if (ping_time.count() >= 0) {
                         // Let connman know about this successful ping-pong
@@ -6437,6 +6438,7 @@ void PeerManagerImpl::MaybeSendPing(CNode& node_to, Peer& peer, std::chrono::mic
         } while (nonce == 0);
         peer.m_ping_queued = false;
         peer.m_ping_start = now;
+        peer.m_ping_sent_steady = SteadyClock::now();
         peer.m_ping_nonce_sent = nonce;
         MakeAndPushMessage(node_to, NetMsgType::PING, nonce);
     }

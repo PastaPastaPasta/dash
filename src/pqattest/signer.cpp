@@ -56,9 +56,11 @@ std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why
     // clock is what its time source makes it, and a clock that is kept fast would find every
     // tip old for good. (The peers are trusted with more below: with where the network is.)
     // Not under a mock time, in which a peer's clock is read once and stays what it was then.
-    const bool peers_clock{m_floor_peers > 0 && witness.live >= m_floor_peers && witness.clock_offset &&
+    // It takes more than half of them to say that this node's clock is ahead: the upper of the
+    // two middle readings.
+    const bool peers_clock{m_floor_peers > 0 && witness.live >= m_floor_peers && witness.clock_offset_upper &&
                            GetMockTime() == std::chrono::seconds{0}};
-    const int64_t now{GetTime() + (peers_clock ? witness.clock_offset->count() : 0)};
+    const int64_t now{GetTime() + (peers_clock ? witness.clock_offset_upper->count() : 0)};
     if (tip.GetBlockTime() < now - fresh_for) {
         why_not = "waiting for a recent block before attesting after a restart";
         // With too few peers to say, a clock that runs fast makes every tip look old. Say so:
@@ -104,46 +106,37 @@ std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why
 }
 
 ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time, std::chrono::seconds tolerance,
-                        std::chrono::seconds patience, ClockState& state)
+                        ClockState& state)
 {
-    const SteadyClock::time_point looked{state.looked};
-    state.looked = look.at;
-    // What this node's clock is set by, its peers' clocks are not
+    // What the peers are expected to read moves with every setting of the clock
     state.allowed -= look.set;
-
+    if (!look.sees) state.unseen.reset();
     ClockVerdict verdict{ClockVerdict::KEEP};
-    // By the clock that cannot be set
+    // How long the process ran between the two looks: the clock's advance without what the
+    // clock was set by
     const std::chrono::seconds ran{look.gap - std::chrono::duration_cast<std::chrono::seconds>(look.set)};
-    const bool jumped{ran > cycle_time || look.set > tolerance || look.set < -tolerance};
-    if (!look.sees) {
-        // Nobody to see through anything
+    const bool set{look.sees && (look.set > tolerance || look.set < -tolerance)};
+    if (ran > cycle_time || (!look.sees && look.gap > cycle_time)) {
+        // A process that did not run. Where nobody can say what a setting of the clock was,
+        // a clock that was set forward by as much is taken for the same.
         state.unseen.reset();
-        if (ran > cycle_time) verdict = ClockVerdict::GAP;
-    } else if (jumped || state.unseen) {
-        if (!state.unseen) state.unseen = ClockState::Unseen{.before = looked, .since = look.at};
-        ClockState::Unseen& unseen{*state.unseen};
-        // Answers count from the look that found the last jump, and not at that look
-        if (jumped) unseen.since = look.at;
-        unseen.ran = std::max(unseen.ran, ran);
-        unseen.set += look.set;
-        if (!jumped && look.seen) {
-            state.unseen.reset();
-        } else if (unseen.ran > cycle_time) {
-            // It did not run. Whether it was held up or resumed, only its connections can say
-            if (look.can_see && look.at - unseen.since <= patience) return ClockVerdict::PENDING;
-            state.unseen.reset();
-            verdict = ClockVerdict::GAP;
-        } else if (!jumped && look.after && *look.after > state.allowed + tolerance) {
-            // Its clock was set, and that is not all: the peers it has connected to since
-            // find it behind where the setting must have left it
-            state.unseen.reset();
-            state.allowed = *look.after;
-            return ClockVerdict::BEHIND;
-        } else if (!jumped && look.after && look.after_upper.value_or(*look.after) <= state.allowed + tolerance) {
-            state.unseen.reset();
-        } else {
-            return ClockVerdict::PENDING;
+        verdict = ClockVerdict::GAP;
+    } else if (set || state.unseen) {
+        if (set) {
+            // Whoever is to say where this left the clock has to be there after it
+            if (!state.unseen) state.unseen = ClockState::Unseen{};
+            state.unseen->since = look.at;
         }
+        state.unseen->set += look.set;
+        if (set || !look.answered) return ClockVerdict::PENDING;
+        if (*look.answered > state.allowed + tolerance) {
+            // Behind where the setting must have left it: a snapshot whose clock was set
+            state.unseen.reset();
+            state.allowed = *look.answered;
+            return ClockVerdict::BEHIND;
+        }
+        if (look.answered_upper.value_or(*look.answered) > state.allowed + tolerance) return ClockVerdict::PENDING;
+        state.unseen.reset();
     }
     if (verdict == ClockVerdict::KEEP) {
         if (!look.witnessed) return ClockVerdict::HOLD;
@@ -183,15 +176,13 @@ bool Signer::Heartbeat()
         LOCK(m_mutex);
         looks = m_looks;
         query.since = m_offset_judged;
-        if (m_clock.unseen) {
-            query.made_before = m_clock.unseen->before;
-            query.heard_after = m_clock.unseen->since;
-            query.made_after = m_clock.unseen->since;
-        } else {
-            // For a jump that this look may find: the peers of the look before it
-            query.made_before = m_clock.looked;
-        }
+        if (m_clock.unseen) query.answered_after = m_clock.unseen->since;
     }
+    // The two clocks are read before the peers are pinged and asked: a ping that follows this
+    // look was sent after it, and the peers' clocks are compared with these readings
+    const auto wall{GetTime<std::chrono::microseconds>()};
+    const auto steady{SteadyClock::now()};
+    query.clocks = WitnessQuery::Clocks{std::chrono::duration_cast<std::chrono::seconds>(wall), steady};
     if (ask_peers && m_ping_peers) m_ping_peers();
     const PeerWitness witness{ask_peers ? m_witness(query) : PeerWitness{}};
     // The floors are given up before another thread can take this look for its own and find
@@ -200,34 +191,26 @@ bool Signer::Heartbeat()
     // Another thread has looked while this one asked: what it found stands
     if (m_looks != looks) return false;
     ++m_looks;
-    const auto now{GetTime<std::chrono::milliseconds>()};
-    const auto steady{SteadyClock::now()};
+    const auto now{std::chrono::duration_cast<std::chrono::milliseconds>(wall)};
     // With a mock time the node's clock does not run: it is where the test puts it, and its
     // peers' clocks are taken to be put there with it
     const bool mock{GetMockTime() != std::chrono::seconds{0}};
     ClockLook look;
     look.at = steady;
-    if (m_last_look) {
-        const std::chrono::milliseconds gap{now - *m_last_look};
-        look.gap = std::chrono::duration_cast<std::chrono::seconds>(gap);
-        if (!mock && !m_last_look_mock) {
-            look.set = gap - std::chrono::duration_cast<std::chrono::milliseconds>(steady - m_clock.looked);
-        }
+    if (m_last_look) look.gap = std::chrono::duration_cast<std::chrono::seconds>(now - *m_last_look);
+    if (mock) {
+        m_settings.Reset();
+    } else {
+        look.set = m_settings.Look(wall, steady);
     }
     m_last_look = now;
-    m_last_look_mock = mock;
     m_witness_hold.clear();
     m_last_witness = witness;
-    if (keys.empty()) {
-        m_clock.looked = steady;
-        return false;
-    }
+    if (keys.empty()) return false;
     look.sees = ask_peers && !mock;
-    look.can_see = witness.before >= m_floor_peers;
-    look.seen = witness.stayed >= m_floor_peers;
-    if (ask_peers && witness.after >= m_floor_peers) {
-        look.after = witness.after_clock_offset;
-        look.after_upper = witness.after_clock_offset_upper;
+    if (ask_peers && witness.answered >= m_floor_peers) {
+        look.answered = witness.answered_clock_offset;
+        look.answered_upper = witness.answered_clock_offset_upper;
     }
     look.witnessed = !ask_peers || witness.live >= m_floor_peers;
     // The time this process ran with nobody to say so is counted without what its clock was
@@ -247,10 +230,8 @@ bool Signer::Heartbeat()
     // every floor. Nothing in the process shows that: its clocks, the one that can be set and
     // the one that cannot, are the snapshot's too. What tells is outside the machine: the
     // peers this node chose are not the snapshot's, and the connections it had are dead.
-    const bool was_unseen{m_clock.unseen.has_value()};
-    const std::string before{strprintf("%d outbound peers that this node was connected to before", m_floor_peers)};
     std::string why;
-    switch (JudgeClock(look, cycle_time, ClockTolerance(), CLOCK_JUMP_PATIENCE, m_clock)) {
+    switch (JudgeClock(look, cycle_time, ClockTolerance(), m_clock)) {
     case ClockVerdict::KEEP:
         return false;
     case ClockVerdict::HOLD:
@@ -259,22 +240,23 @@ bool Signer::Heartbeat()
                                    "-pqclfloorpeers)",
                                    m_floor_peers, witness.live);
         return false;
-    case ClockVerdict::PENDING: {
-        // A clock that was set in a process that ran on, or a process that was resumed
-        const ClockState::Unseen& unseen{*Assert(m_clock.unseen)};
-        m_witness_hold = strprintf("the clock was set by %d seconds, and %d seconds passed between two looks: "
-                                   "waiting for %s to answer (%d have), or for as many that it connects to now to "
-                                   "say what time it is (%d do), before attesting a new height (-pqclfloorpeers)",
-                                   std::chrono::duration_cast<std::chrono::seconds>(unseen.set).count(),
-                                   unseen.ran.count(), before, witness.stayed, witness.after);
+    case ClockVerdict::PENDING:
+        // A clock that was set in a process that ran on, or in one that was resumed
+        m_witness_hold = strprintf("the clock was set by %d seconds: waiting for %d outbound peers to answer and "
+                                   "to agree on where that left it (%d have answered) before attesting a new "
+                                   "height (-pqclfloorpeers)",
+                                   std::chrono::duration_cast<std::chrono::seconds>(Assert(m_clock.unseen)->set).count(),
+                                   m_floor_peers, witness.answered);
         return false;
-    }
     case ClockVerdict::GAP:
         why = strprintf("the clock moved forward %d seconds between two looks %d seconds apart at most: this node "
                         "was not running, or its clock was set",
                         look.gap.count(), HEARTBEAT_INTERVAL.count());
-        if (look.sees) why = strprintf("this node did not run for more than a cycle of blocks, and fewer than %s "
-                                       "have answered since: it may have been resumed from a snapshot", before);
+        if (look.sees) why = strprintf("%d seconds passed between two looks %d seconds apart at most, without "
+                                       "what the clock was set by: this node was not running, and may have been "
+                                       "resumed from a snapshot",
+                                       (look.gap - std::chrono::duration_cast<std::chrono::seconds>(look.set)).count(),
+                                       HEARTBEAT_INTERVAL.count());
         break;
     case ClockVerdict::UNWITNESSED:
         why = strprintf("the clock moved forward %d seconds while fewer than %d outbound peers answered: for that "
@@ -282,11 +264,10 @@ bool Signer::Heartbeat()
                         look.unwitnessed.count(), m_floor_peers);
         break;
     case ClockVerdict::BEHIND:
-        // After a jump: the peers it has connected to since
+        // What the allowance is now is what the floors were given up for
         why = strprintf("this node's clock is %d seconds behind the clocks of the outbound peers it has connected "
-                        "to (median of %d): it may have been resumed from a snapshot",
-                        (was_unseen && look.after ? *look.after : *look.behind).count(),
-                        was_unseen && look.after ? witness.after : witness.fresh);
+                        "to: it may have been resumed from a snapshot",
+                        std::chrono::duration_cast<std::chrono::seconds>(m_clock.allowed).count());
         // Under a mock time a peer's clock is read once, at the handshake: the peers that
         // were connected to before this have had their say
         m_offset_judged = SteadyClock::now();

@@ -2392,19 +2392,22 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
             });
             node.pqcl_signer->SetWitness(
                 [peerman = node.peerman.get()](const pqattest::WitnessQuery& query) {
-                    const PeerManager::OutboundWitness witness{peerman->GetOutboundWitness(
-                        {query.tip, query.depth, query.since, query.made_before, query.heard_after, query.made_after})};
-                    return pqattest::PeerWitness{witness.live,
-                                                 witness.at_tip,
-                                                 witness.clock_offset,
-                                                 witness.fresh,
-                                                 witness.fresh_clock_offset,
-                                                 witness.fresh_clock_offset_upper,
-                                                 witness.before,
-                                                 witness.stayed,
-                                                 witness.after,
-                                                 witness.after_clock_offset,
-                                                 witness.after_clock_offset_upper};
+                    PeerManager::OutboundWitnessQuery asked{.tip = query.tip,
+                                                            .depth = query.depth,
+                                                            .since = query.since,
+                                                            .answered_after = query.answered_after};
+                    if (query.clocks) asked.clocks = {query.clocks->wall, query.clocks->steady};
+                    const PeerManager::OutboundWitness witness{peerman->GetOutboundWitness(asked)};
+                    return pqattest::PeerWitness{.live = witness.live,
+                                                 .at_tip = witness.at_tip,
+                                                 .clock_offset = witness.clock_offset,
+                                                 .fresh = witness.fresh,
+                                                 .fresh_clock_offset = witness.fresh_clock_offset,
+                                                 .fresh_clock_offset_upper = witness.fresh_clock_offset_upper,
+                                                 .clock_offset_upper = witness.clock_offset_upper,
+                                                 .answered = witness.answered,
+                                                 .answered_clock_offset = witness.answered_clock_offset,
+                                                 .answered_clock_offset_upper = witness.answered_clock_offset_upper};
                 },
                 [peerman = node.peerman.get()] { peerman->PingOutboundPeers(); });
             node.scheduler->scheduleEvery([signer = node.pqcl_signer.get()] { signer->Heartbeat(); },
