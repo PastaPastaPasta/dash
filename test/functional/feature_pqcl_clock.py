@@ -21,16 +21,27 @@ does not: the node's clock is the system's, set forward and back while it runs
 - peers that such a process has connected to before its clock is set right say
   where the clock is, like any others: that they were there before says nothing;
 - a node that asks no peer (-pqclfloorpeers=0) takes a clock that is set forward
-  by more than a cycle of blocks for a process that was resumed.
+  by more than a cycle of blocks for a process that was resumed;
+- the clocks of all nodes set forward at once, by a fault of what gives them the
+  time, cost every member its floor: its peers' clocks are then ahead of where
+  its own would be had it alone been set. At once where the setting is longer
+  than a connection may be silent and the member's connections are closed for
+  it (the nodes run with a -peertimeout under which they are, as off this
+  framework), and otherwise when the peers the node chose have been replaced.
+  Set back at once, they cost nothing.
 """
 
 import re
+import signal
 import time
 
 from test_framework.messages import msg_ping
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
-from test_framework.util import assert_equal
+from test_framework.util import (
+    assert_equal,
+    force_finish_mnsync,
+)
 
 ACTIVATION = 20
 #: Seconds between blocks: two of them are what a clock may be behind, or be set by, unnoticed
@@ -38,6 +49,10 @@ SPACING = 150
 #: Blocks one attestation quorum of the chain serves
 CYCLE = 8
 FLOOR_PEERS = 2
+#: Seconds after which a node looks at whether a connection has timed out, as off this framework
+PEER_TIMEOUT = 60
+#: Seconds for which a connection may be silent
+CONNECTION_TIMEOUT = 20 * 60
 GIVEN_UP = "No key attests a new height until it has a new floor"
 
 
@@ -107,6 +122,32 @@ class PQCLClockTest(BitcoinTestFramework):
             peer.on_connection_send_msg.nTime = int(time.time()) + ahead
         peer.peer_connect_send_version = send_version_with_its_clock
         return peer
+
+    def set_every_clock(self, offset):
+        for node in self.nodes:
+            node.setclockoffset(offset)
+
+    def settled(self, reading=None):
+        """The signer has every peer, waits for nobody and, if asked, finds its clock this many
+        seconds behind theirs."""
+        status = self.status()
+        if status.get("signerPeers") != self.num_nodes - 1 or "signerWaits" in status:
+            return False
+        return reading is None or abs(status.get("signerClockOffset", 10**9) - reading) <= 3
+
+    def wait_settled(self, reading=None):
+        try:
+            self.wait_until(lambda: self.settled(reading), timeout=60)
+        except AssertionError:
+            self.log.error(f"The signer does not settle: {self.status()} {self.nodes[0].getpeerinfo()}")
+            raise
+
+    def replace_peers(self):
+        """The member's outbound peers are replaced by others, whose clocks are the same nodes'"""
+        for i in range(1, self.num_nodes):
+            self.disconnect_nodes(0, i)
+        for i in range(1, self.num_nodes):
+            self.connect_nodes(0, i)
 
     def wait_for_jump(self, seconds):
         """The signer has seen its clock set by about this much and waits for somebody to say what that was."""
@@ -237,6 +278,68 @@ class PQCLClockTest(BitcoinTestFramework):
         with node.assert_debug_log(["this node was not running, or its clock was set", GIVEN_UP], timeout=60):
             node.setclockoffset(2 * CYCLE * SPACING)
         assert_equal(self.floor(key_id), None)
+
+        self.log.info("Every clock set forward at once by more than a connection may be silent: the connections made after it say that the member is behind")
+        # What a fault of a time service does that all hosts use. The framework starts its
+        # nodes with a -peertimeout under which no connection ever times out; these look at
+        # their connections as nodes do, by the clock that is set.
+        for i in range(self.num_nodes):
+            self.restart_node(i, extra_args=self.extra_args[i] + [f"-peertimeout={PEER_TIMEOUT}", "-debug=net"])
+            # A node that is still fetching the masternode data drops the peer it has it from
+            force_finish_mnsync(self.nodes[i])
+        everyone = list(range(1, self.num_nodes))
+        for i in everyone:
+            self.connect_nodes(0, i)
+        key_id = self.new_key()
+        self.wait_settled()
+        step = CONNECTION_TIMEOUT + 10 * 60
+        expected = ["behind the clocks of the outbound peers it has connected to",
+                    "or its peers' clocks were set forward with its own", GIVEN_UP]
+        # A node looks at its connections once a second and closes those on which nothing was
+        # sent and received for longer than they may be silent, by the clock that was set. By
+        # the same clock it finds every ping due: a connection on which the ping is answered
+        # before the node looks stays. Here no answer comes in time, as from peers that are
+        # far away or busy: they are held up for that moment.
+        with node.assert_debug_log([f"timeout: {step // 100}"] + expected, timeout=60):
+            try:
+                for peer in self.nodes[1:]:
+                    peer.process.send_signal(signal.SIGSTOP)
+                node.setclockoffset(step)
+                self.wait_until(lambda: node.getconnectioncount() == 0, timeout=30)
+            finally:
+                for peer in self.nodes[1:]:
+                    peer.process.send_signal(signal.SIGCONT)
+            for peer in self.nodes[1:]:
+                peer.setclockoffset(step)
+            # The nodes find each other again
+            for i in everyone:
+                self.connect_nodes(0, i)
+        assert_equal(self.floor(key_id), None)
+        self.wait_settled(reading=0)
+
+        self.log.info("By less than that: the connections of before say nothing against it, the peers that replace them do")
+        key_id = self.new_key()
+        step += CONNECTION_TIMEOUT // 2
+        with node.assert_debug_log([], unexpected_msgs=[GIVEN_UP, "socket sending timeout"]):
+            self.set_every_clock(step)
+            # What the member knows of its peers' clocks it read before, and carries
+            self.wait_settled(reading=-(CONNECTION_TIMEOUT // 2))
+            time.sleep(6)
+            assert_equal(self.floor(key_id), 0)
+        with node.assert_debug_log(expected, timeout=60):
+            self.replace_peers()
+        assert_equal(self.floor(key_id), None)
+        self.wait_settled(reading=0)
+
+        self.log.info("Every clock set back at once costs nothing, with the peers of before or with others")
+        key_id = self.new_key()
+        with node.assert_debug_log([], unexpected_msgs=[GIVEN_UP]):
+            self.set_every_clock(step - CONNECTION_TIMEOUT // 2)
+            self.wait_settled(reading=CONNECTION_TIMEOUT // 2)
+            self.replace_peers()
+            self.wait_settled(reading=0)
+            time.sleep(12)
+            assert_equal(self.floor(key_id), 0)
 
 
 if __name__ == '__main__':

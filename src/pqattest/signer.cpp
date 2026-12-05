@@ -231,6 +231,7 @@ bool Signer::Heartbeat()
     // the one that cannot, are the snapshot's too. What tells is outside the machine: the
     // peers this node chose are not the snapshot's, and the connections it had are dead.
     std::string why;
+    const std::chrono::milliseconds allowed{m_clock.allowed - look.set};
     switch (JudgeClock(look, cycle_time, ClockTolerance(), m_clock)) {
     case ClockVerdict::KEEP:
         return false;
@@ -269,8 +270,10 @@ bool Signer::Heartbeat()
     case ClockVerdict::BEHIND:
         // What the allowance is now is what the floors were given up for
         why = strprintf("this node's clock is %d seconds behind the clocks of the outbound peers it has connected "
-                        "to: it may have been resumed from a snapshot",
-                        std::chrono::duration_cast<std::chrono::seconds>(m_clock.allowed).count());
+                        "to, %d seconds further than it was known to be: it may have been resumed from a "
+                        "snapshot that old, or its peers' clocks were set forward with its own",
+                        std::chrono::duration_cast<std::chrono::seconds>(m_clock.allowed).count(),
+                        std::chrono::duration_cast<std::chrono::seconds>(m_clock.allowed - allowed).count());
         // Under a mock time a peer's clock is read once, at the handshake: the peers that
         // were connected to before this have had their say
         m_offset_judged = SteadyClock::now();
