@@ -576,19 +576,23 @@ void NetInstantSend::TransactionRemovedFromMempool(const CTransactionRef& tx, Me
 
 void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)
 {
+    const bool locks_read{!pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)};
+    if (!locks_read) {
+        // The transactions of a block for which locks are not read are not watched for one, also
+        // those that were watched in the mempool, and whatever the spork says by now. No lock
+        // that comes later finds this block
+        for (const auto& tx : pblock->vtx) {
+            m_is_manager.RemoveNonLockedTx(tx->GetHash(), /*retryChildren=*/false);
+        }
+    }
+
     if (!m_is_manager.IsSwitchedOn()) {
         return;
     }
 
     m_is_manager.CacheTipHeight(pindex);
 
-    if (pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)) {
-        // The transactions of a block for which locks are not read are not watched for one, also
-        // those that were watched in the mempool. No lock that comes later finds this block
-        for (const auto& tx : pblock->vtx) {
-            m_is_manager.RemoveNonLockedTx(tx->GetHash(), /*retryChildren=*/false);
-        }
-    } else if (m_mn_sync.IsBlockchainSynced()) {
+    if (locks_read && m_mn_sync.IsBlockchainSynced()) {
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
         for (const auto& tx : pblock->vtx) {
             if (!instantsend::HasLockInputs(*tx)) {
