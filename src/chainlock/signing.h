@@ -76,7 +76,7 @@ public:
     void Start();
     void Stop();
 
-    void SetAttestationSigner(pqattest::Signer* signer) { m_attestation_signer = signer; }
+    void SetAttestationSigner(pqattest::Signer* signer);
 
     void RegisterRecoveryInterface();
     void UnregisterRecoveryInterface();

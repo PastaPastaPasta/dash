@@ -2410,7 +2410,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
                                                  .answered_clock_offset_upper = witness.answered_clock_offset_upper};
                 },
                 [peerman = node.peerman.get()] { peerman->PingOutboundPeers(); });
-            node.scheduler->scheduleEvery([signer = node.pqcl_signer.get()] { signer->Heartbeat(); },
+            node.scheduler->scheduleEvery([signer = node.pqcl_signer.get()] { signer->Tick(); },
                                           pqattest::HEARTBEAT_INTERVAL);
         }
         node.peerman->AddExtraHandler(std::move(net_pqcl));

@@ -480,15 +480,17 @@ class PQCLSignerTest(PQCLTestFramework):
         status = node.pqcl("status")
         assert_equal((status["signerPeers"], status["signerHeight"]), (0, node0.getblockcount()))
         assert_equal(self.key_info(alone), before)
-        # With a peer of its own it goes on where it was, from the next block on: it has not been
-        # away for a cycle. (A tip is looked at once: the one it did not attest stays so.)
+        # With a peer of its own it goes on where it was: it has not been away for a cycle. The
+        # tip that came while it waited is attested when the wait ends, without another block
         self.plain.setnetworkactive(True)
         self.connect_running(node.index, self.plain.index)
-        self.wait_until(lambda: node.pqcl("status")["signerPeers"] > 0, timeout=30)
+        self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == node0.getblockcount(), timeout=30)
+        assert_equal(self.key_info(alone)["attestedHeights"], before["attestedHeights"] + 1)
+        assert "waiting" not in node.pqcl("status").get("signer", "")
         self.bump_mocktime(SPACING, nodes=[node0, node])
         self.generate(node0, 1, sync_fun=lambda: self.sync_blocks([node0, node]))
         self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == node0.getblockcount(), timeout=30)
-        assert_equal(self.key_info(alone)["attestedHeights"], before["attestedHeights"] + 1)
+        assert_equal(self.key_info(alone)["attestedHeights"], before["attestedHeights"] + 2)
         assert_equal(self.key_info(alone)["floor"], before["floor"])
         self.connect_running(self.plain.index, 0)
         self.bring_back(bystanders)

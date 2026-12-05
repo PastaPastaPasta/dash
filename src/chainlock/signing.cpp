@@ -60,6 +60,12 @@ void ChainLockSigner::Stop()
     if (m_scheduler_thread->joinable()) m_scheduler_thread->join();
 }
 
+void ChainLockSigner::SetAttestationSigner(pqattest::Signer* signer)
+{
+    m_attestation_signer = signer;
+    if (signer != nullptr) signer->SetRetry([this] { TrySignChainTip(); });
+}
+
 void ChainLockSigner::RegisterRecoveryInterface()
 {
     m_sigman.RegisterRecoveredSigsListener(this);
@@ -117,12 +123,18 @@ void ChainLockSigner::TrySignChainTip()
     // This will fail when multiple blocks compete, but we accept this for the initial implementation.
     // Later, we'll add the multiple attempts process.
 
+    // The attestation of this tip was put off while the attestation signer waited for its peers,
+    // and it no longer waits: the tip goes through the checks below again, since what held when
+    // it came need not hold now, and is attested if it passes. Its BLS share is out.
+    bool attest_again{false};
     {
         LOCK(cs_signer);
 
         if (pindex->nHeight == lastSignedHeight) {
             // already signed this one
-            return;
+            attest_again = attest && lastSignedMsgHash == pindex->GetBlockHash() &&
+                           m_attestation_signer->Waiting(*pindex);
+            if (!attest_again) return;
         }
     }
 
@@ -193,7 +205,7 @@ void ChainLockSigner::TrySignChainTip()
     }
 
     if (attest) m_attestation_signer->Attest(*pindex);
-    if (!bls_signing) return;
+    if (!bls_signing || attest_again) return;
 
     m_shareman.AsyncSignIfMember(Params().GetConsensus().llmqTypeChainLocks, requestId, msgHash);
 }

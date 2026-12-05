@@ -287,19 +287,48 @@ bool Signer::Heartbeat()
     return had_floor;
 }
 
+bool Signer::Waiting(const CBlockIndex& tip)
+{
+    LOCK(m_mutex);
+    return m_waiting_tip == &tip && m_witness_hold.empty();
+}
+
+void Signer::Tick()
+{
+    Heartbeat();
+    const CBlockIndex* const waiting{WITH_LOCK(m_mutex, return m_witness_hold.empty() ? m_waiting_tip : nullptr)};
+    if (waiting == nullptr) return;
+    if (WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip()) != waiting) {
+        // The chain has moved on: the block that waited is not attested any more
+        LOCK(m_mutex);
+        if (m_waiting_tip == waiting) m_waiting_tip = nullptr;
+        return;
+    }
+    if (m_retry) m_retry();
+}
+
 void Signer::Attest(const CBlockIndex& tip)
 {
     Heartbeat();
+    bool waits{false};
     const auto status = [&](const std::string& what) {
         LOCK(m_mutex);
         if (m_last_status != what)
             LogPrint(BCLog::PQCL, "pqattest::Signer::Attest -- height %d: %s\n", tip.nHeight, what);
         m_last_status = what;
         m_status_height = tip.nHeight;
+        if (waits) {
+            m_waiting_tip = &tip;
+        } else if (m_waiting_tip == &tip) {
+            m_waiting_tip = nullptr;
+        }
     };
     {
         LOCK(m_mutex);
-        if (m_last_height == tip.nHeight && m_last_hash == tip.GetBlockHash()) return;
+        if (m_last_height == tip.nHeight && m_last_hash == tip.GetBlockHash()) {
+            if (m_waiting_tip == &tip) m_waiting_tip = nullptr;
+            return;
+        }
     }
     const QuorumCPtr quorum{m_manager.GetQuorumForBlock(&tip)};
     if (!quorum) return status("quorum cannot be computed");
@@ -333,6 +362,7 @@ void Signer::Attest(const CBlockIndex& tip)
 
         if (!witness_hold.empty() && !key->AttestedMessage(tip.nHeight)) {
             if (!attested) outcome = "not signed: " + witness_hold;
+            waits = true;
             continue;
         }
 
@@ -359,7 +389,7 @@ void Signer::Attest(const CBlockIndex& tip)
                                : strprintf("member of the quorum, but key %s is not in this node's keystore",
                                            quorum->members[seat].key->GetId().ToString()));
     }
-    if (attested) {
+    if (attested && !waits) {
         LOCK(m_mutex);
         m_last_height = tip.nHeight;
         m_last_hash = tip.GetBlockHash();

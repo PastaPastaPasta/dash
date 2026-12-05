@@ -226,7 +226,12 @@ private:
     //! Asks the outbound peers for a sign of life
     std::function<void()> m_ping_peers;
 
+    //! Has the caller of Attest() look at its tip again
+    std::function<void()> m_retry;
+
     Mutex m_mutex;
+    //! The tip that was not attested because the signer waited for its peers, if any
+    const CBlockIndex* m_waiting_tip GUARDED_BY(m_mutex){nullptr};
     int m_last_height GUARDED_BY(m_mutex){-1};
     uint256 m_last_hash GUARDED_BY(m_mutex);
     std::string m_last_status GUARDED_BY(m_mutex){"idle"};
@@ -273,6 +278,7 @@ public:
         m_witness = std::move(witness);
         m_ping_peers = std::move(ping_peers);
     }
+    void SetRetry(std::function<void()> retry) { m_retry = std::move(retry); }
 
     /** Called every few seconds, and with every block. Every key loses its floor and waits for
      *  a new one, as after a restart, if what its process remembers may not be what the key
@@ -296,8 +302,23 @@ public:
 
     /** Attests `tip`. The caller has established that the block is safe to
      *  lock. Does nothing if no key of this node is in the quorum or the block
-     *  is attested already. */
+     *  is attested already. A tip that is not attested because the signer waits
+     *  for its peers (Heartbeat) is remembered, the last such one (Waiting). One
+     *  call at a time: the caller's to see to. */
     void Attest(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /** Whether `tip` is the tip that Attest() left unattested because the signer
+     *  waited for its peers, and it no longer does. The caller of Attest() then
+     *  passes the tip again if it would pass it now: what made the block safe to
+     *  lock when it came need not hold any more (a lock on another block of that
+     *  height may have arrived since). */
+    [[nodiscard]] bool Waiting(const CBlockIndex& tip) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
+
+    /** Called every few seconds: Heartbeat(), and when that finds the signer no
+     *  longer waiting for its peers while a tip is (Waiting) that is still this
+     *  node's tip, the caller of Attest() is asked to look at its tip again
+     *  (SetRetry). */
+    void Tick() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
 
     /** Why the last attestation attempt ended as it did, for RPC. */
     [[nodiscard]] std::string LastStatus() EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
