@@ -555,6 +555,67 @@ class PQCLSignerTest(PQCLTestFramework):
         node0.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.wait_for_sporks_same()
 
+        self.log.info("A tip that waited, gave way to another block of its height and is the tip again is attested; the other block never is")
+        self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == node0.getblockcount(), timeout=30)
+        before = self.key_info(alone)
+        height = node0.getblockcount() + 1
+        self.set_aside([node])
+        waited = self.generate(node, 1, sync_fun=self.no_op)[0]
+
+        def waits_with(block_height):
+            status = node.pqcl("status")
+            return "waiting for 1 outbound peers that answer" in status.get("signer", "") and status["signerHeight"] == block_height
+        self.wait_until(lambda: waits_with(height), timeout=30)
+        # Its operator takes that block away, and the member has another of the height. A miner
+        # cannot do this to a member: a block of the same height does not take the tip's place
+        node.invalidateblock(waited)
+        self.bump_mocktime(1, nodes=[node])
+        other = self.generate(node, 1, sync_fun=self.no_op)[0]
+        assert other != waited
+        # The wait ends while the other block is the tip, and the member looks at its tip twice.
+        # Its one peer is the test's: the others would take its block and attest it
+        others = [other for other in self.nodes if other is not node]
+        self.set_aside(others)
+        node.setnetworkactive(True)
+        self.stand_by(node)
+        self.wait_until(lambda: node.pqcl("status")["signerPeers"] > 0, timeout=30)
+        time.sleep(12)
+        assert_equal(self.key_info(alone), before)
+        node.invalidateblock(other)
+        node.reconsiderblock(waited)
+        assert_equal(node.getbestblockhash(), waited)
+        # Nothing of the height was signed: the block that waited is attested now
+        self.wait_until(lambda: self.key_info(alone)["highestAttestedHeight"] == height, timeout=30)
+        attested = self.key_info(alone)
+        assert_equal(attested["attestedHeights"], before["attestedHeights"] + 1)
+        # The other block is the tip again: one block of a height, and it was not this one
+        node.invalidateblock(waited)
+        node.reconsiderblock(other)
+        assert_equal(node.getbestblockhash(), other)
+        time.sleep(12)
+        assert_equal(self.key_info(alone), attested)
+        # Nor after a restart with it as the tip, when the node remembers nothing but its journal
+        node.disconnect_p2ps()
+        node = self.restart_member(alone, connect=False)
+        assert_equal(node.getbestblockhash(), other)
+        self.stand_by(node)
+        self.wait_until(lambda: node.pqcl("status")["signerPeers"] > 0, timeout=30)
+        time.sleep(12)
+        info = self.key_info(alone)
+        assert_equal((info["attestedHeights"], info["highestAttestedHeight"]), (attested["attestedHeights"], height))
+        # The network has neither block. The member takes its chain when that is the longer one
+        node.disconnect_p2ps()
+        for behind in others:
+            behind.setmocktime(self.mocktime)
+        for other in (node0, self.plain):
+            other.setnetworkactive(True)
+        self.connect_running(self.plain.index, 0)
+        self.bring_back(bystanders + [node])
+        self.mine(2)
+        assert_equal(node.getbestblockhash(), node0.getbestblockhash())
+        self.wait_for_floor(alone)
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested(max_blocks=3 * CYCLE))
+
         self.log.info("A member whose clock is ahead finds every tip old, and says so")
         # Under a mock time, as here. With a clock that runs it asks its peers what time it is
         # (feature_pqcl_clock.py).

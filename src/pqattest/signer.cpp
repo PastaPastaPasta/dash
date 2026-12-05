@@ -318,12 +318,10 @@ void Signer::Tick()
     Heartbeat();
     const CBlockIndex* const waiting{WITH_LOCK(m_mutex, return m_witness_hold.empty() ? m_waiting_tip : nullptr)};
     if (waiting == nullptr) return;
-    if (WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip()) != waiting) {
-        // The chain has moved on: the block that waited is not attested any more
-        LOCK(m_mutex);
-        if (m_waiting_tip == waiting) m_waiting_tip = nullptr;
-        return;
-    }
+    // While another block is the tip, the one that waited stays remembered: nothing of its height
+    // was signed, and if it is the tip again it is attested then. Attest() and Declined() forget
+    // it; a block index is not freed while the node runs.
+    if (WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip()) != waiting) return;
     if (m_retry) m_retry();
 }
 
