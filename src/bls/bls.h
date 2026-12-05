@@ -6,7 +6,7 @@
 #define DASH_CRYPTO_BLS_H
 
 #include <bls/scheme.h>
-#include <bls24/enabled.h>
+#include <bls/bls24_enabled.h>
 #include <util/check.h>
 #include <hash.h>
 #include <serialize.h>

@@ -281,7 +281,7 @@ bool BLS24Decode(std::shared_ptr<const bls24::G2>& out, Span<const uint8_t> byte
 {
     auto point{std::make_shared<bls24::G2>()};
     out.reset();
-    if (!point->Decode(bytes) || point->IsInfinity()) return false;
+    if (!bls24::Enabled() || !point->Decode(bytes) || point->IsInfinity()) return false;
     out = std::move(point);
     return true;
 }
@@ -290,7 +290,7 @@ bool BLS24Decode(std::shared_ptr<const bls24::G1>& out, Span<const uint8_t> byte
 {
     auto point{std::make_shared<bls24::G1>()};
     out.reset();
-    if (!point->Decode(bytes) || point->IsInfinity()) return false;
+    if (!bls24::Enabled() || !point->Decode(bytes) || point->IsInfinity()) return false;
     out = std::move(point);
     return true;
 }

@@ -4,7 +4,7 @@
 
 #include <instantsend/instantsend.h>
 
-#include <bls24/enabled.h>
+#include <bls/bls24_enabled.h>
 #include <chainparams.h>
 #include <consensus/validation.h>
 #include <node/blockstorage.h>

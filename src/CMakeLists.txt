@@ -87,6 +87,7 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 set(consensus_sources
   arith_uint256.cpp
   bls/bls.cpp
+  bls/bls24_enabled.cpp
   bls/legacy.cpp
   bls24/bls24.cpp
   consensus/merkle.cpp

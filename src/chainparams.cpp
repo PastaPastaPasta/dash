@@ -6,7 +6,7 @@
 
 #include <chainparams.h>
 
-#include <bls24/bls24.h>
+#include <bls/bls24_enabled.h>
 
 #include <llmq/params.h>
 #include <util/std23.h>

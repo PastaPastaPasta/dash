@@ -5,7 +5,6 @@
 #ifndef BITCOIN_BLS24_BLS24_H
 #define BITCOIN_BLS24_BLS24_H
 
-#include <bls24/enabled.h>
 #include <span.h>
 #include <uint256.h>
 

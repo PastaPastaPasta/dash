@@ -225,11 +225,9 @@ static void Transcript()
 int main(int argc, char** argv)
 {
     if (argc > 1 && std::string{argv[1]} == "--transcript") {
-        bls24::SetEnabled(true);
         Transcript();
         return 0;
     }
-    bls24::SetEnabled(true);
     const unsigned probe = 1;
     std::cout << "host is " << (*reinterpret_cast<const unsigned char*>(&probe) ? "little" : "big") << "-endian, pointers of "
               << 8 * sizeof(void*) << " bits, numbers modulo the group order in words of "

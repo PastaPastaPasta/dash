@@ -10,7 +10,6 @@
 #include <support/cleanse.h>
 
 #include <algorithm>
-#include <atomic>
 #include <cassert>
 #include <cstring>
 #include <memory>
@@ -339,13 +338,6 @@ Scalar ToScalar(const Number& number)
 }
 } // namespace
 
-static std::atomic<bool> g_enabled{false};
-static thread_local int t_without_curve{0};
-bool Enabled() { return t_without_curve == 0 && g_enabled.load(std::memory_order_relaxed); }
-void SetEnabled(bool enabled) { g_enabled.store(enabled, std::memory_order_relaxed); }
-WithoutCurve::WithoutCurve() { ++t_without_curve; }
-WithoutCurve::~WithoutCurve() { --t_without_curve; }
-
 G1::G1()
 {
     Enter();
@@ -367,7 +359,6 @@ bool G1::operator==(const G1& other) const
 
 bool G1::Decode(Span<const uint8_t> bytes)
 {
-    if (!Enabled()) return false;
     Enter();
     bool infinity;
     if (!DecodeCurvePoint(*this, bytes, infinity)) return false;
@@ -433,7 +424,6 @@ bool G2::operator==(const G2& other) const
 
 bool G2::Decode(Span<const uint8_t> bytes)
 {
-    if (!Enabled()) return false;
     Enter();
     bool infinity;
     if (!DecodeCurvePoint(*this, bytes, infinity)) return false;
