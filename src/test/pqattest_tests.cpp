@@ -1491,6 +1491,7 @@ BOOST_AUTO_TEST_CASE(what_a_refused_update_costs_its_sender)
         of_other_scheme.registered = of_other_scheme.signer->Registered();
         const CTransaction tx{make_tx(by_operator(with_key, of_other_scheme), &operator_key)};
         Consensus::Params both_schemes{params};
+        both_schemes.pqcl.registrationSchemes = 0x03;
         both_schemes.pqcl.minXmssHeight = XMSS_TEST_HEIGHT;
         TxValidationState both_state;
         BOOST_CHECK_MESSAGE(CheckProUpAttTx(tx, list, HEIGHT, both_schemes, before_freeze, both_state, /*check_sigs=*/true),
@@ -1850,8 +1851,9 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK_GE(consensus.pqcl.minXmssHeight, 16);
         // Certificates of a scheme of which no key can be registered would never have a quorum
         BOOST_CHECK(consensus.pqcl.SchemesConsistent());
-        BOOST_CHECK_EQUAL(consensus.pqcl.scheme, 2);
-        BOOST_CHECK_EQUAL(consensus.pqcl.registrationSchemes, 0x03);
+        // ML-DSA-65 and nothing else: no XMSS key is registered on these networks
+        BOOST_CHECK_EQUAL(consensus.pqcl.scheme, 1);
+        BOOST_CHECK_EQUAL(consensus.pqcl.registrationSchemes, 0x01);
         for (const auto* quorum : {&consensus.pqcl.chainlocks, &consensus.pqcl.platform}) {
             BOOST_CHECK_GE(static_cast<int>(quorum->type), 130);
             BOOST_CHECK_LE(static_cast<int>(quorum->type), 139);
@@ -1865,7 +1867,7 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         BOOST_CHECK(consensus.pqcl.GetQuorum(Consensus::LLMQType::LLMQ_NONE) == nullptr);
         BOOST_CHECK(consensus.pqcl.GetQuorum(Consensus::LLMQType::LLMQ_50_60) == nullptr);
         BOOST_CHECK(consensus.pqcl.IsRegistrationScheme(1));
-        BOOST_CHECK(consensus.pqcl.IsRegistrationScheme(2));
+        BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(2));
         BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(0));
         BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(3));
         BOOST_CHECK(!consensus.pqcl.IsRegistrationScheme(9));
@@ -1948,10 +1950,19 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
     BOOST_CHECK_THROW(regtest_with({"-pqclparams=xmss:4:3:8", "-pqclregschemes=mldsa65"}), std::runtime_error);
     BOOST_CHECK_THROW(regtest_with({"-pqclparams=mldsa65:4:3:8", "-pqclregschemes=xmss"}), std::runtime_error);
     {
+        // Mainnet registers ML-DSA-65 keys and no XMSS key of any height
         const auto params{CreateChainParams(ArgsManager{}, ChainType::MAIN)};
         const auto& pqcl{params->GetConsensus().pqcl};
-        BOOST_CHECK(pqcl.IsRegistrationKey(2, 16) && pqcl.IsRegistrationKey(2, 20));
-        BOOST_CHECK(!pqcl.IsRegistrationKey(2, 10));
+        BOOST_CHECK(pqcl.IsRegistrationKey(1, 0));
+        BOOST_CHECK(!pqcl.IsRegistrationKey(2, 10) && !pqcl.IsRegistrationKey(2, 16) && !pqcl.IsRegistrationKey(2, 20));
+    }
+    {
+        // Where XMSS keys are registered, the tree has the network's least height
+        const auto params{regtest_with({})};
+        Consensus::Params with_tall_trees{params->GetConsensus()};
+        with_tall_trees.pqcl.minXmssHeight = 16;
+        BOOST_CHECK(with_tall_trees.pqcl.IsRegistrationKey(2, 16) && with_tall_trees.pqcl.IsRegistrationKey(2, 20));
+        BOOST_CHECK(!with_tall_trees.pqcl.IsRegistrationKey(2, 10));
     }
 
     // On a devnet -vbparams was never read. It is read for pqcl now, and for nothing else: what a
