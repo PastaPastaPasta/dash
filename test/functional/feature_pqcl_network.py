@@ -498,7 +498,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         # one before it exists, and need not have it. The node asks one announcer at a time, so
         # whoever it asks first would keep every other announcer waiting until the request has
         # run out. A peer it chose itself does not wait for one it did not choose.
-        serial = iter(range(1000))
+        serial = iter(range(100000))
 
         def object_ids(count):
             return [msg_pqclatt(unlocked_height + 2, 0xfeed00 + next(serial), member, scheme_id).inv_id() for _ in range(count)]
@@ -539,6 +539,26 @@ class PQCLNetworkTest(PQCLTestFramework):
         passes(3)
         early.wait_until(lambda: wanted in early.requested)
         passes(6)
+
+        self.log.info("Whatever peers that chose this node announce and never send, the node's own peer is asked beside")
+        # That somebody was asked beside a request is noted with the request: there is no
+        # table of such requests for ids that nobody sends to fill
+        withholders = [node0.add_p2p_connection(ObjectPeer()) for _ in range(42)]
+        for withholder in withholders:
+            withholder.send_message(msg_inv([CInv(MSG_PQCL_ATT, object_id) for object_id in object_ids(100)]))
+        for withholder in withholders:
+            withholder.sync_with_ping()
+        assert_greater_than(sum(len(withholder.requested) for withholder in withholders), 4096)
+        silent = node0.add_p2p_connection(ObjectPeer())
+        wanted = object_ids(1)[0]
+        silent.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        silent.wait_until(lambda: wanted in silent.requested)
+        chosen.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        chosen.wait_until(lambda: wanted in chosen.requested)
+        for peer in withholders + [silent]:
+            peer.peer_disconnect()
+        for peer in withholders + [silent]:
+            peer.wait_for_disconnect()
 
         self.log.info("A peer that lets its requests run out again and again is asked last")
         # The attestations of a block are asked for together and run out together: once

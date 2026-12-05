@@ -97,8 +97,9 @@ static constexpr auto NONPREF_PEER_TX_DELAY{2s};
  *  keep a peer that does not answer from holding it up:
  *
  *  - While the object is asked of a peer this node did not choose, the first preferred peer
- *    that announces it is asked at once, beside the request that is out
- *    (PeerManagerImpl::m_pqcl_asked_unpreferred).
+ *    that announces it is asked at once, beside the request that is out. That this was done
+ *    is recorded with the request itself (TxRequestTracker::MarkAskedBeside): nothing that
+ *    other peers announce or withhold takes it away.
  *
  *  - A peer that lets such requests expire this many times within
  *    PEER_PQCL_REQUESTS_EXPIRED_WINDOW is asked for these objects DEMOTED_PEER_PQCL_DELAY
@@ -109,9 +110,6 @@ static constexpr auto NONPREF_PEER_TX_DELAY{2s};
  *  Such a peer is still asked. A node whose peers are all slow, or which is slow itself, gets
  *  these objects late, and not at all only if no peer has them. */
 static constexpr int MAX_PEER_PQCL_REQUESTS_EXPIRED{8};
-/** How many attestations and certificates are remembered as asked of a peer that is not
- *  preferred. An entry lasts one request interval. */
-static constexpr size_t MAX_PQCL_ASKED_UNPREFERRED{4096};
 static constexpr auto PEER_PQCL_REQUESTS_EXPIRED_WINDOW{1h};
 static constexpr auto DEMOTED_PEER_PQCL_DELAY{10s};
 /** How long to delay requesting objects from overloaded peers (see
@@ -1207,15 +1205,6 @@ private:
     /** Peers that announce attestations and certificates and do not send them (DEPLOYMENT_PQCL) */
     pqattest::ExpiredRequests m_pqcl_requests_expired GUARDED_BY(::cs_main){MAX_PEER_PQCL_REQUESTS_EXPIRED,
                                                                             PEER_PQCL_REQUESTS_EXPIRED_WINDOW};
-    /** Attestations and certificates that are asked of a peer that is not preferred: until when,
-     *  and whether a preferred peer has been asked beside it. A preferred peer that announces
-     *  one of these is asked at once, the first of them: the request tracker has one request
-     *  out for an object, and would have the peers this node chose wait for a peer it did not. */
-    struct PqclAskedUnpreferred {
-        std::chrono::microseconds expiry;
-        bool second{false};
-    };
-    std::map<uint256, PqclAskedUnpreferred> m_pqcl_asked_unpreferred GUARDED_BY(::cs_main);
 
     void AddToCompactExtraTransactions(const CTransactionRef& tx) EXCLUSIVE_LOCKS_REQUIRED(g_msgproc_mutex);
 
@@ -1749,15 +1738,14 @@ bool PeerManagerImpl::AddObjectAnnouncement(CNode& node, const CInv& inv, std::c
     const bool preferred = state->fPreferredDownload && !demoted;
     if (pqcl_object && preferred) {
         // Asked of a peer this node did not choose, which may never answer: the first peer it
-        // did choose is asked beside it, and not when that request has run out
-        const auto asked{m_pqcl_asked_unpreferred.find(inv.hash)};
-        if (asked != m_pqcl_asked_unpreferred.end() && asked->second.expiry > current_time && !asked->second.second) {
-            asked->second.second = true;
+        // did choose is asked beside it, and not when that request has run out. The tracker has
+        // one request out for an object, and would have this peer wait.
+        if (WITH_LOCK(m_object_request_mutex, return m_object_request.MarkAskedBeside(inv, current_time))) {
             LogPrint(BCLog::NET, "Requesting %s peer=%d beside the request that is out\n", inv.ToString(), node.GetId());
             state->m_recent_object_requests.insert(inv.hash, RequestedObject{inv.type, current_time});
             MakeAndPushMessage(node, NetMsgType::GETDATA, std::vector<CInv>{inv});
-            // It has been asked: the tracker, which knows nothing of this request, would ask
-            // it again when the request that is out has run out
+            // It has been asked: as a candidate of the tracker it would be asked again when the
+            // request that is out has run out
             return true;
         }
     }
@@ -7134,7 +7122,6 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         LogPrint(BCLog::NET, "timeout of inflight object %s from peer=%d\n", entry.second.ToString(), entry.first);
         if (entry.second.type == MSG_PQCL_ATT || entry.second.type == MSG_PQCL_CERT) {
             LOCK(cs_main);
-            m_pqcl_asked_unpreferred.erase(entry.second.hash);
             const CNodeState* const expired_state{State(entry.first)};
             if (expired_state != nullptr &&
                 m_pqcl_requests_expired.Expired(expired_state->m_pqcl_expired_key, current_time,
@@ -7162,15 +7149,6 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
             LogPrint(BCLog::NET, "Requesting %s peer=%d\n", inv.ToString(), pto->GetId());
             vGetData.push_back(inv);
             requested.push_back(inv);
-            if ((inv.type == MSG_PQCL_ATT || inv.type == MSG_PQCL_CERT) &&
-                !(state.fPreferredDownload && !m_pqcl_requests_expired.AskedLast(state.m_pqcl_expired_key, current_time))) {
-                if (m_pqcl_asked_unpreferred.size() >= MAX_PQCL_ASKED_UNPREFERRED) {
-                    std::erase_if(m_pqcl_asked_unpreferred, [&](const auto& asked) { return asked.second.expiry <= current_time; });
-                }
-                if (m_pqcl_asked_unpreferred.size() < MAX_PQCL_ASKED_UNPREFERRED) {
-                    m_pqcl_asked_unpreferred.insert_or_assign(inv.hash, PqclAskedUnpreferred{current_time + GetObjectInterval(inv.type)});
-                }
-            }
             if (vGetData.size() >= MAX_GETDATA_SZ) {
                 MakeAndPushMessage(*pto, NetMsgType::GETDATA, vGetData);
                 vGetData.clear();

@@ -40,6 +40,7 @@
 #include <script/script.h>
 #include <streams.h>
 #include <test/util/setup_common.h>
+#include <txrequest.h>
 #include <util/chaintype.h>
 #include <util/fs.h>
 #include <util/string.h>
@@ -2082,6 +2083,80 @@ BOOST_AUTO_TEST_CASE(a_peer_that_lets_requests_run_out_is_counted_by_its_address
         expired.Expired(inbound(strprintf("9.9.9.%d", n), 100 + n), now, interval);
         BOOST_CHECK(expired.Size() <= 4);
     }
+}
+
+BOOST_AUTO_TEST_CASE(a_request_is_marked_once_as_one_that_another_peer_was_asked_beside)
+{
+    using namespace std::chrono_literals;
+    TxRequestTracker tracker{/*deterministic=*/true};
+    std::chrono::microseconds now{1000h};
+    const std::chrono::microseconds interval{5s};
+    const NodeId unchosen{1}, chosen{2}, crowd{100};
+    const auto object = [](int n) { return CInv{MSG_PQCL_ATT, uint256{static_cast<uint8_t>(n)}}; };
+    // What a peer of the crowd announces: nothing anybody has
+    const auto junk = [](int peer, int n) {
+        uint256 hash;
+        hash.begin()[0] = static_cast<uint8_t>(peer);
+        hash.begin()[1] = static_cast<uint8_t>(n);
+        hash.begin()[2] = 0xff;
+        return CInv{MSG_PQCL_ATT, hash};
+    };
+    const auto request = [&](NodeId peer) {
+        std::vector<std::pair<NodeId, CInv>> expired;
+        const auto requestable{tracker.GetRequestable(peer, now, &expired)};
+        for (const CInv& inv : requestable) tracker.RequestedTx(peer, inv, now + interval);
+        return requestable.size();
+    };
+
+    // Nothing is out for it
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(1), now));
+    tracker.ReceivedInv(unchosen, object(1), /*preferred=*/false, now);
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(1), now));
+    // Out to a peer that was not preferred: one peer is asked beside it, and no second one
+    BOOST_CHECK_EQUAL(request(unchosen), 1U);
+    BOOST_CHECK(tracker.MarkAskedBeside(object(1), now));
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(1), now));
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(1), now + 1s));
+    // An attestation is not the certificate of the same hash
+    BOOST_CHECK(!tracker.MarkAskedBeside(CInv{MSG_PQCL_CERT, object(1).hash}, now));
+    // Out to a preferred peer: nobody is asked beside that
+    tracker.ReceivedInv(chosen, object(2), /*preferred=*/true, now);
+    BOOST_CHECK_EQUAL(request(chosen), 1U);
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(2), now));
+
+    // The mark is the request's own. Whatever else is announced and asked for, by however
+    // many peers that never answer, a request that is out can be marked,
+    for (int peer{0}; peer < 50; ++peer) {
+        for (int n{0}; n < 100; ++n) {
+            tracker.ReceivedInv(crowd + peer, junk(peer, n), /*preferred=*/false, now);
+        }
+        BOOST_CHECK_EQUAL(request(crowd + peer), 100U);
+    }
+    tracker.ReceivedInv(unchosen, object(3), /*preferred=*/false, now);
+    BOOST_CHECK_EQUAL(request(unchosen), 1U);
+    BOOST_CHECK(tracker.MarkAskedBeside(object(3), now));
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(3), now));
+    // and each of theirs once
+    BOOST_CHECK(tracker.MarkAskedBeside(junk(7, 7), now));
+    BOOST_CHECK(!tracker.MarkAskedBeside(junk(7, 7), now));
+
+    // A request that has run out is none, also before the tracker has been told the time
+    tracker.ReceivedInv(unchosen, object(4), /*preferred=*/false, now);
+    BOOST_CHECK_EQUAL(request(unchosen), 1U);
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(4), now + interval));
+    BOOST_CHECK(tracker.MarkAskedBeside(object(4), now + interval - 1us));
+    // The next request for the object is another request
+    now += interval;
+    tracker.ReceivedInv(crowd, object(4), /*preferred=*/false, now);
+    BOOST_CHECK_EQUAL(request(crowd), 1U);
+    BOOST_CHECK(tracker.MarkAskedBeside(object(4), now));
+    // Nothing of it is left when the requests are gone
+    now += interval;
+    for (NodeId peer{0}; peer < 200; ++peer) request(peer);
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(1), now));
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(3), now));
+    BOOST_CHECK(!tracker.MarkAskedBeside(object(4), now));
+    tracker.SanityCheck();
 }
 
 BOOST_AUTO_TEST_SUITE_END()
