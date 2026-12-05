@@ -7,6 +7,7 @@
 
 #include <llmq/params.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <string_view>
@@ -77,14 +78,19 @@ struct PQCLParams {
     //! the block below the activation on, and it decides by the stages of its tip whether a
     //! height takes a BLS signature or a certificate. With certificates enforced fewer than
     //! LOCK_LOOKAHEAD blocks above the activation, a node that is still below the activation
-    //! would take a BLS signature for a height that is a certificate's. The bit becomes active
-    //! at a multiple of its period that is not below its minimum activation height: returns the
-    //! one that lies that close below enforceHeight, if the parameters allow one.
+    //! would take a BLS signature for a height that is a certificate's. And with certificates
+    //! enforced fewer blocks above the activation than operators need to register their keys,
+    //! there is no ChainLock from that height until a quorum exists. So many blocks an
+    //! activation by version bit has to leave before the enforcement height.
+    [[nodiscard]] int EnforcementMargin() const { return std::max(LOCK_LOOKAHEAD, freezeRegistrationLead); }
+    //! The bit becomes active at a multiple of its period that is not below its minimum
+    //! activation height: returns the one that lies within the margin below enforceHeight, if
+    //! the parameters allow one.
     [[nodiscard]] std::optional<int> ActivationNearEnforcement(int64_t period, int min_activation_height) const
     {
         if (enforceHeight == NEVER || period <= 0) return std::nullopt;
         const int64_t last{enforceHeight - enforceHeight % period};
-        if (last < min_activation_height || enforceHeight - last >= LOCK_LOOKAHEAD) return std::nullopt;
+        if (last < min_activation_height || enforceHeight - last >= EnforcementMargin()) return std::nullopt;
         return static_cast<int>(last);
     }
     //! Whether a deployment that became active at `activation` reaches the freeze

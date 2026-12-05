@@ -1854,6 +1854,7 @@ BOOST_AUTO_TEST_CASE(certificates_are_not_enforced_just_above_a_version_bit_acti
     // A node that is below the activation does not know the stages, and is handed locks for
     // heights up to eight blocks above its tip
     Consensus::PQCLParams pqcl;
+    pqcl.freezeRegistrationLead = 8;
     const auto near = [&](int enforce, int64_t period, int min_activation_height) {
         pqcl.enforceHeight = enforce;
         return pqcl.ActivationNearEnforcement(period, min_activation_height);
@@ -1874,6 +1875,26 @@ BOOST_AUTO_TEST_CASE(certificates_are_not_enforced_just_above_a_version_bit_acti
     BOOST_CHECK(!near(10 * 2016 + 8, 2016, 0));
     BOOST_CHECK(!near(10 * 2016 - 1, 2016, 0));
 
+    // Nor within the blocks operators need to register their keys, where that is more than eight:
+    // no height at which the bit can become active lies in the registration lead below it
+    pqcl.freezeRegistrationLead = 24;
+    BOOST_CHECK_EQUAL(pqcl.EnforcementMargin(), 24);
+    BOOST_CHECK_EQUAL(near(123, 100, 0).value_or(-1), 100);
+    BOOST_CHECK(!near(124, 100, 0));
+    BOOST_CHECK(!near(199, 100, 0));
+    BOOST_CHECK_EQUAL(near(200, 100, 0).value_or(-1), 200);
+    // A window that is no longer than the lead leaves no such height at all
+    BOOST_CHECK_EQUAL(near(348, 10, 0).value_or(-1), 340);
+    BOOST_CHECK_EQUAL(near(123, 24, 0).value_or(-1), 120);
+    // unless the bit cannot become active that late
+    BOOST_CHECK(!near(123, 100, 101));
+    pqcl.freezeRegistrationLead = 3;
+    BOOST_CHECK_EQUAL(pqcl.EnforcementMargin(), 8);
+    BOOST_CHECK_EQUAL(near(107, 100, 0).value_or(-1), 100);
+    BOOST_CHECK(!near(108, 100, 0));
+    // The lead a network has unless it says otherwise is a day of blocks
+    BOOST_CHECK_EQUAL(Consensus::PQCLParams{}.EnforcementMargin(), 576);
+
     // A chain whose activation is by version bit is refused such a height when it starts
     const auto regtest_with = [](const std::string& params, const std::string& how, const std::string& value) {
         ArgsManager args;
@@ -1885,6 +1906,10 @@ BOOST_AUTO_TEST_CASE(certificates_are_not_enforced_just_above_a_version_bit_acti
     BOOST_CHECK_THROW(regtest_with("mldsa65:4:3:8:303", "-vbparams", bit), std::runtime_error);
     BOOST_CHECK_THROW(regtest_with("mldsa65:4:3:8:340", "-vbparams", bit), std::runtime_error);
     BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:308", "-vbparams", bit));
+    // With a registration lead of nine blocks (the eighth field) the window of ten leaves one height
+    BOOST_CHECK_THROW(regtest_with("mldsa65:4:3:8:308:-1:0:9", "-vbparams", bit), std::runtime_error);
+    BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:309:-1:0:9", "-vbparams", bit));
+    BOOST_CHECK_THROW(regtest_with("mldsa65:4:3:8:309:-1:0:10", "-vbparams", bit), std::runtime_error);
     // Below the first height at which the bit can become active, the stage is not reached at all
     BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:293", "-vbparams", bit));
     BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8", "-vbparams", bit));

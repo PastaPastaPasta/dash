@@ -245,10 +245,11 @@ static void ApplyPQCLOptions(Consensus::Params& consensus, const CChainParams::P
             throw std::runtime_error(strprintf(
                 "pqcl: certificates enforced from height %d come too soon after height %d, at which the version bit "
                 "can become active (a multiple of its window of %d blocks): a node that is still below the "
-                "activation would take a BLS ChainLock for a height that is a certificate's. The enforcement "
-                "height must lie at least %d blocks above every such height: its remainder by %d at least %d",
-                pqcl.enforceHeight, *activation, period, Consensus::PQCLParams::LOCK_LOOKAHEAD, period,
-                Consensus::PQCLParams::LOCK_LOOKAHEAD));
+                "activation would take a BLS ChainLock for a height that is a certificate's, and keys are "
+                "registered from the activation on (a registration lead of %d blocks). The enforcement height "
+                "must lie at least %d blocks above every such height: its remainder by %d at least %d",
+                pqcl.enforceHeight, *activation, period, pqcl.freezeRegistrationLead, pqcl.EnforcementMargin(), period,
+                pqcl.EnforcementMargin()));
         }
     }
 }
