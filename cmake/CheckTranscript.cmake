@@ -3,12 +3,11 @@
 # file COPYING or https://opensource.org/license/mit/.
 
 # Runs `kat --transcript` and compares the SHA-256 of what it prints with the
-# recorded one. EMULATOR is what runs a program of the target on this machine,
-# if anything is needed. A carriage return before a line feed, which a
-# Windows program writes to a pipe, is not part of the transcript.
-separate_arguments(_emulator NATIVE_COMMAND "${EMULATOR}")
+# recorded one. EMULATOR is the list of what runs a program of the target on
+# this machine, if anything is needed. A carriage return before a line feed,
+# which a Windows program writes to a pipe, is not part of the transcript.
 execute_process(
-  COMMAND ${_emulator} ${PROGRAM} --transcript
+  COMMAND ${EMULATOR} ${PROGRAM} --transcript
   OUTPUT_VARIABLE _transcript
   RESULT_VARIABLE _result
 )
