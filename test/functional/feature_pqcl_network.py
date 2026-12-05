@@ -57,7 +57,8 @@ from test_framework.util import (
     assert_raises_rpc_error,
     force_finish_mnsync,
     initialize_datadir,
-    tor_port,
+    MAX_NODES,
+    rpc_port,
 )
 
 QUORUM_SIZE = 4
@@ -68,6 +69,13 @@ ACTIVATION = 330
 ENFORCE_HEIGHT = ACTIVATION + 48
 FREEZE_HEIGHT = ACTIVATION + 96
 XMSS_HEIGHTS = 1024
+
+
+def onion_port():
+    """A port of this test's own that nothing of it listens on: its nodes have the first RPC
+    ports of the range. (The framework's onion ports are among those the system hands to
+    outgoing connections, and its last P2P ports are those of the peers a node connects to.)"""
+    return rpc_port(MAX_NODES - 1)
 
 
 class ObjectPeer(P2PInterface):
@@ -116,7 +124,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         for args in self.extra_args:
             args.extend(self.pqcl_args)
         # Node 0 is also reached the way a Tor daemon on its machine would reach it
-        self.extra_args[0].append(f"-bind=127.0.0.1:{tor_port(0)}=onion")
+        self.extra_args[0].append(f"-bind=127.0.0.1:{onion_port()}=onion")
         super().setup_network()
 
     def mine_to(self, height, nodes=None):
@@ -494,7 +502,7 @@ class PQCLNetworkTest(PQCLTestFramework):
 
         def object_ids(count):
             return [msg_pqclatt(unlocked_height + 2, 0xfeed00 + next(serial), member, scheme_id).inv_id() for _ in range(count)]
-        early = node0.add_p2p_connection(ObjectPeer(), dstport=tor_port(0))
+        early = node0.add_p2p_connection(ObjectPeer(), dstport=onion_port())
         chosen = self.stand_by(node0, ObjectPeer())
         also_chosen = self.stand_by(node0, ObjectPeer(), p2p_idx=1)
 
@@ -561,7 +569,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         # It came in through the node's onion service, where nothing tells one peer from
         # another: connecting again does not start it afresh, and whoever comes that way is
         # asked last while one of them is. A peer that comes in another way is not.
-        again = node0.add_p2p_connection(ObjectPeer(), dstport=tor_port(0))
+        again = node0.add_p2p_connection(ObjectPeer(), dstport=onion_port())
         elsewhere = node0.add_p2p_connection(ObjectPeer())
         that_way, another_way = object_ids(2)
         again.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, that_way)]))

@@ -208,16 +208,20 @@ class PQCLClockTest(BitcoinTestFramework):
         # The connections of before look alive all the while and answer no ping: by their
         # readings, which moved with the setting, the clock is where it should be.
         with node.assert_debug_log(["behind the clocks of the outbound peers it has connected to", GIVEN_UP]):
+            def speak():
+                for peer in earlier:
+                    peer.speak()
             for peer in earlier:
                 peer.gone = True
             for p2p_idx in range(FLOOR_PEERS):
+                speak()
                 node.add_outbound_p2p_connection(self.peer_with_clock(age), p2p_idx=3 + p2p_idx)
+            speak()
             node.setclockoffset(age)
             for _ in range(40):
                 if self.floor(key_id) is None:
                     break
-                for peer in earlier:
-                    peer.speak()
+                speak()
                 time.sleep(1)
         assert_equal(self.floor(key_id), None)
 

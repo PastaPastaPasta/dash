@@ -522,13 +522,16 @@ class PQCLSignerTest(PQCLTestFramework):
         node.setmocktime(0)
         for other in (0, self.plain.index):
             self.connect_running(fast.nodeIdx, other)
-        # What its peers' clocks said when they connected. The node takes the jump of its clock
-        # for a reason to synchronise its masternode data anew, which takes it half a minute.
-        ahead = int(time.time()) - self.mocktime
         self.sync_blocks()
         self.generate(node0, 1, sync_fun=self.sync_blocks)
+        # The node takes the jump of its clock for a reason to synchronise its masternode data
+        # anew, which takes it half a minute
         self.wait_until(lambda: "floor" in self.key_info(fast), timeout=120)
-        assert abs(node.pqcl("status")["signerClockOffset"] + ahead) <= 10
+        # What the signer goes by is what the peers' clocks said when they connected: years
+        # behind this node's. (The clocks of the test's nodes are not all the same second.)
+        offsets = [peer["timeoffset"] for peer in node.getpeerinfo() if not peer["inbound"]]
+        assert_greater_than(-max(offsets), 365 * 24 * 60 * 60)
+        assert min(offsets) - 10 <= node.pqcl("status")["signerClockOffset"] <= max(offsets) + 10
         assert_greater_than(self.key_info(fast)["floor"], node0.getblockcount() - 2 + CYCLE)
         # Back on the test's clock
         self.restart_member(fast)
