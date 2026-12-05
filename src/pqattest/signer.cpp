@@ -30,7 +30,7 @@ std::chrono::seconds Signer::ClockTolerance() const
     return std::chrono::seconds{2 * m_chainman.GetConsensus().nPowTargetSpacing};
 }
 
-std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why_not) const
+std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, const std::string& hold, std::string& why_not) const
 {
     // Anything a key signed before this process started may be missing from its journal (a
     // restored backup). Whatever it was, it was the tip of this node's chain when it was signed:
@@ -88,6 +88,13 @@ std::optional<int> Signer::RestartFloor(const CBlockIndex& tip, std::string& why
         why_not = strprintf("waiting for %d outbound peers to announce this node's tip before attesting after a "
                             "restart (%d have; -pqclfloorpeers)",
                             m_floor_peers, witness.at_tip);
+        return std::nullopt;
+    }
+
+    // No floor is set while the keys are held, and what follows is not for every look at a
+    // tip: it goes through the whole block index, under cs_main
+    if (!hold.empty()) {
+        why_not = hold;
         return std::nullopt;
     }
 
@@ -363,9 +370,9 @@ void Signer::Attest(const CBlockIndex& tip)
         member = true;
         if (!key->Floor()) {
             std::string why_not;
-            const std::optional<int> floor{RestartFloor(tip, why_not)};
-            if (!floor || !witness_hold.empty()) {
-                if (!attested) outcome = "not signed: " + (floor ? witness_hold : why_not);
+            const std::optional<int> floor{RestartFloor(tip, witness_hold, why_not)};
+            if (!floor) {
+                if (!attested) outcome = "not signed: " + why_not;
                 continue;
             }
             key->SetFloor(*floor);

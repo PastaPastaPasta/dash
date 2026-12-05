@@ -256,8 +256,10 @@ private:
     PeerWitness m_last_witness GUARDED_BY(m_mutex);
 
     //! The first height a key attests that this process has not used before, once this node
-    //! can say where the network is; otherwise `why_not` says what it waits for
-    [[nodiscard]] std::optional<int> RestartFloor(const CBlockIndex& tip, std::string& why_not) const;
+    //! can say where the network is and nothing holds its keys (`hold`, see m_witness_hold);
+    //! otherwise `why_not` says what it waits for
+    [[nodiscard]] std::optional<int> RestartFloor(const CBlockIndex& tip, const std::string& hold,
+                                                  std::string& why_not) const;
     //! How far this node's clock may be behind its peers' before its keys give up their floors
     [[nodiscard]] std::chrono::seconds ClockTolerance() const;
 
