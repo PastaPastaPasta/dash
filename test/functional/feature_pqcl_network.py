@@ -714,8 +714,15 @@ class PQCLNetworkTest(PQCLTestFramework):
         for txid in this_slot + [other_slot]:
             assert_equal(node0.pqcl("txstatus", txid, both_block)["status"], "applied")
         keys[rotating.proTxHash] = new_key
-        # The key of the other scheme gives its slot up again: an exit needs no freeze
-        exit_tx = self.exit_key(rotating.proTxHash, rotating.get_node(self), scheme=other_scheme)
+        # The key of the other scheme gives its slot up again: an exit needs no freeze. The node
+        # holds the keys of two slots, and is handed the exit of one of them by whoever pays:
+        # it says which key is to leave, and the other slot's exit gets no signature
+        holder = rotating.get_node(self)
+        leaving = node0.protx("pqcl_prepare_exit", rotating.proTxHash, other_scheme, self.fee_addr)
+        for action in ("exit", f"exit:{new_key['keyId']}", "exit:", f"exit:{other_key['keyId'].upper()}"):
+            assert_raises_rpc_error(-8, f'its action is "exit:{other_key["keyId"]}"', holder.pqcl, "authorize", leaving, action)
+        exit_tx = node0.protx("pqcl_submit", leaving,
+                              holder.pqcl("authorize", leaving, f"exit:{other_key['keyId']}")["authorization"])
         exit_block = self.mine_transactions()
         assert_equal([key["scheme"] for key in node0.protx("info", rotating.proTxHash)["state"]["attestationKeys"]],
                      [self.options.scheme])
@@ -876,9 +883,12 @@ class PQCLNetworkTest(PQCLTestFramework):
         other_key_id = holder.decoderawtransaction(other_prepared)["proUpAttTx"]["attestationKey"]["keyId"]
         exit_prepared = node0.protx("pqcl_prepare_exit", second.proTxHash, self.options.scheme, self.fee_addr)
         meant = f"rotate:{frozen_key['keyId']}"
-        for tx_hex, action, does in ((other_prepared, meant, f"rotate:{other_key_id}"), (other_prepared, "exit", f"rotate:{other_key_id}"),
-                                     (exit_prepared, meant, "exit"), (prepared, "rotate", meant), (prepared, "", meant),
-                                     (prepared, meant.upper(), meant)):
+        leaves = f"exit:{self.registered_key(second)['keyId']}"
+        for tx_hex, action, does in ((other_prepared, meant, f"rotate:{other_key_id}"), (other_prepared, leaves, f"rotate:{other_key_id}"),
+                                     (exit_prepared, meant, leaves), (exit_prepared, "exit", leaves),
+                                     (exit_prepared, f"exit:{frozen_key['keyId']}", leaves),
+                                     (prepared, "rotate", meant), (prepared, "", meant), (prepared, meant.upper(), meant),
+                                     (prepared, f"rotate:{victim.proTxHash}:{frozen_key['keyId']}", meant)):
             assert_raises_rpc_error(-8, f'the transaction is not what was to be authorised: its action is "{does}"',
                                     holder.pqcl, "authorize", tx_hex, action)
         # Nor does it sign for a successor that it does not hold itself, unless it is told to.
@@ -887,18 +897,22 @@ class PQCLNetworkTest(PQCLTestFramework):
         foreign_key_id = elsewhere.pqcl("keygen", self.options.scheme, 10)["keyId"]
         foreign_registration = elsewhere.pqcl("registration", second.proTxHash, foreign_key_id)["registration"]
         foreign_prepared = node0.protx("pqcl_prepare_rotate", second.proTxHash, foreign_registration, self.fee_addr)
+        # A key of somebody else's making says nothing of where the holder meant it to go: the
+        # masternode is named with it.
+        foreign = f"rotate:{second.proTxHash}:{foreign_key_id}"
         for force in ([], [False]):
             assert_raises_rpc_error(-8, "is not in this node's keystore", holder.pqcl, "authorize", foreign_prepared,
-                                    f"rotate:{foreign_key_id}", *force)
-        assert_raises_rpc_error(-8, "the transaction is not what was to be authorised", holder.pqcl, "authorize",
-                                foreign_prepared, meant, True)
-        assert_equal(holder.pqcl("authorize", foreign_prepared, f"rotate:{foreign_key_id}", True)["newKeyId"], foreign_key_id)
+                                    foreign, *force)
+        for action in (meant, f"rotate:{foreign_key_id}", f"rotate:{victim.proTxHash}:{foreign_key_id}"):
+            assert_raises_rpc_error(-8, f'the transaction is not what was to be authorised: its action is "{foreign}"',
+                                    holder.pqcl, "authorize", foreign_prepared, action, True)
+        assert_equal(holder.pqcl("authorize", foreign_prepared, foreign, True)["newKeyId"], foreign_key_id)
         assert_equal(holder.pqcl("authorize", prepared, meant)["type"], "replacement")
-        assert_equal(holder.pqcl("authorize", exit_prepared, "exit")["type"], "exit")
+        assert_equal(holder.pqcl("authorize", prepared, f"rotate:{second.proTxHash}:{frozen_key['keyId']}")["type"], "replacement")
+        assert_equal(holder.pqcl("authorize", exit_prepared, leaves)["type"], "exit")
         # From the command line, where every argument is a string until the client has read it
-        assert_equal(holder.cli.pqcl("authorize", exit_prepared, "exit", False)["type"], "exit")
-        assert_equal(holder.cli.pqcl("authorize", foreign_prepared, f"rotate:{foreign_key_id}", True)["newKeyId"],
-                     foreign_key_id)
+        assert_equal(holder.cli.pqcl("authorize", exit_prepared, leaves, False)["type"], "exit")
+        assert_equal(holder.cli.pqcl("authorize", foreign_prepared, foreign, True)["newKeyId"], foreign_key_id)
 
         # The wallet keeps the inputs of what it has prepared, until it has signed them
         def inputs(tx_hex):
@@ -929,7 +943,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_raises_rpc_error(-8, "the authorisation has 5 bytes", node0.protx, "pqcl_submit", prepared, "00" * 5)
         assert_raises_rpc_error(-8, "not an attestation key update that an attestation key authorises",
                                 second.get_node(self).pqcl, "authorize",
-                                node0.getblock(node0.getbestblockhash(), 2)["tx"][0]["hex"], "exit")
+                                node0.getblock(node0.getbestblockhash(), 2)["tx"][0]["hex"], leaves)
         self.log.info("What a transaction with a signature that fails costs the peer that sends it")
         rotation_hex = node0.protx("pqcl_submit", prepared, authorization, False)
         assert_equal(inputs(prepared) & kept(), set())

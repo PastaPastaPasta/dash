@@ -245,7 +245,7 @@ class PQCLDormancyTest(DashTestFramework):
         refused_without_the_deployment()
         assert_equal(node0.protx("info", mn.proTxHash)["state"]["attestationKeys"][0]["keyId"], key_id)
         prepared = node0.protx("pqcl_prepare_exit", mn.proTxHash, "xmss", fee_addr)
-        mine_update(node0.protx("pqcl_submit", prepared, node0.pqcl("authorize", prepared, "exit")["authorization"]))
+        mine_update(node0.protx("pqcl_submit", prepared, node0.pqcl("authorize", prepared, f"exit:{key_id}")["authorization"]))
         assert "attestationKeys" not in node0.protx("info", mn.proTxHash)["state"]
         self.log.info("Nor after the key has left: the blocks that had it are what they were")
         refused_without_the_deployment()

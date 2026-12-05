@@ -519,16 +519,19 @@ RPCHelpMan pqcl_authorize()
         "The authorisation is for this transaction: it names the inputs that pay for it, the key that signs\n"
         "and since when that key holds the slot, and the last block height it is good for.\n"
         "Whoever holds the key says what it means to authorise, and nothing else is signed: once registration\n"
-        "by operator key is frozen, a slot that was given to another key or emptied cannot be had back.\n"
+        "by operator key is frozen, a slot that was given to another key or emptied cannot be had back. A node\n"
+        "may hold the keys of several slots, so an exit is stated with the key that leaves.\n"
         "An XMSS key signs this with its management key, which keeps no state.\n",
         {
             {"tx", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The prepared transaction"},
             {"action", RPCArg::Type::STR, RPCArg::Optional::NO,
-             "What the transaction is to do: \"exit\", or \"rotate:<newKeyId>\" with the id of the key that is to\n"
-             "replace the one in the slot. A transaction that does anything else is refused."},
+             "What the transaction is to do: \"exit:<keyId>\" with the id of the key that leaves its slot, or\n"
+             "\"rotate:<newKeyId>\" with the id of the key that is to replace the one in the slot. A replacement\n"
+             "may name the masternode as well, \"rotate:<proTxHash>:<newKeyId>\", and has to if the new key is not\n"
+             "in this node's keystore. A transaction that does anything else is refused."},
             {"force", RPCArg::Type::BOOL, RPCArg::Default{false},
              "Authorise a replacement by a key that is not in this node's keystore. Whoever holds that key holds\n"
-             "the slot from then on."},
+             "the slot from then on. The action then names the masternode."},
         },
         RPCResult{RPCResult::Type::OBJ,
                   "",
@@ -542,7 +545,8 @@ RPCHelpMan pqcl_authorize()
                       {RPCResult::Type::NUM, "expiryHeight", "Last block height the authorisation is good for"},
                   }},
         RPCExamples{HelpExampleCli("pqcl", "authorize \"tx\" \"rotate:<newKeyId>\"") +
-                    HelpExampleCli("pqcl", "authorize \"tx\" \"exit\"")},
+                    HelpExampleCli("pqcl", "authorize \"tx\" \"exit:<keyId>\"") +
+                    HelpExampleCli("pqcl", "authorize \"tx\" \"rotate:<proTxHash>:<newKeyId>\" true")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
             const ChainstateManager& chainman{EnsureChainman(node)};
@@ -578,14 +582,21 @@ RPCHelpMan pqcl_authorize()
             if (payload->inputsHash != CalcTxInputsHash(tx)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "the transaction does not name its own inputs");
             }
-            // What the holder of the key means to authorise, and nothing else
-            const std::string does{is_exit ? "exit" : "rotate:" + payload->key.GetId().ToString()};
-            if (request.params[1].get_str() != does) {
+            // What the holder of the key means to authorise, and nothing else. A keystore may hold
+            // the keys of several slots: an exit names the key that leaves. A successor of this
+            // node's own stays with this node whichever slot it goes to, and is named by its id.
+            // A key of somebody else's making takes the slot from the holder: the masternode is
+            // named with it.
+            const bool foreign{!is_exit && !EnsureKeyStore(node).Get(payload->key.GetId())};
+            const std::string named{strprintf("rotate:%s:%s", payload->proTxHash.ToString(), payload->key.GetId().ToString())};
+            const std::string does{is_exit ? "exit:" + current->GetId().ToString()
+                                   : foreign ? named : "rotate:" + payload->key.GetId().ToString()};
+            const std::string& stated{request.params[1].get_str()};
+            if (stated != does && (is_exit || stated != named)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,
                                    strprintf("the transaction is not what was to be authorised: its action is \"%s\"", does));
             }
-            if (!is_exit && !EnsureKeyStore(node).Get(payload->key.GetId()) &&
-                (request.params[2].isNull() || !request.params[2].get_bool())) {
+            if (foreign && (request.params[2].isNull() || !request.params[2].get_bool())) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER,
                                    "the key that is to replace the one in the slot is not in this node's keystore: "
                                    "whoever holds it would hold the slot. Pass force=true to authorise it all the same");

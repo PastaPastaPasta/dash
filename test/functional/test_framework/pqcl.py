@@ -157,13 +157,16 @@ class PQCLTestFramework(DashTestFramework):
     def authorize(self, key_node, prepared):
         """The node that holds the key in the slot authorises the prepared transaction. It has to
         say what it means to authorise: here, what the transaction does, and a successor that is
-        not in its own keystore as well."""
+        not in its own keystore as well. Since this reads the action off the transaction, no
+        test that goes through it shows that the command refuses anything: those that do call
+        the command themselves (feature_pqcl_network.py)."""
         update = key_node.decoderawtransaction(prepared)["proUpAttTx"]
+        key_id = update["attestationKey"]["keyId"]
         if update["authType"] == AUTH_EXIT:
-            return key_node.pqcl("authorize", prepared, "exit")["authorization"]
-        new_key_id = update["attestationKey"]["keyId"]
-        own = any(key["keyId"] == new_key_id for key in key_node.pqcl("listkeys"))
-        return key_node.pqcl("authorize", prepared, f"rotate:{new_key_id}", not own)["authorization"]
+            return key_node.pqcl("authorize", prepared, f"exit:{key_id}")["authorization"]
+        if any(key["keyId"] == key_id for key in key_node.pqcl("listkeys")):
+            return key_node.pqcl("authorize", prepared, f"rotate:{key_id}")["authorization"]
+        return key_node.pqcl("authorize", prepared, f"rotate:{update['proTxHash']}:{key_id}", True)["authorization"]
 
     def rotate_key(self, pro_tx_hash, registration, key_node, expiry=None, submit=True):
         return self.nodes[0].protx("pqcl_submit", *self.prepare_rotation(pro_tx_hash, registration, key_node, expiry), submit)
