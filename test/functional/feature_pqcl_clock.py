@@ -27,6 +27,7 @@ does not: the node's clock is the system's, set forward and back while it runs
 import re
 import time
 
+from test_framework.messages import msg_ping
 from test_framework.p2p import P2PInterface
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.util import assert_equal
@@ -42,7 +43,9 @@ GIVEN_UP = "No key attests a new height until it has a new floor"
 
 class QuietPeer(P2PInterface):
     """A peer that can stop answering: what is at the other end of a connection that a
-    process resumed from a snapshot has of its earlier self."""
+    process resumed from a snapshot has of its earlier self. Such a connection goes on
+    looking alive for as long as what had arrived on it is read; here, for as long as the
+    peer says something of its own (speak)."""
     def __init__(self):
         super().__init__()
         self.gone = False
@@ -50,6 +53,9 @@ class QuietPeer(P2PInterface):
     def on_ping(self, message):
         if not self.gone:
             super().on_ping(message)
+
+    def speak(self):
+        self.send_message(msg_ping(nonce=1))
 
 
 class PQCLClockTest(BitcoinTestFramework):
@@ -199,12 +205,20 @@ class PQCLClockTest(BitcoinTestFramework):
         # first. Then its machine sets the clock right. The new peers were there before that
         # and answer after it, as the peers of a process that ran on do. What they say is that
         # the clock is behind where such a setting would have left a clock that was right.
-        with node.assert_debug_log(["behind the clocks of the outbound peers it has connected to", GIVEN_UP], timeout=60):
+        # The connections of before look alive all the while and answer no ping: by their
+        # readings, which moved with the setting, the clock is where it should be.
+        with node.assert_debug_log(["behind the clocks of the outbound peers it has connected to", GIVEN_UP]):
             for peer in earlier:
                 peer.gone = True
             for p2p_idx in range(FLOOR_PEERS):
                 node.add_outbound_p2p_connection(self.peer_with_clock(age), p2p_idx=3 + p2p_idx)
             node.setclockoffset(age)
+            for _ in range(40):
+                if self.floor(key_id) is None:
+                    break
+                for peer in earlier:
+                    peer.speak()
+                time.sleep(1)
         assert_equal(self.floor(key_id), None)
 
         self.log.info("A node that asks no peer takes a clock set forward by more than a cycle for a snapshot that was resumed")
