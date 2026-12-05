@@ -531,7 +531,9 @@ void Chainstate::SetAttestationUpdateAside(const CTransactionRef& tx)
 void Chainstate::ReofferAttestationUpdates()
 {
     AssertLockHeld(::cs_main);
-    AssertLockHeld(m_mempool->cs);
+    // Not asserted: a chainstate that completes a snapshot's validation in this step was given
+    // its mempool after the step's caller took the locks
+    LOCK(m_mempool->cs);
     if (m_attestation_updates_aside.empty()) return;
     // As in MaybeUpdateMempoolForReorg: the notification that moves the list comes after this
     m_special_tx.UpdatedMNListTip(m_chain.Tip());
@@ -5096,9 +5098,6 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
         }
     }
 
-    // A chainstate that completed a snapshot's validation in this step was given its mempool after
-    // the caller took the locks: what follows works on the mempool
-    LOCK(MempoolMutex());
     if (fBlocksDisconnected) {
         // If any blocks were disconnected, disconnectpool may be non empty.  Add
         // any disconnected transactions back to the mempool.
