@@ -89,7 +89,6 @@ set(consensus_sources
   bls/bls.cpp
   bls/bls24_enabled.cpp
   bls/legacy.cpp
-  bls24/bls24.cpp
   consensus/merkle.cpp
   consensus/tx_check.cpp
   hash.cpp
@@ -111,7 +110,7 @@ target_link_libraries(bitcoin_consensus
     core_interface
     bitcoin_crypto
     blst
-    relic_bls24
+    bls24
     secp256k1
     $<TARGET_NAME_IF_EXISTS:Boost::headers>
 )
@@ -139,7 +138,7 @@ if(BUILD_CONSENSUS_LIB)
     PRIVATE
       core_interface
       blst
-      relic_bls24
+      bls24
       secp256k1
   )
   # Releases built with Autotools installed libdashconsensus.so.0.0.0 with an
