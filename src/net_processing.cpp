@@ -73,6 +73,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <deque>
 #include <future>
 #include <list>
 #include <memory>
@@ -99,7 +100,10 @@ static constexpr auto NONPREF_PEER_TX_DELAY{2s};
  *  - While the object is asked of a peer this node did not choose, the first preferred peer
  *    that announces it is asked at once, beside the request that is out. That this was done
  *    is recorded with the request itself (TxRequestTracker::MarkAskedBeside): nothing that
- *    other peers announce or withhold takes it away.
+ *    other peers announce or withhold takes it away. One such request is made for a request
+ *    that is out: a preferred peer that takes it and does not answer keeps the next preferred
+ *    announcer waiting for the request that is out, as it would if it had announced first,
+ *    and is counted for it as below.
  *
  *  - A peer that lets such requests expire this many times within
  *    PEER_PQCL_REQUESTS_EXPIRED_WINDOW is asked for these objects DEMOTED_PEER_PQCL_DELAY
@@ -605,6 +609,13 @@ struct CNodeState {
     //! expire (PeerManagerImpl::m_pqcl_requests_expired)
     const pqattest::ExpiredRequests::Key m_pqcl_expired_key;
 
+    //! The attestations and certificates this peer was asked for beside a request that was out
+    //! (PeerManagerImpl::AddObjectAnnouncement) and has not sent, oldest first, and when. The
+    //! tracker does not know of these requests, so the ones that run out are counted from
+    //! here (PeerManagerImpl::CountBesideRequestsRunOut). An entry goes when the peer sends
+    //! the object, and for nothing else that the peer does.
+    std::deque<std::pair<CInv, std::chrono::microseconds>> m_pqcl_asked_beside;
+
     CNodeState(bool is_inbound, pqattest::ExpiredRequests::Key pqcl_expired_key) :
         m_is_inbound(is_inbound),
         m_pqcl_expired_key{std::move(pqcl_expired_key)}
@@ -737,6 +748,11 @@ private:
      *  many announcements pending to register another one. */
     bool AddObjectAnnouncement(CNode& node, const CInv& inv, std::chrono::microseconds current_time)
         EXCLUSIVE_LOCKS_REQUIRED(!m_object_request_mutex, ::cs_main);
+
+    /** Count, for a peer that is asked last when it does so too often, the requests it was sent
+     *  beside a request that was out and has let run out (CNodeState::m_pqcl_asked_beside). */
+    void CountBesideRequestsRunOut(CNodeState& state, NodeId id, std::chrono::microseconds current_time)
+        EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** Delete all announcements of a transaction across all peers, under the inv types it may
      *  have been announced with (MSG_TX and MSG_DSTX). */
@@ -1740,9 +1756,13 @@ bool PeerManagerImpl::AddObjectAnnouncement(CNode& node, const CInv& inv, std::c
         // Asked of a peer this node did not choose, which may never answer: the first peer it
         // did choose is asked beside it, and not when that request has run out. The tracker has
         // one request out for an object, and would have this peer wait.
-        if (WITH_LOCK(m_object_request_mutex, return m_object_request.MarkAskedBeside(inv, current_time))) {
+        // A peer with this many of them out is asked through the tracker, as it would be for
+        // anything else
+        if (state->m_pqcl_asked_beside.size() < MAX_RECENT_OBJECT_REQUESTS &&
+            WITH_LOCK(m_object_request_mutex, return m_object_request.MarkAskedBeside(inv, current_time))) {
             LogPrint(BCLog::NET, "Requesting %s peer=%d beside the request that is out\n", inv.ToString(), node.GetId());
             state->m_recent_object_requests.insert(inv.hash, RequestedObject{inv.type, current_time});
+            state->m_pqcl_asked_beside.emplace_back(inv, current_time);
             MakeAndPushMessage(node, NetMsgType::GETDATA, std::vector<CInv>{inv});
             // It has been asked: as a candidate of the tracker it would be asked again when the
             // request that is out has run out
@@ -7141,6 +7161,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
     {
         LOCK(cs_main);
         CNodeState& state{*Assert(State(pto->GetId()))};
+        CountBesideRequestsRunOut(state, pto->GetId(), current_time);
         for (const CInv& inv : requestable) {
             if (AlreadyHave(inv)) {
                 // We have already seen this object, no need to download. This is for belated
@@ -7181,6 +7202,20 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
     return true;
 }
 
+void PeerManagerImpl::CountBesideRequestsRunOut(CNodeState& state, NodeId id, std::chrono::microseconds current_time)
+{
+    auto& asked{state.m_pqcl_asked_beside};
+    while (!asked.empty() && asked.front().second + GetObjectInterval(asked.front().first.type) <= current_time) {
+        const CInv inv{asked.front().first};
+        asked.pop_front();
+        LogPrint(BCLog::NET, "timeout of object %s asked beside from peer=%d\n", inv.ToString(), id);
+        if (m_pqcl_requests_expired.Expired(state.m_pqcl_expired_key, current_time, GetObjectInterval(inv.type))) {
+            LogPrint(BCLog::NET, "peer=%d announces attestations and certificates and does not send them: "
+                                 "asking it last for now\n", id);
+        }
+    }
+}
+
 void PeerManagerImpl::PeerMisbehaving(const NodeId pnode, const int howmuch, const std::string& message)
 {
     PeerRef peer = GetPeerRef(pnode);
@@ -7203,6 +7238,8 @@ bool PeerManagerImpl::PeerConsumeObjectRequest(NodeId nodeid, const CInv& inv)
 GetDataResponse PeerManagerImpl::PeerConsumeGetDataResponse(NodeId nodeid, const CInv& inv)
 {
     CNodeState* state = State(nodeid);
+    // It has sent what it was asked for beside a request that was out, if it was
+    if (state != nullptr) std::erase_if(state->m_pqcl_asked_beside, [&](const auto& asked) { return asked.first == inv; });
     if (WITH_LOCK(m_object_request_mutex, return m_object_request.ReceivedRequestedResponse(nodeid, inv))) {
         // Answered on time. Spend the late-answer grace too, so the GETDATA cannot also pay for a
         // replay of the same payload.

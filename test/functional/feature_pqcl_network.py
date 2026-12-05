@@ -560,6 +560,70 @@ class PQCLNetworkTest(PQCLTestFramework):
         for peer in withholders + [silent]:
             peer.wait_for_disconnect()
 
+        self.log.info("A peer of the node's own choosing that takes the request beside and never answers is counted for it")
+        # One peer is asked beside a request that is out. A chosen peer that announces before
+        # the others of its kind and does not send keeps the next of them waiting for the
+        # request that is out, as it would if it had announced first of all
+        taker = self.stand_by(node0, ObjectPeer(), p2p_idx=2)
+        patient = self.stand_by(node0, ObjectPeer(), p2p_idx=3)
+
+        def run_out(*peers):
+            # Every request that is out has run out, and the node has looked at each peer since
+            self.bump_mocktime(6, nodes=[node0])
+            for _ in range(2):
+                for peer in peers:
+                    peer.sync_with_ping()
+
+        def asked_of_a_peer_that_chose_the_node():
+            first = node0.add_p2p_connection(ObjectPeer())
+            wanted = object_ids(1)[0]
+            first.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+            first.wait_until(lambda: wanted in first.requested)
+            return first, wanted
+        first, wanted = asked_of_a_peer_that_chose_the_node()
+        taker.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        taker.wait_until(lambda: wanted in taker.requested)
+        patient.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        self.bump_mocktime(4, nodes=[node0])
+        patient.sync_with_ping()
+        assert wanted not in patient.requested
+        self.bump_mocktime(1, nodes=[node0])
+        patient.wait_until(lambda: wanted in patient.requested)
+        run_out(first, taker, patient)
+        first.peer_disconnect()
+        # That was once. Seven times more, and it is asked last, as a peer is that lets the
+        # requests run out which the node made of it alone
+        for _ in range(7):
+            first, wanted = asked_of_a_peer_that_chose_the_node()
+            taker.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+            taker.wait_until(lambda: wanted in taker.requested)
+            run_out(first, taker)
+            first.peer_disconnect()
+        first, wanted = asked_of_a_peer_that_chose_the_node()
+        taker.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        assert wanted not in taker.requested
+        patient.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        patient.wait_until(lambda: wanted in patient.requested)
+        run_out(first, taker, patient)
+        for peer in (first, taker, patient):
+            peer.peer_disconnect()
+        for peer in (first, taker, patient):
+            peer.wait_for_disconnect()
+        # A peer that sends what it is asked for beside is asked beside the ninth time as the first
+        sender = self.stand_by(node0, ObjectPeer(), p2p_idx=2)
+        for _ in range(9):
+            unknown_block = msg_pqclatt(unlocked_height + 2, 0xcafe00 + next(serial), member, scheme_id, b"\x05" * sig_size)
+            first = node0.add_p2p_connection(ObjectPeer())
+            first.send_message(msg_inv([CInv(MSG_PQCL_ATT, unknown_block.inv_id())]))
+            first.wait_until(lambda: unknown_block.inv_id() in first.requested)
+            sender.send_message(msg_inv([CInv(MSG_PQCL_ATT, unknown_block.inv_id())]))
+            sender.wait_until(lambda: unknown_block.inv_id() in sender.requested)
+            sender.send_and_ping(unknown_block)
+            run_out(first, sender)
+            first.peer_disconnect()
+        sender.peer_disconnect()
+        sender.wait_for_disconnect()
+
         self.log.info("A peer that lets its requests run out again and again is asked last")
         # The attestations of a block are asked for together and run out together: once
         early.send_message(msg_inv([CInv(MSG_PQCL_ATT, object_id) for object_id in object_ids(12)]))
