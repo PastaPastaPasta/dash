@@ -190,8 +190,11 @@ bool CInstantSendManager::PreVerifyIsLock(const uint256& hash, const instantsend
         if (sameOutpointIsLock != nullptr && sameOutpointIsLock->txid != islock->txid) {
             LogPrintf("CInstantSendManager::%s -- txid=%s, islock=%s: conflicting outpoint in islock. input=%s, other islock=%s, peer=%d\n", __func__,
                       islock->txid.ToString(), hash.ToString(), in.ToStringShort(), ::SerializeHash(*sameOutpointIsLock).ToString(), from);
+            const bool other_bls24{sameOutpointIsLock->nVersion == instantsend::InstantSendLock::BLS24_VERSION};
+            // Between two locks of one curve the lock we hold stays until a ChainLock decides between the two
+            if (bls24_lock == other_bls24) return false;
             // The lock of BLS24-509 stands on the index whichever came first, on every node alike
-            if (!bls24_lock && sameOutpointIsLock->nVersion == instantsend::InstantSendLock::BLS24_VERSION) kept = true;
+            if (!bls24_lock) kept = true;
         }
     }
     if (!bls24_lock) {
@@ -372,23 +375,11 @@ void CInstantSendManager::TransactionIsRemoved(const CTransactionRef& tx)
     }
 
     WITH_LOCK(cs_timingsTxSeen, timingsTxSeen.erase(tx->GetHash()));
-    instantsend::InstantSendLockPtr islock = GetInstantSendLockByTxid(tx->GetHash());
-
-    if (islock == nullptr) {
+    // A lock does not depend on its transaction being in the mempool: it stays until the
+    // transaction is confirmed or a conflicting one is ChainLocked
+    if (GetInstantSendLockByTxid(tx->GetHash()) == nullptr) {
         RemoveNonLockedTx(tx->GetHash(), false, /*keepMined=*/!tx->IsPlatformTransfer());
-        return;
     }
-
-    if (!BindsNextBlock(islock->nVersion) && !m_bls12_locks_final) {
-        // A lock that does not bind the next block lost nothing with the transaction, and it binds
-        // again if the chain is reorganised to below the switch. Every node keeps it until then,
-        // whatever this node's mempool did, so that all judge such a block alike.
-        return;
-    }
-
-    LogPrint(BCLog::INSTANTSEND, "CInstantSendManager::%s -- transaction %s was removed from mempool\n", __func__,
-             tx->GetHash().ToString());
-    RemoveConflictingLock(::SerializeHash(*islock), *islock);
 }
 
 void CInstantSendManager::WriteBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)
@@ -550,6 +541,28 @@ void CInstantSendManager::RetryUnminedAssetUnlocks()
             pendingRetryTxs.emplace(txid);
         }
     }
+}
+
+std::vector<CTransactionRef> CInstantSendManager::GetUnminedNonLockedTxs() const
+{
+    std::vector<CTransactionRef> txns;
+    LOCK(cs_nonLocked);
+    for (const auto& [_, info] : nonLockedTxs) {
+        if (info.tx && !info.pindexMined) txns.push_back(info.tx);
+    }
+    return txns;
+}
+
+bool CInstantSendManager::IsMinedNonLocked(const uint256& txid) const
+{
+    LOCK(cs_nonLocked);
+    const auto it{nonLockedTxs.find(txid)};
+    return it != nonLockedTxs.end() && it->second.pindexMined != nullptr;
+}
+
+void CInstantSendManager::RemovePendingRetry(const uint256& txid)
+{
+    WITH_LOCK(cs_pendingRetry, pendingRetryTxs.erase(txid));
 }
 
 std::vector<CTransactionRef> CInstantSendManager::PrepareTxToRetry()
