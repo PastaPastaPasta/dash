@@ -613,7 +613,8 @@ struct CNodeState {
     //! (PeerManagerImpl::AddObjectAnnouncement) and has not sent, oldest first, and when. The
     //! tracker does not know of these requests, so the ones that run out are counted from
     //! here (PeerManagerImpl::CountBesideRequestsRunOut). An entry goes when the peer sends
-    //! the object, and for nothing else that the peer does.
+    //! the object, and for nothing else that the peer does; and when the node has the object
+    //! from anybody (PeerForgetObjectRequest): the peer is then not counted for it.
     std::deque<std::pair<CInv, std::chrono::microseconds>> m_pqcl_asked_beside;
 
     CNodeState(bool is_inbound, pqattest::ExpiredRequests::Key pqcl_expired_key) :
@@ -7271,6 +7272,11 @@ GetDataResponse PeerManagerImpl::PeerConsumeGetDataResponse(NodeId nodeid, const
 void PeerManagerImpl::PeerForgetObjectRequest(const CInv& inv)
 {
     WITH_LOCK(m_object_request_mutex, m_object_request.ForgetTxHash(inv));
+    // The node has the object. A peer that was asked for it beside, and has not sent it yet, is
+    // not counted for it: it did not keep the node waiting, somebody else was quicker.
+    for (auto& [id, state] : m_node_states) {
+        std::erase_if(state.m_pqcl_asked_beside, [&](const auto& asked) { return asked.first == inv; });
+    }
 }
 
 void PeerManagerImpl::PeerPushInventory(NodeId nodeid, const CInv& inv)

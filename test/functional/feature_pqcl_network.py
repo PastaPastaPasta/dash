@@ -125,6 +125,8 @@ class PQCLNetworkTest(PQCLTestFramework):
             args.extend(self.pqcl_args)
         # Node 0 is also reached the way a Tor daemon on its machine would reach it
         self.extra_args[0].append(f"-bind=127.0.0.1:{onion_port()}=onion")
+        # The plain node says when a request that it made beside runs out
+        self.extra_args[1].append("-debug=net")
         super().setup_network()
 
     def mine_to(self, height, nodes=None):
@@ -747,6 +749,58 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(best["signature"], ZERO_SIG)
         assert_equal(best["scheme"], self.options.scheme)
         assert resumed != locked
+
+        self.log.info("A chosen peer that is asked beside for an object which another peer delivers is not counted for it")
+        # The plain node gets a block and not its attestations: it is cut off from the nodes, and
+        # its peers are the test's. The attestations are real ones, the signatures of the
+        # certificate that the others have for the block.
+        assert_equal(plain.index, 1)
+        others = [n for n in self.nodes if n is not plain]
+        self.isolate_node(plain.index)
+        tip = self.mine(1, others)[0]
+        self.wait_for_cert(tip, others)
+        tip_height = node0.getblockcount()
+        cert = msg_pqclcert()
+        cert.deserialize(BytesIO(bytes.fromhex(node0.pqcl("getcert", tip_height)["hex"])))
+        seats = [int(m["proTxHash"], 16) for m in node0.pqcl("quorum", tip_height)["members"]]
+        signed = [seat for seat, signer in zip(seats, cert.signers) if signer]
+        delivered, withheld = [msg_pqclatt(tip_height, int(tip, 16), seat, cert.scheme, sig)
+                               for seat, sig in zip(signed, cert.sigs)][:2]
+        plain.setnetworkactive(True)
+        assert_equal(plain.submitblock(node0.getblock(tip, 0)), None)
+        first = plain.add_p2p_connection(ObjectPeer())
+        slow = self.stand_by(plain, ObjectPeer())
+
+        def asked_of_both(attestation):
+            inv = msg_inv([CInv(MSG_PQCL_ATT, attestation.inv_id())])
+            first.send_message(inv)
+            first.wait_until(lambda: attestation.inv_id() in first.requested)
+            slow.send_message(inv)
+            slow.wait_until(lambda: attestation.inv_id() in slow.requested)
+
+        def run_out_on_plain():
+            self.bump_mocktime(6)
+            for _ in range(2):
+                for peer in (first, slow):
+                    peer.sync_with_ping()
+        held = plain.pqcl("status")["attestations"]
+        asked_of_both(delivered)
+        # The peer that was asked first sends it, and the node has it. The chosen peer did not
+        # keep the node waiting for anything
+        with plain.assert_debug_log([], unexpected_msgs=["asked beside from peer"]):
+            first.send_and_ping(delivered)
+            assert_equal(plain.pqcl("status")["attestations"], held + 1)
+            run_out_on_plain()
+        # What nobody sends runs out for it as before
+        asked_of_both(withheld)
+        with plain.assert_debug_log(["asked beside from peer"]):
+            run_out_on_plain()
+        plain.disconnect_p2ps()
+        self.reconnect_isolated_node(plain.index, 0)
+        for mn in self.mninfo:
+            self.connect_running(mn.nodeIdx, plain.index)
+        self.sync_blocks()
+        self.wait_for_chainlocked_block_all_nodes(self.mine_until_attested())
 
         self.log.info("Before the freeze the operator key replaces a masternode's key, the key itself does not")
         assert not node0.pqcl("status")["frozen"]
