@@ -479,47 +479,64 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert peer.is_connected
         node0.disconnect_p2ps()
 
-        self.log.info("A peer that chose this node is asked for an attestation after the peers this node chose")
+        self.log.info("An attestation is asked of whoever announces it first, and beside a peer that chose this node of one this node chose")
         # The id of an attestation or a certificate follows from the block: a peer can announce
-        # one before it exists, and need not have it. Whoever the node asks first keeps every
-        # other announcer waiting until the request has run out.
+        # one before it exists, and need not have it. The node asks one announcer at a time, so
+        # whoever it asks first would keep every other announcer waiting until the request has
+        # run out. A peer it chose itself does not wait for one it did not choose.
         serial = iter(range(1000))
 
         def object_ids(count):
             return [msg_pqclatt(unlocked_height + 2, 0xfeed00 + next(serial), member, scheme_id).inv_id() for _ in range(count)]
         early = node0.add_p2p_connection(ObjectPeer())
         chosen = self.stand_by(node0, ObjectPeer())
+        also_chosen = self.stand_by(node0, ObjectPeer(), p2p_idx=1)
 
         def passes(seconds):
             self.bump_mocktime(seconds, nodes=[node0])
-            for connection in (early, chosen):
+            for connection in (early, chosen, also_chosen):
                 connection.sync_with_ping()
+        # A peer that chose this node is asked at once, as it is for a ChainLock signature
         wanted = object_ids(1)[0]
-        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        early.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        early.wait_until(lambda: wanted in early.requested)
+        # It does not answer. The first peer of the node's own choosing that announces the same
+        # is asked without waiting for that request to run out, and no second one
         passes(1)
-        assert wanted not in early.requested
         chosen.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
         chosen.wait_until(lambda: wanted in chosen.requested)
+        also_chosen.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        passes(1)
+        assert wanted not in also_chosen.requested
+        # Nobody answers: as each request runs out, the next announcer is asked
+        passes(5)
+        passes(6)
+        also_chosen.wait_until(lambda: wanted in also_chosen.requested)
+        # The other way round nobody is asked beside: a peer that chose this node waits for the
+        # peer this node chose
+        wanted = object_ids(1)[0]
+        chosen.send_message(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
+        chosen.wait_until(lambda: wanted in chosen.requested)
+        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
         passes(3)
         assert wanted not in early.requested
-        # The peer it chose does not answer: the other is asked when that request has run out
-        passes(5)
+        passes(3)
         early.wait_until(lambda: wanted in early.requested)
+        passes(6)
 
         self.log.info("A peer that lets its requests run out again and again is asked last")
         # The attestations of a block are asked for together and run out together: once
-        early.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, object_id) for object_id in object_ids(12)]))
-        passes(3)
-        early.wait_until(lambda: len(early.requested) >= 13)
+        early.send_message(msg_inv([CInv(MSG_PQCL_ATT, object_id) for object_id in object_ids(12)]))
+        early.wait_until(lambda: len(early.requested) >= 14)
         passes(6)
         # What it sends when it is asked for something else does not make up for them: it
         # chooses what it announces, and so what it is asked for
         unknown_block = msg_pqclatt(unlocked_height + 2, 0xbeef00, member, scheme_id, b"\x05" * sig_size)
         self.announce(node0, early, MSG_PQCL_ATT, unknown_block.inv_id())
         early.send_and_ping(unknown_block)
-        # Once so far: the request that came to it late, above, ran out within the same five
-        # seconds. Seven times more:
-        for object_id in object_ids(7):
+        # Three times so far: its two requests above ran out more than five seconds apart, and
+        # these twelve together. Five times more:
+        for object_id in object_ids(5):
             self.announce(node0, early, MSG_PQCL_ATT, object_id)
             passes(6)
         # Eight times within an hour. It is still asked, so that nothing is lost that it alone

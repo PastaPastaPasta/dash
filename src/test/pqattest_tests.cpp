@@ -22,6 +22,7 @@
 #include <evo/specialtx.h>
 #include <hash.h>
 #include <net.h>
+#include <netbase.h>
 #include <node/protocol_version.h>
 #include <pqattest/attkey.h>
 #include <pqattest/certificate.h>
@@ -33,6 +34,7 @@
 #include <pqattest/protx_check.h>
 #include <pqattest/quorum.h>
 #include <pqattest/registration.h>
+#include <pqattest/relay.h>
 #include <primitives/transaction.h>
 #include <protocol_ser_params.h>
 #include <script/script.h>
@@ -1982,6 +1984,60 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
                           Consensus::BIP9Deployment::NEVER_ACTIVE);
     }
     BOOST_CHECK_THROW(devnet_with({"pqcl:not-a-number:7"}), std::runtime_error);
+}
+
+BOOST_AUTO_TEST_CASE(a_peer_that_lets_requests_run_out_is_counted_by_its_address)
+{
+    using namespace std::chrono_literals;
+    using pqattest::ExpiredRequests;
+    const auto address = [](const std::string& ip) { return LookupHost(ip, false).value(); };
+    const std::chrono::microseconds interval{5s};
+    std::chrono::microseconds now{1000h};
+    ExpiredRequests expired{/*limit=*/8, /*window=*/1h, /*max_addresses=*/4};
+
+    // A peer at an address that says who it is: every connection from there is the same peer
+    const auto first{ExpiredRequests::KeyFor(address("8.8.8.8"), 1)};
+    const auto again{ExpiredRequests::KeyFor(address("8.8.8.8"), 2)};
+    BOOST_CHECK(first == again);
+    for (int occasion{1}; occasion <= 7; ++occasion) {
+        // The requests that run out together are one occasion
+        BOOST_CHECK(!expired.Expired(occasion % 2 ? first : again, now, interval));
+        BOOST_CHECK(!expired.Expired(first, now + 1s, interval));
+        BOOST_CHECK(!expired.AskedLast(again, now));
+        now += interval;
+    }
+    BOOST_CHECK(expired.Expired(first, now, interval));
+    // Connecting again does not help it,
+    expired.Disconnected(first);
+    BOOST_CHECK(expired.AskedLast(ExpiredRequests::KeyFor(address("8.8.8.8"), 3), now));
+    // a peer at another address is not held to it,
+    BOOST_CHECK(!expired.AskedLast(ExpiredRequests::KeyFor(address("8.8.4.4"), 4), now));
+    // and after the hour it is asked as at first
+    BOOST_CHECK(expired.AskedLast(first, now + 59min));
+    BOOST_CHECK(!expired.AskedLast(first, now + 61min));
+    BOOST_CHECK(!expired.Expired(first, now + 61min, interval));
+    BOOST_CHECK(!expired.AskedLast(first, now + 61min));
+
+    // Addresses that do not say who connects: each connection counts for itself, and what was
+    // counted for it goes with it
+    const auto local{ExpiredRequests::KeyFor(address("127.0.0.1"), 5)};
+    BOOST_CHECK(local != ExpiredRequests::KeyFor(address("127.0.0.1"), 6));
+    BOOST_CHECK(ExpiredRequests::KeyFor(address("192.168.1.2"), 7) != ExpiredRequests::KeyFor(address("192.168.1.2"), 8));
+    for (int occasion{1}; occasion <= 8; ++occasion) {
+        expired.Expired(local, now, interval);
+        now += interval;
+    }
+    BOOST_CHECK(expired.AskedLast(local, now));
+    BOOST_CHECK(!expired.AskedLast(ExpiredRequests::KeyFor(address("127.0.0.1"), 6), now));
+    expired.Disconnected(local);
+    BOOST_CHECK(!expired.AskedLast(local, now));
+
+    // The table is bounded: counts whose hour is over go first
+    now += 2h;
+    for (int n{0}; n < 10; ++n) {
+        expired.Expired(ExpiredRequests::KeyFor(address(strprintf("9.9.9.%d", n)), 100 + n), now, interval);
+        BOOST_CHECK(expired.Size() <= 4);
+    }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

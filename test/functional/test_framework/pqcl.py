@@ -100,12 +100,11 @@ class PQCLTestFramework(DashTestFramework):
         return node.add_outbound_p2p_connection(peer, p2p_idx=p2p_idx)
 
     def announce(self, node, peer, inv_type, object_id):
-        """A peer that the node did not choose announces an attestation or a certificate and
-        waits to be asked for it (`peer.requested`). A node that has peers of its own choosing
-        asks such a peer two seconds later, by its clock, than it would ask one of those."""
+        """A peer announces an attestation or a certificate and waits to be asked for it
+        (`peer.requested`)."""
         peer.send_message(msg_inv([CInv(inv_type, object_id)]))
         peer.sync_with_ping()
-        self.bump_mocktime(3, nodes=[node])
+        self.bump_mocktime(1, nodes=[node])
         peer.wait_until(lambda: object_id in peer.requested)
 
     def ensure_connected(self, a, b):
@@ -182,9 +181,8 @@ class PQCLTestFramework(DashTestFramework):
         def all_have_cert():
             if all(has_cert(node) for node in nodes):
                 return True
-            # A node that has peers of its own choosing asks a peer that chose it for an
-            # attestation or a certificate two seconds after that peer announced it, by the
-            # node's clock, which stands still in a test
+            # A request that a peer does not answer runs out after five seconds by the node's
+            # clock, which stands still in a test
             if time.time() - last_second[0] >= 0.5:
                 last_second[0] = time.time()
                 self.bump_mocktime(1, nodes=nodes)

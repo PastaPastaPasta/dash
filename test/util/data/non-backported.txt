@@ -62,6 +62,7 @@ src/pqattest/protx_check.h
 src/pqattest/quorum.cpp
 src/pqattest/quorum.h
 src/pqattest/registration.h
+src/pqattest/relay.h
 src/pqattest/signer.cpp
 src/pqattest/signer.h
 src/pqattest/slhdsa_shim/slhdsa_namespace.h
