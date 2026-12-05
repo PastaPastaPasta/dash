@@ -209,6 +209,8 @@ template <typename Ids>
 }
 //! The generator of G2
 [[nodiscard]] G2 GeneratorOfG2();
+//! The generator of G1
+[[nodiscard]] G1 GeneratorOfG1();
 
 //! Whether a point is in the subgroup, by multiplying it by the group order. The decoders use
 //! RELIC's faster test with the endomorphism; this is the definition, for tests to compare with.
@@ -220,6 +222,32 @@ template <typename Ids>
 
 //! The group order, big-endian
 [[nodiscard]] Scalar GroupOrder();
+//! The modulus of the base field, big-endian
+[[nodiscard]] std::array<uint8_t, G1_SIZE> FieldModulus();
+
+//! Why a decoder refuses bytes, by the first of these that applies
+enum class Refusal {
+    None,
+    //! Not 64 bytes for G1 or 256 for G2
+    WrongSize,
+    //! The bit 0x80 of the first byte is clear
+    NotCompressed,
+    //! The point at infinity with the sign bit set
+    InfinityWithSign,
+    //! The point at infinity with another bit set
+    InfinityNotZero,
+    //! A coordinate of the abscissa is not below the field modulus
+    CoordinateNotBelowP,
+    //! No point of the curve has this abscissa
+    NotOnCurve,
+    //! A point of the curve outside the group of prime order. A point with the ordinate zero has order two and
+    //! is refused here, whatever its sign bit.
+    NotInSubgroup,
+};
+//! Why G1::Decode refuses the bytes: None exactly when it accepts them. For a caller that reports the reason;
+//! it decodes again and is not for use where only the answer is wanted.
+[[nodiscard]] Refusal WhyNotG1(std::span<const uint8_t> bytes);
+[[nodiscard]] Refusal WhyNotG2(std::span<const uint8_t> bytes);
 } // namespace bls24
 
 #endif // BLS24_BLS24_H

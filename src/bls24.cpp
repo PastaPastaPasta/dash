@@ -18,6 +18,10 @@
 
 #include <relic.h>
 
+#if defined(NDEBUG)
+#error "The library checks what it cannot go on without with assert(): it is not compiled without assertions."
+#endif
+
 namespace bls24 {
 namespace {
 static_assert(FP_PRIME == 509, "RELIC is not configured for BLS24-509");
@@ -718,6 +722,14 @@ G2 GeneratorOfG2()
     return generator;
 }
 
+G1 GeneratorOfG1()
+{
+    Enter();
+    G1 generator;
+    ep_curve_get_gen(P(generator));
+    return generator;
+}
+
 Scalar ScalarFromId(const Bytes32& id)
 {
     Scalar scalar{};
@@ -768,4 +780,40 @@ Scalar GroupOrder()
     Order(order.get());
     return ToScalar(order);
 }
+
+std::array<uint8_t, G1_SIZE> FieldModulus()
+{
+    Enter();
+    Number modulus;
+    bn_read_raw(modulus.get(), fp_prime_get(), RLC_FP_DIGS);
+    std::array<uint8_t, G1_SIZE> bytes;
+    bn_write_bin(bytes.data(), bytes.size(), modulus.get());
+    return bytes;
+}
+
+//! The reason is looked for only once the decoder has refused, so that it is None exactly when the decoder accepts
+template <typename Point, size_t SIZE>
+static Refusal WhyNot(std::span<const uint8_t> bytes)
+{
+    Point point;
+    if (point.Decode(bytes)) return Refusal::None;
+    if (bytes.size() != SIZE) return Refusal::WrongSize;
+    const uint8_t flags{static_cast<uint8_t>(bytes[0] & FLAG_MASK)};
+    if (!(flags & FLAG_COMPRESSED)) return Refusal::NotCompressed;
+    if (flags & FLAG_INFINITY) return flags & FLAG_SIGN ? Refusal::InfinityWithSign : Refusal::InfinityNotZero;
+    const auto modulus{FieldModulus()};
+    for (size_t offset{0}; offset < SIZE; offset += G1_SIZE) {
+        std::array<uint8_t, G1_SIZE> coordinate;
+        std::copy_n(bytes.begin() + offset, G1_SIZE, coordinate.begin());
+        if (offset == 0) coordinate[0] &= static_cast<uint8_t>(~FLAG_MASK);
+        if (!std::lexicographical_compare(coordinate.begin(), coordinate.end(), modulus.begin(), modulus.end())) {
+            return Refusal::CoordinateNotBelowP;
+        }
+    }
+    if (!DecodeAnyCurvePoint(point, bytes)) return Refusal::NotOnCurve;
+    return Refusal::NotInSubgroup;
+}
+
+Refusal WhyNotG1(std::span<const uint8_t> bytes) { return WhyNot<G1, G1_SIZE>(bytes); }
+Refusal WhyNotG2(std::span<const uint8_t> bytes) { return WhyNot<G2, G2_SIZE>(bytes); }
 } // namespace bls24
