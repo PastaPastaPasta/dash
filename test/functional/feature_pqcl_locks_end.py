@@ -69,7 +69,7 @@ class PQCLLocksEndTest(PQCLTestFramework):
 
     def add_options(self, parser):
         super().add_options(parser)
-        parser.add_argument("--locks", dest="locks", default="instantsend", choices=("instantsend",))
+        parser.add_argument("--locks", dest="locks", default="instantsend", choices=("instantsend", "chainlock"))
         parser.add_argument("--below", dest="below", type=int, default=3)
         parser.add_argument("--members", dest="members", type=int, default=2, choices=(2, 3))
         parser.add_argument("--lead", dest="lead", default="first", choices=("first", "second"))

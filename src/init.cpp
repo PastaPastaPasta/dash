@@ -2504,8 +2504,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // ********************************************************* Step 10a: schedule Dash-specific tasks
 
     node.peerman->StartHandlers();
-    node.clhandler->Start();
+    // The stored certificate is the lock before the handler first looks at its locks: a node
+    // whose BLS locks are over keeps what a certificate ruled out
     node.pqcl_manager->Start();
+    node.clhandler->Start();
 
     node.scheduler->scheduleEvery(std::bind(&CNetFulfilledRequestManager::DoMaintenance, std::ref(*node.netfulfilledman)), std::chrono::minutes{1});
     node.scheduler->scheduleEvery(std::bind(&CMasternodeUtils::DoMaintenance, std::ref(*node.connman), std::ref(*chainman.ActiveEvo().dmnman), std::ref(*node.mn_sync), node.cj_walletman.get()), std::chrono::minutes{1});

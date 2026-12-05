@@ -65,11 +65,32 @@ void ChainlockHandler::Start()
 {
     scheduler->scheduleEvery(
         [&]() {
+            EndBlsLocks();
             CheckActiveState();
             EnforceBestChainLock();
             Cleanup();
         },
         std::chrono::seconds{5});
+}
+
+void ChainlockHandler::EndBlsLocks()
+{
+    AssertLockNotHeld(::cs_main);
+    if (!m_chainman.BlsLocksOver() || m_bls_locks_ended.exchange(true)) return;
+    {
+        // With the block index held, so that a certificate which becomes the lock meanwhile is
+        // either found here or marks what it rules out after this
+        LOCK(::cs_main);
+        if (m_chainlocks.EndBlsLocks()) return;
+        const int reconsidered{m_chainman.ClearConflictMarks(BLOCK_CONFLICT_CHAINLOCK)};
+        LogPrintf("ChainlockHandler::%s -- BLS locks are over and no certificate is this node's lock: a BLS "
+                  "ChainLock that it held is dropped, and %d blocks that one ruled out are looked at again\n",
+                  __func__, reconsidered);
+    }
+    BlockValidationState state;
+    if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
+        LogPrintf("ChainlockHandler::%s -- ActivateBestChain failed: %s\n", __func__, state.ToString());
+    }
 }
 
 void ChainlockHandler::Stop()
@@ -169,8 +190,9 @@ MessageProcessingResult ChainlockHandler::ProcessNewChainLock(const NodeId from,
 {
     CheckActiveState();
 
-    // Once certificates are enforced, a BLS signature is not a ChainLock for these heights.
-    if (IsCertificateHeight(clsig.getHeight())) return {};
+    // Once certificates are enforced, a BLS signature is not a ChainLock for these heights. Nor
+    // for any height once BLS locks are over.
+    if (IsCertificateHeight(clsig.getHeight()) || m_chainman.BlsLocksOver()) return {};
 
     {
         LOCK(cs);
@@ -270,6 +292,10 @@ void ChainlockHandler::TransactionAddedToMempool(const CTransactionRef& tx, int6
 void ChainlockHandler::AcceptedBlockHeader(const CBlockIndex* pindexNew)
 {
     m_chainlocks.AcceptedBlockHeader(pindexNew);
+    // The header that ends BLS locks: not from this thread, the chain may have to be changed
+    if (m_chainman.BlsLocksOver() && !m_bls_locks_ended) {
+        scheduler->scheduleFromNow([&]() { EndBlsLocks(); }, std::chrono::seconds{0});
+    }
 }
 
 void ChainlockHandler::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)

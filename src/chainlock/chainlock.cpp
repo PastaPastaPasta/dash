@@ -150,6 +150,21 @@ bool Chainlocks::DropLocksSwitchedOff()
     return true;
 }
 
+bool Chainlocks::EndBlsLocks()
+{
+    LOCK(cs);
+    m_bls_locks_over = true;
+    if (!m_best_is_certificate) {
+        Reset();
+    } else if (!m_best_known_is_certificate) {
+        // A certificate for a block that is not here yet is the lock, and what is enforced
+        // meanwhile is a BLS lock from before
+        bestChainLockWithKnownBlock = chainlock::ChainLockSig{};
+        bestChainLockBlockIndex = nullptr;
+    }
+    return bestChainLockBlockIndex != nullptr;
+}
+
 bool Chainlocks::AwaitsCertifiedBlock() const
 {
     LOCK(cs);
@@ -165,7 +180,7 @@ bool Chainlocks::UpdateBestChainlock(const uint256& hash, const chainlock::Chain
         // no need to process older/same CLSIGs
         return false;
     }
-    if (m_best_is_certificate && !certificate) return false;
+    if ((m_best_is_certificate || m_bls_locks_over) && !certificate) return false;
 
     bestChainLockHash = hash;
     bestChainLock = clsig;

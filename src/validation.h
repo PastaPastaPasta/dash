@@ -1148,14 +1148,15 @@ public:
 
     /** Whether this is a chain on which BLS locks end: the deployment of ChainLock certificates
      *  can become active and has an enforcement height. On such a chain nothing is refused for
-     *  good because of an InstantSend lock, from the start: a block that conflicts with one is
-     *  marked (BLOCK_CONFLICT_ISLOCK) and not failed, and the headers above it are taken, so
-     *  that the node knows of the chain when the lock goes. */
+     *  good because of a BLS lock, from the start: a block that conflicts with one is marked
+     *  (BLOCK_CONFLICT_ISLOCK, BLOCK_CONFLICT_CHAINLOCK) and not failed, and its header and the
+     *  headers above it are taken, so that the node knows of the chain when the lock goes. */
     bool BlsLocksCanEnd() const;
 
     /** Sets BlsLocksOver() if the header chain of most work says so (m_best_header, or `header`
-     *  if that has more), and lets the blocks that were refused for an InstantSend lock be
-     *  candidates again. Returns whether it did. */
+     *  if that has more: a header on a chain that a BLS ChainLock rules out is never the best
+     *  header), and lets the blocks that were refused for an InstantSend lock be candidates
+     *  again. Returns whether it did. */
     bool CheckBlsLocksOver(const CBlockIndex* header = nullptr) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** Takes the given conflict marks (BLOCK_CONFLICT_ISLOCK, BLOCK_CONFLICT_CHAINLOCK) off

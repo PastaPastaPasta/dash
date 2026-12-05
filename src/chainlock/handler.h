@@ -53,6 +53,8 @@ private:
     mutable Mutex cs;
     std::atomic<bool> tryLockChainTipScheduled{false};
     std::atomic<bool> isEnabled{false};
+    //! The BLS lock that this node held when BLS locks ended has been dropped (EndBlsLocks)
+    std::atomic<bool> m_bls_locks_ended{false};
 
     static constexpr size_t SEEN_CHAINLOCKS_CUTOFF_SIZE{1024};
     static constexpr size_t SEEN_CHAINLOCKS_MAX_SIZE{2 * SEEN_CHAINLOCKS_CUTOFF_SIZE};
@@ -118,6 +120,10 @@ protected:
 
 private:
     void Cleanup() EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    //! Once, when BLS locks are over (ChainstateManager::BlsLocksOver): a BLS ChainLock that
+    //! this node holds is dropped, what it ruled out is looked at again, and the chain of most
+    //! work is this node's. From the scheduler's thread.
+    void EndBlsLocks();
 };
 } // namespace chainlock
 

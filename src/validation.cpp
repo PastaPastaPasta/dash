@@ -2225,6 +2225,11 @@ uint32_t Chainstate::LockRefusalMark(const BlockValidationState& state) const
 {
     if (!m_chainman.BlsLocksCanEnd()) return 0;
     if (state.GetResult() == BlockValidationResult::BLOCK_INSTANTSEND_LOCK) return BLOCK_CONFLICT_ISLOCK;
+    // A certificate is not a BLS lock: what it rules out, another certificate brings back
+    // (ChainlockHandler::EnforceBestChainLock)
+    if (state.GetResult() == BlockValidationResult::BLOCK_CHAINLOCK && !m_chainlocks.BestIsCertificate()) {
+        return BLOCK_CONFLICT_CHAINLOCK;
+    }
     return 0;
 }
 
@@ -4913,6 +4918,13 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
     ASSERT_IF_DEBUG(hash == block.GetHash());
 
     const bool awaits_certified_block{ActiveChainstate().m_chainlocks.AwaitsCertifiedBlock()};
+    // Where BLS locks end, a header is not refused for a BLS ChainLock either: it is taken
+    // with the mark of what the lock rules out, and so are the headers above it. The node
+    // connects none of their blocks while the lock holds, and knows of their chain when the
+    // lock goes (CheckBlsLocksOver).
+    const bool lock_refuses_headers{!awaits_certified_block &&
+                                    (ActiveChainstate().m_chainlocks.BestIsCertificate() || !BlsLocksCanEnd())};
+    bool ruled_out{false};
 
     // TODO : ENABLE BLOCK CACHE IN SPECIFIC CASES
     BlockMap::iterator miSelf{m_blockman.m_block_index.find(hash)};
@@ -4926,7 +4938,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
                 LogPrint(BCLog::VALIDATION, "%s: block %s is marked invalid\n", __func__, hash.ToString());
                 return state.Invalid(BlockValidationResult::BLOCK_CACHED_INVALID, "duplicate");
             }
-            if ((pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) && !awaits_certified_block) {
+            if ((pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) && lock_refuses_headers) {
                 LogPrintf("ERROR: %s: block %s is marked conflicting\n", __func__, hash.ToString());
                 return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "duplicate");
             }
@@ -4954,9 +4966,12 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
         }
 
         if ((pindexPrev->nStatus & BLOCK_CONFLICT_CHAINLOCK) && !awaits_certified_block) {
-            // it's ok-ish, the other node is probably missing the latest chainlock
-            LogPrint(BCLog::VALIDATION, "%s: prev block %s conflicts with chainlock\n", __func__, block.hashPrevBlock.ToString());
-            return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "bad-prevblk-chainlock");
+            if (lock_refuses_headers) {
+                // it's ok-ish, the other node is probably missing the latest chainlock
+                LogPrint(BCLog::VALIDATION, "%s: prev block %s conflicts with chainlock\n", __func__, block.hashPrevBlock.ToString());
+                return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "bad-prevblk-chainlock");
+            }
+            ruled_out = true;
         }
 
         if (!ContextualCheckBlockHeader(block, state, m_blockman, *this, pindexPrev)) {
@@ -5004,14 +5019,18 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
         }
 
         if (!awaits_certified_block && ActiveChainstate().m_chainlocks.HasConflictingChainLock(pindexPrev->nHeight + 1, hash)) {
-            if (miSelf == m_blockman.m_block_index.end()) {
-                m_blockman.AddToBlockIndex(block, hash, m_best_header, BLOCK_CONFLICT_CHAINLOCK);
+            if (lock_refuses_headers) {
+                if (miSelf == m_blockman.m_block_index.end()) {
+                    m_blockman.AddToBlockIndex(block, hash, m_best_header, BLOCK_CONFLICT_CHAINLOCK);
+                }
+                LogPrintf("ERROR: %s: header %s conflicts with chainlock\n", __func__, hash.ToString());
+                return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "bad-chainlock");
             }
-            LogPrintf("ERROR: %s: header %s conflicts with chainlock\n", __func__, hash.ToString());
-            return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "bad-chainlock");
+            ruled_out = true;
         }
     }
-    CBlockIndex* pindex{m_blockman.AddToBlockIndex(block, hash, m_best_header)};
+    CBlockIndex* pindex{ruled_out ? m_blockman.AddToBlockIndex(block, hash, m_best_header, BLOCK_CONFLICT_CHAINLOCK)
+                                  : m_blockman.AddToBlockIndex(block, hash, m_best_header)};
     CheckBlsLocksOver(pindex);
 
     if (ppindex)

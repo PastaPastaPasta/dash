@@ -70,6 +70,8 @@ private:
     //! makes a certificate a BLS lock, or no lock. Written under cs.
     std::atomic<bool> m_best_is_certificate{false};
     bool m_best_known_is_certificate GUARDED_BY(cs){false};
+    //! No BLS lock is taken anymore (EndBlsLocks)
+    bool m_bls_locks_over GUARDED_BY(cs){false};
 
     //! Whether the best lock with a known block is enforced. A certificate is. A BLS lock is
     //! while locks are switched on: that a higher certificate is held, whose block is not
@@ -138,6 +140,13 @@ public:
     //! enforced any more: there probably was a good reason to switch them off. A certificate
     //! is kept: nothing switched it off. Returns whether a lock was dropped.
     bool DropLocksSwitchedOff() EXCLUSIVE_LOCKS_REQUIRED(!cs);
+
+    //! BLS locks are over for this node (ChainstateManager::BlsLocksOver): a BLS lock that it
+    //! holds is dropped, and none is taken from here on, for any height. Two BLS signatures
+    //! for two blocks of one height would otherwise keep the nodes that hold the one from the
+    //! nodes that hold the other for good. Returns whether a certificate for a block that
+    //! this node knows is still its lock.
+    bool EndBlsLocks() EXCLUSIVE_LOCKS_REQUIRED(!cs);
 };
 
 } // namespace chainlock
