@@ -3,41 +3,29 @@
 # Distributed under the MIT software license, see the accompanying
 # file COPYING or http://www.opensource.org/licenses/mit-license.php.
 #
-# Compiles, without generating code, the sources of BLS24-509 and of the dual-curve BLS objects
-# for a host of 32 bits. No CI job builds for one, and the release set has arm-linux-gnueabihf.
+# Compiles, without generating code, the library's own sources for a host of 32 bits, where
+# the arithmetic on secrets is in words of 32 bits (include/bls24/fr.h).
 #
-#   contrib/bls24/check-32bit.sh <build directory> [compiler] [flags]
+#   contrib/check-32bit.sh [compiler] [flags]
 #
-# The build directory is one that was configured (for its bitcoin-config.h and the prefix of
-# depends next to it). The compiler defaults to g++ with -m32, which needs the multilib packages;
-# for another target: contrib/bls24/check-32bit.sh build arm-linux-gnueabihf-g++
+# The compiler defaults to g++ with -m32, which needs the multilib packages; for another
+# target: contrib/check-32bit.sh arm-linux-gnueabihf-g++
 export LC_ALL=C
 set -e
-BUILD=$1
-if [ -z "$BUILD" ] || [ ! -e "$BUILD/src/config/bitcoin-config.h" ]; then
-  echo "usage: $0 <configured build directory> [compiler] [flags]" >&2
-  exit 1
-fi
-shift
 if [ $# -eq 0 ]; then
   COMPILER=(g++ -m32)
 else
   COMPILER=("$@")
 fi
-ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
-SRC="$ROOT/src"
-INCLUDES=("-I$BUILD/src" "-I$SRC" "-I$SRC/univalue/include" "-I$SRC/blst/bindings" "-isystem" "$SRC/immer"
-          "-I$SRC/bls24/relic" "-isystem" "$SRC/relic/include" "-isystem" "$SRC/relic/include/low" "-isystem" "$SRC/relic/src/tmpl")
-for prefix in "$ROOT"/depends/*/include; do
-  [ -d "$prefix/boost" ] && INCLUDES+=("-isystem" "$prefix")
-done
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+INCLUDES=("-I$ROOT/include" "-I$ROOT" "-isystem" "$ROOT/config" "-isystem" "$ROOT/relic/include" "-isystem" "$ROOT/relic/include/low")
 if "${COMPILER[@]}" -dM -E -x c++ /dev/null | grep -q __SIZEOF_INT128__; then
   echo "$0: this compiler has an integer of 128 bits: it is not one for a host of 32 bits" >&2
   exit 1
 fi
 failed=0
-for source in "$SRC"/bls24/*.cpp "$SRC"/bls/*.cpp "$SRC"/evo/bls24keytx.cpp; do
-  if "${COMPILER[@]}" -std=c++20 -fsyntax-only -Wall -Werror -DHAVE_CONFIG_H "${INCLUDES[@]}" "$source"; then
+for source in "$ROOT"/src/*.cpp "$ROOT"/vectors/reproduce.cpp "$ROOT"/test/bls24_tests.cpp "$ROOT"/fuzz/*.cpp; do
+  if "${COMPILER[@]}" -std=c++20 -fsyntax-only -Wall -Werror -DBLS24_FUZZ_TARGET=bls24_decode_g1 "${INCLUDES[@]}" "$source"; then
     echo "ok      ${source#"$ROOT"/}"
   else
     echo "FAILED  ${source#"$ROOT"/}"
