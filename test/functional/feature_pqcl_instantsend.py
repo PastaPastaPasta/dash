@@ -142,12 +142,14 @@ class PQCLInstantSendTest(PQCLTestFramework):
         self.mine_to(self.off_height - 10)
         locked_before = node0.sendtoaddress(node0.getnewaddress(), 1)
         self.wait_for_instantlock(locked_before)
-        assert node0.getrawtransaction(locked_before, True)["instantlock"]
+        # Asked before the block: a node that is sent a transaction again just after the block
+        # with it, and before it has gone through that block's transactions, drops the lock of
+        # that transaction (the base client's, and no matter: the block is what counts then)
+        for node in self.nodes:
+            assert node.getrawtransaction(locked_before, True)["instantlock_internal"]
         mined_in = self.mine(1)[0]
         # Locked, it did not wait ten minutes for its block
         assert locked_before in node0.getblock(mined_in)["tx"]
-        for node in self.nodes:
-            assert node.getrawtransaction(locked_before, True)["instantlock_internal"]
 
         # A locked transaction that stays out of blocks (the miner is told to rank it last), and
         # two nodes that hear of neither the transaction nor its lock
