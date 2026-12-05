@@ -867,6 +867,10 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_equal(holder.pqcl("authorize", foreign_prepared, f"rotate:{foreign_key_id}", True)["newKeyId"], foreign_key_id)
         assert_equal(holder.pqcl("authorize", prepared, meant)["type"], "replacement")
         assert_equal(holder.pqcl("authorize", exit_prepared, "exit")["type"], "exit")
+        # From the command line, where every argument is a string until the client has read it
+        assert_equal(holder.cli.pqcl("authorize", exit_prepared, "exit", False)["type"], "exit")
+        assert_equal(holder.cli.pqcl("authorize", foreign_prepared, f"rotate:{foreign_key_id}", True)["newKeyId"],
+                     foreign_key_id)
 
         # The wallet keeps the inputs of what it has prepared, until it has signed them
         def inputs(tx_hex):

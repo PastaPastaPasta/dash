@@ -443,7 +443,7 @@ static const CRPCConvertParam vRPCConvertParams[] =
     { "getquorumproofchain", 1, "height" },
     { "getquorumproofchain", 3, "llmq_type" },
     { "getquorumproofchain", 4, "node_count" },
-    { "pqcl authorize", 2, "force" },
+    { "pqcl authorize", 3, "force" },
     { "pqcl keygen", 2, "xmss_height" },
     { "pqcl keygen", 3, "threads" },
     { "pqcl keygen", 4, "start_height" },
