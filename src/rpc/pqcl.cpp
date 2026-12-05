@@ -518,9 +518,17 @@ RPCHelpMan pqcl_authorize()
         "pqcl_submit\" on that wallet.\n"
         "The authorisation is for this transaction: it names the inputs that pay for it, the key that signs\n"
         "and since when that key holds the slot, and the last block height it is good for.\n"
+        "Whoever holds the key says what it means to authorise, and nothing else is signed: once registration\n"
+        "by operator key is frozen, a slot that was given to another key or emptied cannot be had back.\n"
         "An XMSS key signs this with its management key, which keeps no state.\n",
         {
             {"tx", RPCArg::Type::STR_HEX, RPCArg::Optional::NO, "The prepared transaction"},
+            {"action", RPCArg::Type::STR, RPCArg::Optional::NO,
+             "What the transaction is to do: \"exit\", or \"rotate:<newKeyId>\" with the id of the key that is to\n"
+             "replace the one in the slot. A transaction that does anything else is refused."},
+            {"force", RPCArg::Type::BOOL, RPCArg::Default{false},
+             "Authorise a replacement by a key that is not in this node's keystore. Whoever holds that key holds\n"
+             "the slot from then on."},
         },
         RPCResult{RPCResult::Type::OBJ,
                   "",
@@ -533,7 +541,8 @@ RPCHelpMan pqcl_authorize()
                       {RPCResult::Type::STR_HEX, "newKeyId", /*optional=*/true, "The key that replaces it"},
                       {RPCResult::Type::NUM, "expiryHeight", "Last block height the authorisation is good for"},
                   }},
-        RPCExamples{HelpExampleCli("pqcl", "authorize \"tx\"")},
+        RPCExamples{HelpExampleCli("pqcl", "authorize \"tx\" \"rotate:<newKeyId>\"") +
+                    HelpExampleCli("pqcl", "authorize \"tx\" \"exit\"")},
         [&](const RPCHelpMan& self, const JSONRPCRequest& request) -> UniValue {
             const NodeContext& node{EnsureAnyNodeContext(request.context)};
             const ChainstateManager& chainman{EnsureChainman(node)};
@@ -568,6 +577,18 @@ RPCHelpMan pqcl_authorize()
             }
             if (payload->inputsHash != CalcTxInputsHash(tx)) {
                 throw JSONRPCError(RPC_INVALID_PARAMETER, "the transaction does not name its own inputs");
+            }
+            // What the holder of the key means to authorise, and nothing else
+            const std::string does{is_exit ? "exit" : "rotate:" + payload->key.GetId().ToString()};
+            if (request.params[1].get_str() != does) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   strprintf("the transaction is not what was to be authorised: its action is \"%s\"", does));
+            }
+            if (!is_exit && !EnsureKeyStore(node).Get(payload->key.GetId()) &&
+                (request.params[2].isNull() || !request.params[2].get_bool())) {
+                throw JSONRPCError(RPC_INVALID_PARAMETER,
+                                   "the key that is to replace the one in the slot is not in this node's keystore: "
+                                   "whoever holds it would hold the slot. Pass force=true to authorise it all the same");
             }
             const auto key{EnsureKeyStore(node).Get(current->GetId())};
             if (!key) {

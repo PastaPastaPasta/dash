@@ -501,7 +501,7 @@ class PQCLTest(PQCLTestFramework):
         # Whatever the key signs that is not an attestation, it signs without a record of
         # earlier signatures: there is none to be out of date
         prepared, authorization = self.prepare_exit(second.proTxHash, restarted)
-        assert authorization != restarted.pqcl("authorize", prepared)["authorization"]
+        assert authorization != self.authorize(restarted, prepared)
         self.log.info("It still attests, from above everything it may have signed")
         self.wait_for_chainlocked_block(node0, self.mine_until_attested(nodes=online))
         listed = restarted.pqcl("listkeys")[0]

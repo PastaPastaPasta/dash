@@ -13,6 +13,8 @@ from test_framework.test_framework import BitcoinTestFramework, DashTestFramewor
 from test_framework.util import assert_equal, assert_raises_rpc_error
 
 ZERO_SIG = "00" * 96
+#: CProUpAttTx::authType of a key that leaves its slot
+AUTH_EXIT = 2
 TRANSACTION_MNHF_SIGNAL = 7
 
 
@@ -149,7 +151,18 @@ class PQCLTestFramework(DashTestFramework):
         prepared transaction and the authorisation: what "protx pqcl_submit" takes."""
         prepared = self.nodes[0].protx("pqcl_prepare_rotate", pro_tx_hash, registration, self.fee_addr,
                                        *([] if expiry is None else [expiry]))
-        return prepared, key_node.pqcl("authorize", prepared)["authorization"]
+        return prepared, self.authorize(key_node, prepared)
+
+    def authorize(self, key_node, prepared):
+        """The node that holds the key in the slot authorises the prepared transaction. It has to
+        say what it means to authorise: here, what the transaction does, and a successor that is
+        not in its own keystore as well."""
+        update = key_node.decoderawtransaction(prepared)["proUpAttTx"]
+        if update["authType"] == AUTH_EXIT:
+            return key_node.pqcl("authorize", prepared, "exit")["authorization"]
+        new_key_id = update["attestationKey"]["keyId"]
+        own = any(key["keyId"] == new_key_id for key in key_node.pqcl("listkeys"))
+        return key_node.pqcl("authorize", prepared, f"rotate:{new_key_id}", not own)["authorization"]
 
     def rotate_key(self, pro_tx_hash, registration, key_node, expiry=None, submit=True):
         return self.nodes[0].protx("pqcl_submit", *self.prepare_rotation(pro_tx_hash, registration, key_node, expiry), submit)
@@ -158,7 +171,7 @@ class PQCLTestFramework(DashTestFramework):
         """The same for the transaction by which the masternode's key leaves its slot."""
         prepared = self.nodes[0].protx("pqcl_prepare_exit", pro_tx_hash, scheme or self.options.scheme, self.fee_addr,
                                        *([] if expiry is None else [expiry]))
-        return prepared, key_node.pqcl("authorize", prepared)["authorization"]
+        return prepared, self.authorize(key_node, prepared)
 
     def exit_key(self, pro_tx_hash, key_node, expiry=None, scheme=None, submit=True):
         return self.nodes[0].protx("pqcl_submit", *self.prepare_exit(pro_tx_hash, key_node, expiry, scheme), submit)

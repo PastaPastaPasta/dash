@@ -819,6 +819,33 @@ class PQCLNetworkTest(PQCLTestFramework):
         _, other_registration = self.new_registration(second)
         other_prepared = node0.protx("pqcl_prepare_rotate", second.proTxHash, other_registration, self.fee_addr)
 
+        # The holder of the key says what it means to authorise, and is handed a transaction
+        # by whoever pays. One that does something else gets no signature: from the freeze on,
+        # a slot that went to another key or was emptied cannot be had back.
+        holder = second.get_node(self)
+        other_key_id = holder.decoderawtransaction(other_prepared)["proUpAttTx"]["attestationKey"]["keyId"]
+        exit_prepared = node0.protx("pqcl_prepare_exit", second.proTxHash, self.options.scheme, self.fee_addr)
+        meant = f"rotate:{frozen_key['keyId']}"
+        for tx_hex, action, does in ((other_prepared, meant, f"rotate:{other_key_id}"), (other_prepared, "exit", f"rotate:{other_key_id}"),
+                                     (exit_prepared, meant, "exit"), (prepared, "rotate", meant), (prepared, "", meant),
+                                     (prepared, meant.upper(), meant)):
+            assert_raises_rpc_error(-8, f'the transaction is not what was to be authorised: its action is "{does}"',
+                                    holder.pqcl, "authorize", tx_hex, action)
+        # Nor does it sign for a successor that it does not hold itself, unless it is told to.
+        # Anybody can make a proof of possession of a key of their own for this masternode.
+        elsewhere = victim.get_node(self)
+        foreign_key_id = elsewhere.pqcl("keygen", self.options.scheme, 10)["keyId"]
+        foreign_registration = elsewhere.pqcl("registration", second.proTxHash, foreign_key_id)["registration"]
+        foreign_prepared = node0.protx("pqcl_prepare_rotate", second.proTxHash, foreign_registration, self.fee_addr)
+        for force in ([], [False]):
+            assert_raises_rpc_error(-8, "is not in this node's keystore", holder.pqcl, "authorize", foreign_prepared,
+                                    f"rotate:{foreign_key_id}", *force)
+        assert_raises_rpc_error(-8, "the transaction is not what was to be authorised", holder.pqcl, "authorize",
+                                foreign_prepared, meant, True)
+        assert_equal(holder.pqcl("authorize", foreign_prepared, f"rotate:{foreign_key_id}", True)["newKeyId"], foreign_key_id)
+        assert_equal(holder.pqcl("authorize", prepared, meant)["type"], "replacement")
+        assert_equal(holder.pqcl("authorize", exit_prepared, "exit")["type"], "exit")
+
         # The wallet keeps the inputs of what it has prepared, until it has signed them
         def inputs(tx_hex):
             return {(tx_in.prevout.hash, tx_in.prevout.n) for tx_in in tx_from_hex(tx_hex).vin}
@@ -848,7 +875,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         assert_raises_rpc_error(-8, "the authorisation has 5 bytes", node0.protx, "pqcl_submit", prepared, "00" * 5)
         assert_raises_rpc_error(-8, "not an attestation key update that an attestation key authorises",
                                 second.get_node(self).pqcl, "authorize",
-                                node0.getblock(node0.getbestblockhash(), 2)["tx"][0]["hex"])
+                                node0.getblock(node0.getbestblockhash(), 2)["tx"][0]["hex"], "exit")
         self.log.info("What a transaction with a signature that fails costs the peer that sends it")
         rotation_hex = node0.protx("pqcl_submit", prepared, authorization, False)
         assert_equal(inputs(prepared) & kept(), set())
@@ -1166,7 +1193,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         back = self.registered_key(reassigned)
         assert_equal((back["keyId"], back["registeredHeight"]), (first_key["keyId"], node0.getblockcount()))
         assert_raises_rpc_error(-1, "bad-proupatt-auth-tenure", node0.protx, "pqcl_submit", *from_first_tenure)
-        assert_raises_rpc_error(-8, "prepare it again", signer.pqcl, "authorize", from_first_tenure[0])
+        assert_raises_rpc_error(-8, "prepare it again", signer.pqcl, "authorize", from_first_tenure[0], "exit")
         node0.lockunspent(True, kept)
         again = self.rotate_key(reassigned.proTxHash, to_another, signer, submit=False)
         assert node0.testmempoolaccept([again])[0]["allowed"]
