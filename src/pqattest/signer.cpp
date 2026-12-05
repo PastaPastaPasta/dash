@@ -112,13 +112,11 @@ ClockVerdict JudgeClock(const ClockLook& look, std::chrono::seconds cycle_time, 
     state.allowed -= look.set;
     if (!look.sees) state.unseen.reset();
     ClockVerdict verdict{ClockVerdict::KEEP};
-    // How long the process ran between the two looks: the clock's advance without what the
-    // clock was set by
-    const std::chrono::seconds ran{look.gap - std::chrono::duration_cast<std::chrono::seconds>(look.set)};
     const bool set{look.sees && (look.set > tolerance || look.set < -tolerance)};
-    if (ran > cycle_time || (!look.sees && look.gap > cycle_time)) {
-        // A process that did not run. Where nobody can say what a setting of the clock was,
-        // a clock that was set forward by as much is taken for the same.
+    if (look.ran > cycle_time || look.ran < std::chrono::milliseconds{0} || (!look.sees && look.gap > cycle_time)) {
+        // A process that did not run, or that is not the one that looked before. Where nobody
+        // can say what a setting of the clock was, a clock that was set forward by as much is
+        // taken for the same.
         state.unseen.reset();
         verdict = ClockVerdict::GAP;
     } else if (set || state.unseen) {
@@ -198,6 +196,8 @@ bool Signer::Heartbeat()
     ClockLook look;
     look.at = steady;
     if (m_last_look) look.gap = std::chrono::duration_cast<std::chrono::seconds>(now - *m_last_look);
+    if (m_last_look_steady) look.ran = std::chrono::duration_cast<std::chrono::milliseconds>(steady - *m_last_look_steady);
+    m_last_look_steady = steady;
     if (mock) {
         m_settings.Reset();
     } else {
@@ -255,8 +255,11 @@ bool Signer::Heartbeat()
         if (look.sees) why = strprintf("%d seconds passed between two looks %d seconds apart at most, without "
                                        "what the clock was set by: this node was not running, and may have been "
                                        "resumed from a snapshot",
-                                       (look.gap - std::chrono::duration_cast<std::chrono::seconds>(look.set)).count(),
+                                       std::chrono::duration_cast<std::chrono::seconds>(look.ran).count(),
                                        HEARTBEAT_INTERVAL.count());
+        if (look.ran < std::chrono::milliseconds{0}) why = "the clock that cannot be set went back between two looks: "
+                                                          "this is not the process that looked before, and may "
+                                                          "have been restored from a checkpoint";
         break;
     case ClockVerdict::UNWITNESSED:
         why = strprintf("the clock moved forward %d seconds while fewer than %d outbound peers answered: for that "

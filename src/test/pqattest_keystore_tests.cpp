@@ -755,11 +755,36 @@ BOOST_AUTO_TEST_CASE(a_peers_clock_offset_follows_this_nodes_clock)
     BOOST_CHECK(now(-90s, 50s, 50s) == -90s);
     // An hour behind at the handshake, as a snapshot that is resumed. Stepped forward by the hour:
     BOOST_CHECK(now(3600s, 50s, 3650s) == 0s);
-    // Slewed instead: five minutes gained in an hour
+    // Set forward a little at a time instead: five minutes in an hour
     BOOST_CHECK(now(3600s, 3600s, 3900s) == 3300s);
     // Right at the handshake, then set back by twenty minutes, and set forward by ten
     BOOST_CHECK(now(0s, 100s, -1100s) == 1200s);
     BOOST_CHECK(now(0s, 100s, 700s) == -600s);
+}
+
+BOOST_AUTO_TEST_CASE(a_connection_recorded_after_now_is_no_witness)
+{
+    using namespace std::chrono_literals;
+    const auto live{&PeerManager::IsLiveWitness};
+    const SteadyClock::time_point now{1000h};
+    const SteadyClock::time_point never{};
+    // A peer that sent its version an hour ago, something a second ago, and answered a ping
+    BOOST_CHECK(live(now, now, now - 1h, now - 1s, now - 2s));
+    BOOST_CHECK(live(now, now, now - 1h, now - 15s, never));
+    BOOST_CHECK(!live(now, now, now - 1h, now - 16s, now - 20s));
+    BOOST_CHECK(!live(now, now, never, now - 1s, never));
+    // The moment that is asked about lies a little before now: what came in between counts
+    BOOST_CHECK(live(now - 50ms, now, now - 1h, now - 10ms, now - 20ms));
+    // A process restored from a checkpoint on a host whose clock counts from an earlier point
+    // has the connections of its earlier self, and everything recorded of them lies ahead. They
+    // would look alive for as long as that clock takes to get there, and as having answered
+    // every ping there ever will be.
+    for (const std::chrono::milliseconds ahead : {std::chrono::milliseconds{1}, std::chrono::milliseconds{1s}, std::chrono::milliseconds{20min}, std::chrono::milliseconds{300h}}) {
+        BOOST_CHECK(!live(now, now, now - 1h, now + ahead, never));
+        BOOST_CHECK(!live(now, now, now - 1h, now - 1s, now + ahead));
+        BOOST_CHECK(!live(now, now, now + ahead, now + ahead, now + ahead));
+        BOOST_CHECK(!live(now - 50ms, now, now + ahead, now - 1s, never));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers_say)
@@ -780,6 +805,7 @@ BOOST_AUTO_TEST_CASE(floors_are_kept_or_given_up_by_what_the_clock_and_the_peers
         ClockLook look;
         look.gap = gap;
         look.at = steady;
+        look.ran = 5s;
         look.witnessed = witnessed;
         look.unwitnessed = unwitnessed;
         look.behind = behind;
@@ -895,6 +921,7 @@ BOOST_AUTO_TEST_CASE(a_clock_that_is_set_is_told_from_a_process_that_was_resumed
         look.gap = with.ran + set;
         look.set = with.set;
         look.at = steady;
+        look.ran = with.ran;
         look.sees = with.sees;
         look.witnessed = with.peers != Peers::NONE;
         look.unwitnessed = with.ran;
@@ -1058,6 +1085,25 @@ BOOST_AUTO_TEST_CASE(a_clock_that_is_set_is_told_from_a_process_that_was_resumed
     BOOST_CHECK(judge({.set = 400s}) == ClockVerdict::PENDING);
     BOOST_CHECK(unasked(0s) == ClockVerdict::KEEP);
     BOOST_CHECK(!state.unseen);
+
+    // The clock that cannot be set went back between two looks. No clock of one running
+    // process does: the look before was an earlier self's, which ran on after a checkpoint
+    // was taken. By how long the process "ran" it did not stop at all, and its wall clock
+    // was merely set. The floors go, whoever answers and whatever the peers read,
+    for (const Peers peers : {Peers::NONE, Peers::DEAD, Peers::ANSWER}) {
+        for (const auto back : {-1s, -3600s, -100000s}) {
+            BOOST_CHECK(judge({.set = 7200s - back, .ran = back, .peers = peers}) == ClockVerdict::GAP);
+            BOOST_CHECK(!state.unseen);
+            BOOST_CHECK(judge({.ran = back, .peers = peers}) == ClockVerdict::GAP);
+        }
+    }
+    // in the middle of a wait as well, and where nobody is asked
+    BOOST_CHECK(judge({.set = 400s}) == ClockVerdict::PENDING);
+    BOOST_CHECK(judge({.ran = -1s}) == ClockVerdict::GAP);
+    BOOST_CHECK(!state.unseen);
+    BOOST_CHECK(judge({.ran = -1s, .sees = false}) == ClockVerdict::GAP);
+    // A look that comes a moment after the one before is no such thing
+    BOOST_CHECK(judge({.ran = 0s}) == ClockVerdict::KEEP);
 }
 
 BOOST_AUTO_TEST_CASE(what_a_clock_was_set_by_adds_up_over_any_number_of_looks)

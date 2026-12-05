@@ -77,8 +77,12 @@ struct ClockLook {
     //! What this node's clock was set by since the look before this one: `gap` less the time
     //! between the two by the clock that cannot be set. Nothing under a mock time.
     std::chrono::milliseconds set{0};
-    //! When this look is, by the clock that cannot be set
+    //! When this look is, by the clock that cannot be set, and how far that clock went since
+    //! the look before this one. Less than nothing if it went back: no clock of one running
+    //! process does, so the look before was that of an earlier self (a checkpoint restored on
+    //! a host whose clock counts from elsewhere).
     SteadyClock::time_point at{};
+    std::chrono::milliseconds ran{0};
     //! Whether the peers can be asked what a setting of the clock was: outbound peers are
     //! asked, and the clock runs (under a mock time it is where a test puts it)
     bool sees{false};
@@ -171,12 +175,13 @@ public:
  *  connected to: floors stay if more than half of them find the clock where the setting must
  *  have left it, and go if more than half find it behind that.
  *
- *  A process that did not run for more than a cycle by the clock that cannot be set gives its
- *  floors up whatever its peers say. Their clocks read the same for a process that was held
- *  up and for one resumed on a machine that keeps both clocks right, and its connections
- *  cannot say either: with a cycle of an hour, a peer has closed a connection that was
- *  silent for twenty minutes long before. Where nobody can be asked what a setting was, more
- *  than a cycle by the clock that can be set is taken for the same.
+ *  A process that did not run for more than a cycle by the clock that cannot be set, or whose
+ *  clock of that kind went back, gives its floors up whatever its peers say. Their clocks
+ *  read the same for a process that was held up and for one resumed on a machine that keeps
+ *  both clocks right, and its connections cannot say either: with a cycle of an hour, a peer
+ *  has closed a connection that was silent for twenty minutes long before. Where nobody can
+ *  be asked what a setting was, more than a cycle by the clock that can be set is taken for
+ *  the same.
  *
  *  What the clock is slewed by does not show in `ClockLook::set` (both clocks are slewed)
  *  and is found by the peers a node connects to afterwards. */
@@ -226,8 +231,9 @@ private:
     uint256 m_last_hash GUARDED_BY(m_mutex);
     std::string m_last_status GUARDED_BY(m_mutex){"idle"};
     int m_status_height GUARDED_BY(m_mutex){-1};
-    //! The clock at the last Heartbeat(), and what it was set by from one to the next
+    //! The clocks at the last Heartbeat(), and what the first was set by from one to the next
     std::optional<std::chrono::milliseconds> m_last_look GUARDED_BY(m_mutex);
+    std::optional<SteadyClock::time_point> m_last_look_steady GUARDED_BY(m_mutex);
     ClockSettings m_settings GUARDED_BY(m_mutex);
     //! The clock at the last Heartbeat() that found enough live outbound peers, moved along
     //! with every setting of the clock since
@@ -271,7 +277,8 @@ public:
     /** Called every few seconds, and with every block. Every key loses its floor and waits for
      *  a new one, as after a restart, if what its process remembers may not be what the key
      *  did:
-     *  - the process did not run for more than a cycle of blocks between two calls;
+     *  - the process did not run for more than a cycle of blocks between two calls, or the
+     *    clock that cannot be set went back between them;
      *  - it ran for more than a cycle of blocks between two calls that found -pqclfloorpeers
      *    live outbound peers: for the time in between, in which the clock may have been slewed
      *    any distance, the process has its own word alone;

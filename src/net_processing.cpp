@@ -2051,9 +2051,12 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const OutboundW
     const bool clock_runs{GetMockTime() == 0s};
     for (const auto& [id, at_tip] : outbound) {
         const PeerRef peer{GetPeerRef(id)};
-        if (!peer || steady_now - peer->m_last_message_steady.load() > OUTBOUND_WITNESS_LIVE) continue;
+        if (!peer) continue;
         const auto taken_steady{peer->m_time_offset_taken_steady.load()};
-        if (taken_steady == SteadyClock::time_point{}) continue; // no version message yet
+        const auto answered_ping_sent{peer->m_answered_ping_sent_steady.load()};
+        // Read before the clock: what is stamped while this runs must not look like the future
+        const auto last_message{peer->m_last_message_steady.load()};
+        if (!IsLiveWitness(steady_now, SteadyClock::now(), taken_steady, last_message, answered_ping_sent)) continue;
         ++witness.live;
         if (at_tip) ++witness.at_tip;
         std::chrono::seconds offset{peer->m_time_offset.load()};
@@ -2064,7 +2067,7 @@ PeerManager::OutboundWitness PeerManagerImpl::GetOutboundWitness(const OutboundW
         offsets.push_back(offset);
         // With a clock that runs every such peer says what this node's clock is now
         if (clock_runs || taken_steady > query.since) fresh_offsets.push_back(offset);
-        if (peer->m_answered_ping_sent_steady.load() > query.answered_after) answered_offsets.push_back(offset);
+        if (answered_ping_sent > query.answered_after) answered_offsets.push_back(offset);
     }
     //! The two middle values: the lower and the upper
     using Middle = std::pair<std::optional<std::chrono::seconds>, std::optional<std::chrono::seconds>>;

@@ -263,6 +263,20 @@ public:
         std::optional<std::pair<std::chrono::seconds, SteadyClock::time_point>> clocks{};
     };
     static constexpr std::chrono::seconds OUTBOUND_WITNESS_LIVE{15};
+    /** Whether an outbound peer counts as heard from lately (OutboundWitness::live), all by the
+     *  clock that cannot be set: it has sent its version message, its last message is no older
+     *  than OUTBOUND_WITNESS_LIVE at the moment that is asked about, and nothing recorded of it
+     *  lies after `now`. What lies after now was recorded before that clock went back: by an
+     *  earlier self of this process, whose connections these are (a checkpoint restored on a
+     *  host whose clock counts from elsewhere). Such a connection is no witness of anything. */
+    static constexpr bool IsLiveWitness(SteadyClock::time_point asked, SteadyClock::time_point now,
+                                        SteadyClock::time_point version, SteadyClock::time_point last_message,
+                                        SteadyClock::time_point answered_ping_sent)
+    {
+        if (version == SteadyClock::time_point{}) return false;
+        if (version > now || last_message > now || answered_ping_sent > now) return false;
+        return asked - last_message <= OUTBOUND_WITNESS_LIVE;
+    }
     /** A peer's clock less this node's as it is now: what the version handshake found, and
      *  what this node's clock has lost since on a clock that cannot be set. A clock that was
      *  set forward since the handshake is behind by that much less, one that was set back by
