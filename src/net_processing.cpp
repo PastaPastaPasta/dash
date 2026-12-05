@@ -7272,6 +7272,7 @@ GetDataResponse PeerManagerImpl::PeerConsumeGetDataResponse(NodeId nodeid, const
 void PeerManagerImpl::PeerForgetObjectRequest(const CInv& inv)
 {
     WITH_LOCK(m_object_request_mutex, m_object_request.ForgetTxHash(inv));
+    if (inv.type != MSG_PQCL_ATT && inv.type != MSG_PQCL_CERT) return;
     // The node has the object. A peer that was asked for it beside, and has not sent it yet, is
     // not counted for it: it did not keep the node waiting, somebody else was quicker.
     for (auto& [id, state] : m_node_states) {
