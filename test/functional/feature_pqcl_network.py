@@ -747,7 +747,7 @@ class PQCLNetworkTest(PQCLTestFramework):
         self.wait_for_chainlocked_block_all_nodes(locked)
         best = node0.getbestchainlock()
         assert_equal(best["signature"], ZERO_SIG)
-        assert_equal(best["scheme"], self.options.scheme)
+        assert_equal(best["proof_scheme"], self.options.scheme)
         assert resumed != locked
 
         self.log.info("A chosen peer that is asked beside for an object which another peer delivers is not counted for it")

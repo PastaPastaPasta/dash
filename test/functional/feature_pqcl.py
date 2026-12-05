@@ -275,7 +275,7 @@ class PQCLTest(PQCLTestFramework):
         self.wait_for_chainlocked_block_all_nodes(shadow)
         best = node0.getbestchainlock()
         assert_equal(best["blockhash"], shadow)
-        assert best["signature"] != ZERO_SIG and "scheme" not in best
+        assert best["signature"] != ZERO_SIG and "proof_scheme" not in best
         cert = node0.pqcl("getcert")
         assert_equal(cert["blockHash"], shadow)
         assert_equal(cert["scheme"], self.options.scheme)
@@ -298,8 +298,9 @@ class PQCLTest(PQCLTestFramework):
             best = node.getbestchainlock()
             assert_equal(best["blockhash"], locked)
             assert_equal(best["signature"], ZERO_SIG)
-            assert_equal(best["scheme"], self.options.scheme)
+            assert_equal(best["proof_scheme"], self.options.scheme)
             cert = node.pqcl("getcert")
+            assert_equal(best["proof_scheme_id"], cert["schemeId"])
             assert_equal(best["proof_hash"], cert["hash"])
             assert node.verifychainlock(locked, best["proof"])
             assert node.verifychainlock(locked, best["proof_hash"], best["height"])
