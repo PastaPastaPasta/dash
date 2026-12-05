@@ -933,6 +933,21 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
     BOOST_CHECK(list.to_sml()->CalcMerkleRoot() != sml_before);
     for (const auto& entry : list.to_sml()->mnList) {
         if (entry->proRegTxHash == protx[2]) BOOST_CHECK(!entry->isValid && entry->attKeys.size() == 1);
+        // What is hashed of an entry with keys: the entry without them, one byte that says keys
+        // follow, their number and 41 bytes for each. Of an entry without keys, what it was.
+        CSimplifiedMNListEntry without{*entry};
+        without.attKeys.clear();
+        DataStream hashed, hashed_without;
+        hashed << PROTOCOL_DISK(*entry);
+        hashed_without << PROTOCOL_DISK(without);
+        if (entry->attKeys.empty()) {
+            BOOST_CHECK(hashed.str() == hashed_without.str());
+            continue;
+        }
+        BOOST_CHECK_EQUAL(hashed.size(), hashed_without.size() + 2 + 41 * entry->attKeys.size());
+        BOOST_CHECK(hashed.str().substr(0, hashed_without.size()) == hashed_without.str());
+        BOOST_CHECK_EQUAL(static_cast<uint8_t>(hashed.str()[hashed_without.size()]), 0x02);
+        BOOST_CHECK_EQUAL(static_cast<uint8_t>(hashed.str()[hashed_without.size() + 1]), entry->attKeys.size());
     }
     {
         CDeterministicMNList after{list};

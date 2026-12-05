@@ -1386,6 +1386,7 @@ class CSimplifiedMNListEntry:
     __slots__ = ("proRegTxHash", "confirmedHash", "service", "pubKeyOperator", "keyIDVoting", "isValid", "nVersion", "type", "platformHTTPPort", "platformNodeID", "attKeys")
     #: Bit of the version on the network that says attestation keys follow the entry
     NET_ATTESTATION_KEYS_FLAG = 0x8000
+    HASH_EXT_ATTESTATION_KEYS = 0x02
 
     def __init__(self):
         self.set_null()
@@ -1441,8 +1442,11 @@ class CSimplifiedMNListEntry:
             if self.type == 1:
                 r += self.platformHTTPPort.to_bytes(2, "little")
                 r += self.platformNodeID
-        # Without keys the entry is what it was before there were any, also in its hash
+        # Without keys the entry is what it was before there were any, also in its hash. With
+        # them, the hashed form says in one byte which optional fields follow
         if self.attKeys:
+            if not with_version:
+                r += self.HASH_EXT_ATTESTATION_KEYS.to_bytes(1, "little")
             r += ser_compact_size(len(self.attKeys))
             for scheme, start_height, key_id, since_height in self.attKeys:
                 r += scheme.to_bytes(1, "little") + start_height.to_bytes(4, "little", signed=True) + ser_uint256(key_id)

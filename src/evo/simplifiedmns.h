@@ -50,12 +50,20 @@ public:
     uint16_t nVersion{ProTxVersion::LegacyBLS};
     MnType nType{MnType::Regular};
     //! Post-quantum attestation keys, each named by scheme, start height and id. The entry hash
-    //! and the network encoding carry the same bytes; a client that needs a key asks for it by
-    //! id (getattkeys) and checks it against the id.
+    //! and the network encoding carry the same bytes for them; a client that needs a key asks
+    //! for it by id (getattkeys) and checks it against the id.
     std::vector<pqattest::CAttestationKeyRef> attKeys;
 
     //! Set in the network-encoded nVersion when attestation keys follow the other fields
     static constexpr uint16_t NET_ATTESTATION_KEYS_FLAG{0x8000};
+    //! The high bits of the network-encoded nVersion say which optional fields follow; a
+    //! reader refuses one it does not know. Bit 14 is another operator key's, bit 13 reserved.
+    static constexpr uint16_t NET_FLAGS{0xe000};
+    //! The hashed form has no version field. Where an entry has optional fields, one byte in
+    //! front of them says which, so that what is hashed tells what it contains: bit 1 the
+    //! attestation keys. Bit 0 is another operator key's and bit 2 is reserved; the fields
+    //! follow in the order of their bits. An entry without optional fields has no such byte.
+    static constexpr uint8_t HASH_EXT_ATTESTATION_KEYS{0x02};
 
     CSimplifiedMNListEntry() = default;
     CSimplifiedMNListEntry(const uint256& proreg_tx_hash, const uint256& confirmed_hash,
@@ -91,6 +99,9 @@ public:
             const bool with_keys{params.nVersion >= SMNLE_ATTESTATION_KEYS_PROTO_VERSION && !obj.attKeys.empty()};
             SER_WRITE(obj, net_version = obj.nVersion | (with_keys ? NET_ATTESTATION_KEYS_FLAG : 0));
             READWRITE(net_version);
+            if (net_version & NET_FLAGS & ~NET_ATTESTATION_KEYS_FLAG) {
+                throw std::ios_base::failure("unknown simplified list entry flag");
+            }
             SER_READ(obj, obj.nVersion = net_version & ~NET_ATTESTATION_KEYS_FLAG);
             net_attestation_keys = (net_version & NET_ATTESTATION_KEYS_FLAG) != 0;
         }
@@ -116,7 +127,11 @@ public:
         }
         // An entry without keys is written and hashed as it was before attestation keys existed.
         // On the network a bit of the version says that keys follow; the hashed form has no
-        // version field and is never read back.
+        // version field, says it in a byte of its own, and is never read back.
+        if (!network && !obj.attKeys.empty()) {
+            uint8_t ext_flags{HASH_EXT_ATTESTATION_KEYS};
+            READWRITE(ext_flags);
+        }
         if (network ? net_attestation_keys : !obj.attKeys.empty()) {
             READWRITE(obj.attKeys);
             if (obj.attKeys.empty() || obj.attKeys.size() > pqattest::CAttestationKeySet::MAX_KEYS) {
