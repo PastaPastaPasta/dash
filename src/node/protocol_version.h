@@ -38,6 +38,10 @@ static const int SMNLE_VERSIONED_PROTO_VERSION = 70228;
 //! to peers of this version. A peer below it is sent the entry without them, in the form it
 //! knows: the list root in the coinbase commits to the keys, so it cannot reproduce the root
 //! of a list that has keys, and that is how it learns that it has to be updated.
+//!
+//! The number is not reserved in the sequence of protocol versions: it is the one above the
+//! base this code was written on. A release that carries the code sets this constant, with
+//! PROTOCOL_VERSION, to the number it reserves. Nothing else compares with it.
 static const int SMNLE_ATTESTATION_KEYS_PROTO_VERSION = 70243;
 
 //! Versioned Simplified Masternode List Entries were introduced in this version

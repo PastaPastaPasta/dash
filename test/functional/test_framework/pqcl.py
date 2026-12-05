@@ -55,8 +55,9 @@ class PQCLTestFramework(DashTestFramework):
 
     def mempool(self, node):
         """The node's mempool without EHF signals. A signal that reaches a node after the block that
-        mined it stays in that node's mempool for good (feature_mnehf.py: "duplicate EHF signal"),
-        and the masternodes of every test make one for v24 when their first quorum is there."""
+        mined it stays in that node's mempool until it expires there, two weeks later
+        (feature_mnehf.py: "duplicate EHF signal"), and the masternodes of every test make one
+        for v24 when their first quorum is there."""
         signals = self.__dict__.setdefault("ehf_signals", {})
         txids = node.getrawmempool()
         for txid in txids:

@@ -1108,7 +1108,8 @@ BOOST_AUTO_TEST_CASE(masternode_state_carries_keys)
         BOOST_CHECK(stream.empty() && read.attKeys.empty());
         BOOST_CHECK_EQUAL(read.nVersion, entry.nVersion);
         BOOST_CHECK(read.CalcHash() == without);
-        BOOST_CHECK_EQUAL(SMNLE_ATTESTATION_KEYS_PROTO_VERSION, PROTOCOL_VERSION);
+        // A node speaks the version it sends keyed entries to, whatever number a release gives it
+        BOOST_CHECK_LE(SMNLE_ATTESTATION_KEYS_PROTO_VERSION, PROTOCOL_VERSION);
         BOOST_CHECK_GT(SMNLE_ATTESTATION_KEYS_PROTO_VERSION, MIN_MASTERNODE_PROTO_VERSION);
     }
     // Since when a key holds its slot is consensus state: authorisations name it and the freeze
