@@ -62,7 +62,8 @@ Where each field comes from:
 
 - `wallet`: the RPC of the node whose wallet holds the coins and the masternodes' owner keys. With
   more than one wallet loaded, name the wallet in the URL (`/wallet/<name>`).
-- `proTxHash`: `protx list` on any node.
+- `proTxHash`: `protx list` on any node (`protx list valid true` for the whole records; the
+  second argument is `true` or `false`, a `1` is an error).
 - `rpc`: the RPC of the masternode's own node. It is used by `attest` (the attestation key is made
   on the masternode and never leaves it) and to show `masternode status`. It must answer from the
   host this script runs on; `attest` checks every one of them before it sends anything, and
@@ -110,3 +111,8 @@ The wallet must be unlocked while a subcommand runs.
 After `bls24`, `protx update_service` and `protx update_service_evo` for such a masternode take
 the BLS24-509 secret as the operator key, and the lattice operator seed as their last argument.
 Both are in the state file.
+
+## Afterwards: post-quantum outputs
+
+[pq-outputs.md](pq-outputs.md) says how the outputs (`pq`: the `tds1z…` addresses and the witness)
+are switched on by an option on a devnet on which the three deployments above are active.

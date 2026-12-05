@@ -150,6 +150,7 @@ BASE_SCRIPTS = [
     'feature_pq_combined_orders.py --order 315', # NOTE: needs dash_hash to pass
     'feature_pq_combined_orders.py --order 513is', # NOTE: needs dash_hash to pass
     'feature_pq_combined_evo.py', # NOTE: needs dash_hash to pass
+    'feature_pq_combined_outputs.py --descriptors', # NOTE: needs dash_hash to pass
     'feature_pq_combined_upgrade.py', # NOTE: needs dash_hash to pass; skipped without --olddashd
     'feature_pq_combined_upgrade_evo.py', # NOTE: needs dash_hash to pass; skipped without --olddashd
     'feature_llmq_signing.py', # NOTE: needs dash_hash to pass
