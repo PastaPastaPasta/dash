@@ -47,11 +47,18 @@ bool HasInstantSendEvidence(const llmq::CInstantSendManager& isman, const llmq::
     if (!isman.IsInstantSendEnabled()) return false;
     const uint256& txid{tx.GetHash()};
     if (isman.IsLocked(txid) || isman.IsWaitingForTx(txid)) return true;
-    const auto llmq_type{params.llmqTypeDIP0024InstantSend};
-    if (llmq_type == Consensus::LLMQType::LLMQ_NONE || !HasLockInputs(tx)) return false;
-    return std::ranges::any_of(GetLockInputs(tx), [&](const COutPoint& outpoint) {
-        return sigman.HasRecoveredSig(llmq_type, GenInputLockRequestId(outpoint), txid);
-    });
+    if (!HasLockInputs(tx)) return false;
+    // The quorums of either curve: which of the two signs depends on the chain, and this is asked of none
+    for (const bool bls24 : {false, true}) {
+        const auto llmq_type{params.InstantSendType(bls24)};
+        if (llmq_type == Consensus::LLMQType::LLMQ_NONE || (bls24 && llmq_type == params.InstantSendType(false))) continue;
+        if (std::ranges::any_of(GetLockInputs(tx), [&](const COutPoint& outpoint) {
+                return sigman.HasRecoveredSig(llmq_type, GenInputLockRequestId(outpoint), txid);
+            })) {
+            return true;
+        }
+    }
+    return false;
 }
 
 InstantSendSigner::InstantSendSigner(const ChainstateManager& chainman, const chainlock::Chainlocks& chainlocks,
@@ -534,8 +541,10 @@ void InstantSendSigner::ProcessTx(const CTransaction& tx, bool fRetroactive, con
     // to wait for its parent's is retried without fRetroactive.
     const bool mined{mined_in != nullptr || (!m_mempool.exists(tx.GetHash()) && m_isman.IsMinedNonLocked(tx.GetHash()))};
     // Nor is the fee asked of a transaction that has a lock already and is signed for again by the
-    // quorums that sign now: it is among the locked ones as it is.
-    if (!fRetroactive && !mined && !resign_lock) {
+    // quorums that sign now: it is among the locked ones as it is. One that is offered to those
+    // quorums without a lock is a new commitment like any other.
+    const bool has_lock{resign_lock && m_isman.GetInstantSendLockByTxid(tx.GetHash()) != nullptr};
+    if ((!fRetroactive || resign_lock) && !mined && !has_lock) {
         const auto lock_fee{GetLockFeeFloor()};
         // A transaction left out here is offered again once the feerate asked falls (see
         // LockFeeFloorFell), so it need not be retried until then

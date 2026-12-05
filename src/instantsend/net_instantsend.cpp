@@ -691,11 +691,13 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, co
                      __func__, islock->txid.ToString(), hash.ToString(), hashBlock.ToString(), from);
             return;
         }
+        // (asked before the mempool is locked: the answer may take cs_main and run the scripts)
+        const auto rests_on_ecdsa_alone{outputs_active ? RestsOnEcdsaAlone(*tx, in_mempool) : std::nullopt};
         {
             LOCK(m_mempool.cs);
             m_mempool.PinInstantSendLocked(islock->txid);
             // The record of what the transaction rests on is written with the lock, in one write
-            m_is_manager.WriteNewISLock(hash, islock, minedHeight, outputs_active ? RestsOnEcdsaAlone(*tx, in_mempool) : std::nullopt, kept);
+            m_is_manager.WriteNewISLock(hash, islock, minedHeight, rests_on_ecdsa_alone, kept);
             left_mempool = hashBlock.IsNull() && !m_mempool.exists(islock->txid);
         }
         if (ecdsa_retired && !in_mempool && !in_chain &&
