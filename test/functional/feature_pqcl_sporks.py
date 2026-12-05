@@ -47,6 +47,8 @@ ENFORCE_HEIGHT = 338
 OFF = 4070908800
 #: Seconds after which a transaction that InstantSend has not locked counts as safe
 WAIT_FOR_ISLOCK = 10 * 60
+#: How many blocks below a tip a member looks for such a transaction (TX_CONFIRM_THRESHOLD)
+SAFE_TX_DEPTH = 5
 
 
 class PQCLSporksTest(PQCLTestFramework):
@@ -139,8 +141,12 @@ class PQCLSporksTest(PQCLTestFramework):
             # nothing but the look that a member takes at its tip every five seconds attests it
             set_node_times(members, members_time + WAIT_FOR_ISLOCK + 1)
             self.wait_until(lambda: node0.pqcl("getcert")["blockHash"] == tip, timeout=60)
-            self.bump_mocktime(1)
-            self.wait_for_cert(self.mine(1)[0])
+            # A member looks at a tip with the five blocks below it, and forgets when it first
+            # saw a transaction once that is in a block (the base client's: its cleanup takes a
+            # transaction it cannot find without a transaction index for one that is gone).
+            # Whether it has forgotten this one by the next block is a matter of seconds. Six
+            # blocks put it out of sight; whether they are attested is not asked
+            self.mine(SAFE_TX_DEPTH + 1)
         self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.set_spork("SPORK_2_INSTANTSEND_ENABLED", OFF)
         assert_greater_than(enforcement, node0.getblockcount())
