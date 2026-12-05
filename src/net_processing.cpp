@@ -26,7 +26,6 @@
 #include <node/timeoffsets.h>
 #include <node/txreconciliation.h>
 #include <policy/policy.h>
-#include <pqattest/relay.h>
 #include <policy/settings.h>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
@@ -67,6 +66,7 @@
 #include <masternode/meta.h>
 #include <masternode/sync.h>
 #include <msg_result.h>
+#include <pqattest/relay.h>
 #include <spork.h>
 #include <stats/client.h>
 
@@ -1756,6 +1756,9 @@ bool PeerManagerImpl::AddObjectAnnouncement(CNode& node, const CInv& inv, std::c
             LogPrint(BCLog::NET, "Requesting %s peer=%d beside the request that is out\n", inv.ToString(), node.GetId());
             state->m_recent_object_requests.insert(inv.hash, RequestedObject{inv.type, current_time});
             MakeAndPushMessage(node, NetMsgType::GETDATA, std::vector<CInv>{inv});
+            // It has been asked: the tracker, which knows nothing of this request, would ask
+            // it again when the request that is out has run out
+            return true;
         }
     }
 
@@ -1871,7 +1874,8 @@ void PeerManagerImpl::InitializeNode(CNode& node, ServiceFlags our_services) {
         LOCK(cs_main);
         m_node_states.emplace_hint(m_node_states.end(), std::piecewise_construct, std::forward_as_tuple(nodeid),
                                    std::forward_as_tuple(node.IsInboundConn(),
-                                                         pqattest::ExpiredRequests::KeyFor(node.addr, nodeid)));
+                                                         pqattest::ExpiredRequests::KeyFor(node.addr, node.ConnectedThroughNetwork(),
+                                                                                           node.IsInboundConn(), nodeid)));
         assert(WITH_LOCK(m_object_request_mutex, return m_object_request.Count(nodeid)) == 0);
     }
 

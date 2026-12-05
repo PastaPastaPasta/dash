@@ -8,10 +8,13 @@
 #include <net_types.h>
 #include <netaddress.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <map>
 #include <utility>
+#include <vector>
 
 namespace pqattest {
 
@@ -19,10 +22,9 @@ namespace pqattest {
  *
  *  The ids of these objects follow from the block alone, so a peer can announce them before
  *  they exist and not answer. A peer that does so on `limit` occasions within `window` is
- *  asked last until the window is over. It is counted by its address, so that connecting
- *  again does not start it afresh, and so that its connections count together. An address
- *  that does not say who connects (one that is not routable: a local network, a test) is
- *  counted by connection.
+ *  asked last until the window is over. It is counted as whoever it costs something to be
+ *  (KeyFor), so that connecting again does not start it afresh, and so that its connections
+ *  count together.
  *
  *  Requests that run out within one request interval of each other are one occasion: the
  *  attestations of a block are asked of a peer together, and after a stall of this node the
@@ -30,7 +32,8 @@ namespace pqattest {
 class ExpiredRequests
 {
 public:
-    using Key = std::pair<CNetAddr, NodeId>;
+    //! Whom a connection is counted as, and the connection's id where it is counted alone
+    using Key = std::pair<std::vector<unsigned char>, NodeId>;
 
 private:
     struct Count {
@@ -56,9 +59,38 @@ public:
     {
     }
 
-    [[nodiscard]] static Key KeyFor(const CNetAddr& addr, NodeId id)
+    /** Whom a connection is counted as.
+     *  - One that comes in over a network in which an address costs nothing (Tor, which arrives
+     *    from this machine's Tor daemon; I2P; CJDNS): the network. Nothing tells who lets
+     *    requests run out there from anybody else there, so while one of them does, all who
+     *    come that way are asked last.
+     *  - One whose address says nothing (not routable: a local network, a proxy in front of
+     *    this node, a test): the connection. Connecting again starts it afresh; nothing
+     *    better is known of it.
+     *  - A peer this node chose: its address. This node made the connection.
+     *  - Any other: its IPv4 address (also where IPv6 carries one), or the /48 of its IPv6
+     *    address. */
+    [[nodiscard]] static Key KeyFor(const CNetAddr& addr, Network through, bool inbound, NodeId id)
     {
-        return {addr, addr.IsRoutable() ? NodeId{-1} : id};
+        Key key{{static_cast<unsigned char>(through)}, NodeId{-1}};
+        const auto who = [&](unsigned char kind, const std::vector<unsigned char>& bytes, size_t count) {
+            key.first.push_back(kind);
+            key.first.insert(key.first.end(), bytes.begin(), bytes.begin() + std::min(count, bytes.size()));
+        };
+        if (inbound && (through == NET_ONION || through == NET_I2P || through == NET_CJDNS)) {
+            who('n', {}, 0);
+        } else if (!addr.IsRoutable()) {
+            key.second = id;
+        } else if (!inbound) {
+            const auto bytes{addr.GetAddrBytes()};
+            who('a', bytes, bytes.size());
+        } else if (addr.HasLinkedIPv4()) {
+            const uint32_t ipv4{addr.GetLinkedIPv4()};
+            who('4', {uint8_t(ipv4 >> 24), uint8_t(ipv4 >> 16), uint8_t(ipv4 >> 8), uint8_t(ipv4)}, 4);
+        } else {
+            who('6', addr.GetAddrBytes(), 6);
+        }
+        return key;
     }
 
     /** A request to this peer ran out. Returns whether that made it a peer that is asked last. */

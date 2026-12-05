@@ -2003,13 +2003,19 @@ BOOST_AUTO_TEST_CASE(a_peer_that_lets_requests_run_out_is_counted_by_its_address
     using namespace std::chrono_literals;
     using pqattest::ExpiredRequests;
     const auto address = [](const std::string& ip) { return LookupHost(ip, false).value(); };
+    // A peer that chose this node, as its address says who it is
+    const auto inbound = [&](const std::string& ip, NodeId id) {
+        const CNetAddr addr{address(ip)};
+        return ExpiredRequests::KeyFor(addr, addr.GetNetClass(), /*inbound=*/true, id);
+    };
     const std::chrono::microseconds interval{5s};
     std::chrono::microseconds now{1000h};
     ExpiredRequests expired{/*limit=*/8, /*window=*/1h, /*max_addresses=*/4};
 
-    // A peer at an address that says who it is: every connection from there is the same peer
-    const auto first{ExpiredRequests::KeyFor(address("8.8.8.8"), 1)};
-    const auto again{ExpiredRequests::KeyFor(address("8.8.8.8"), 2)};
+    // A peer at an address that costs something to have: every connection from there is the
+    // same peer
+    const auto first{inbound("8.8.8.8", 1)};
+    const auto again{inbound("8.8.8.8", 2)};
     BOOST_CHECK(first == again);
     for (int occasion{1}; occasion <= 7; ++occasion) {
         // The requests that run out together are one occasion
@@ -2021,33 +2027,59 @@ BOOST_AUTO_TEST_CASE(a_peer_that_lets_requests_run_out_is_counted_by_its_address
     BOOST_CHECK(expired.Expired(first, now, interval));
     // Connecting again does not help it,
     expired.Disconnected(first);
-    BOOST_CHECK(expired.AskedLast(ExpiredRequests::KeyFor(address("8.8.8.8"), 3), now));
+    BOOST_CHECK(expired.AskedLast(inbound("8.8.8.8", 3), now));
     // a peer at another address is not held to it,
-    BOOST_CHECK(!expired.AskedLast(ExpiredRequests::KeyFor(address("8.8.4.4"), 4), now));
+    BOOST_CHECK(!expired.AskedLast(inbound("8.8.4.4", 4), now));
     // and after the hour it is asked as at first
     BOOST_CHECK(expired.AskedLast(first, now + 59min));
     BOOST_CHECK(!expired.AskedLast(first, now + 61min));
     BOOST_CHECK(!expired.Expired(first, now + 61min, interval));
     BOOST_CHECK(!expired.AskedLast(first, now + 61min));
 
-    // Addresses that do not say who connects: each connection counts for itself, and what was
-    // counted for it goes with it
-    const auto local{ExpiredRequests::KeyFor(address("127.0.0.1"), 5)};
-    BOOST_CHECK(local != ExpiredRequests::KeyFor(address("127.0.0.1"), 6));
-    BOOST_CHECK(ExpiredRequests::KeyFor(address("192.168.1.2"), 7) != ExpiredRequests::KeyFor(address("192.168.1.2"), 8));
+    // IPv6 addresses come by the /48, and one that carries an IPv4 address is that address
+    BOOST_CHECK(inbound("2a01:4f8:c0c:1::1", 1) == inbound("2a01:4f8:c0c:ffff:1234::2", 2));
+    BOOST_CHECK(inbound("2a01:4f8:c0c:1::1", 1) != inbound("2a01:4f8:c0d:1::1", 2));
+    BOOST_CHECK(inbound("2002:0808:0808::1", 1) == first);
+    BOOST_CHECK(inbound("2a01:4f8:c0c:1::1", 1) != first);
+
+    // Over a network in which an address costs nothing, all who come in are one. A connection
+    // through this machine's Tor daemon comes from this machine.
+    const auto onion{ExpiredRequests::KeyFor(address("127.0.0.1"), NET_ONION, /*inbound=*/true, 5)};
+    BOOST_CHECK(onion == ExpiredRequests::KeyFor(address("127.0.0.1"), NET_ONION, /*inbound=*/true, 6));
+    BOOST_CHECK(onion != ExpiredRequests::KeyFor(address("127.0.0.1"), NET_I2P, /*inbound=*/true, 6));
+    BOOST_CHECK(onion != inbound("127.0.0.1", 5));
+    expired.Disconnected(onion);
+    // A peer this node chose is its address, in such a network as well
+    const CNetAddr service{address("pg6mmjiyjmcrsslvykfwnntlaru7p5svn6y2ymmju6nubxndf4pscryd.onion")};
+    const CNetAddr other_service{address("xa4r2iadxm55fbnqgwwi5mymqdcofiu3w6rpbtqn7b2dyn7mgwj64jyd.onion")};
+    BOOST_REQUIRE(service.IsTor() && other_service.IsTor());
+    BOOST_CHECK(ExpiredRequests::KeyFor(service, NET_ONION, /*inbound=*/false, 7) ==
+                ExpiredRequests::KeyFor(service, NET_ONION, /*inbound=*/false, 8));
+    BOOST_CHECK(ExpiredRequests::KeyFor(service, NET_ONION, /*inbound=*/false, 7) !=
+                ExpiredRequests::KeyFor(other_service, NET_ONION, /*inbound=*/false, 8));
+    BOOST_CHECK(ExpiredRequests::KeyFor(service, NET_ONION, /*inbound=*/false, 7) != onion);
+    BOOST_CHECK(ExpiredRequests::KeyFor(address("8.8.8.8"), NET_IPV4, /*inbound=*/false, 9) != first);
+
+    // Addresses that say nothing of who connects: each connection counts for itself, to
+    // this node or from it, and what was counted for it goes with it
+    const auto local{inbound("127.0.0.1", 5)};
+    BOOST_CHECK(local != inbound("127.0.0.1", 6));
+    BOOST_CHECK(inbound("192.168.1.2", 7) != inbound("192.168.1.2", 8));
+    BOOST_CHECK(ExpiredRequests::KeyFor(address("127.0.0.1"), NET_IPV4, /*inbound=*/false, 7) !=
+                ExpiredRequests::KeyFor(address("127.0.0.1"), NET_IPV4, /*inbound=*/false, 8));
     for (int occasion{1}; occasion <= 8; ++occasion) {
         expired.Expired(local, now, interval);
         now += interval;
     }
     BOOST_CHECK(expired.AskedLast(local, now));
-    BOOST_CHECK(!expired.AskedLast(ExpiredRequests::KeyFor(address("127.0.0.1"), 6), now));
+    BOOST_CHECK(!expired.AskedLast(inbound("127.0.0.1", 6), now));
     expired.Disconnected(local);
     BOOST_CHECK(!expired.AskedLast(local, now));
 
     // The table is bounded: counts whose hour is over go first
     now += 2h;
     for (int n{0}; n < 10; ++n) {
-        expired.Expired(ExpiredRequests::KeyFor(address(strprintf("9.9.9.%d", n)), 100 + n), now, interval);
+        expired.Expired(inbound(strprintf("9.9.9.%d", n), 100 + n), now, interval);
         BOOST_CHECK(expired.Size() <= 4);
     }
 }

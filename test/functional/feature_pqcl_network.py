@@ -57,6 +57,7 @@ from test_framework.util import (
     assert_raises_rpc_error,
     force_finish_mnsync,
     initialize_datadir,
+    tor_port,
 )
 
 QUORUM_SIZE = 4
@@ -73,10 +74,13 @@ class ObjectPeer(P2PInterface):
     def __init__(self):
         super().__init__()
         self.requested = set()
+        #: every request, in order
+        self.asked = []
 
     def on_getdata(self, message):
         for inv in message.inv:
             self.requested.add(inv.hash)
+            self.asked.append(inv.hash)
 
 
 class ListPeer(P2PInterface):
@@ -111,6 +115,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         ]
         for args in self.extra_args:
             args.extend(self.pqcl_args)
+        # Node 0 is also reached the way a Tor daemon on its machine would reach it
+        self.extra_args[0].append(f"-bind=127.0.0.1:{tor_port(0)}=onion")
         super().setup_network()
 
     def mine_to(self, height, nodes=None):
@@ -488,7 +494,7 @@ class PQCLNetworkTest(PQCLTestFramework):
 
         def object_ids(count):
             return [msg_pqclatt(unlocked_height + 2, 0xfeed00 + next(serial), member, scheme_id).inv_id() for _ in range(count)]
-        early = node0.add_p2p_connection(ObjectPeer())
+        early = node0.add_p2p_connection(ObjectPeer(), dstport=tor_port(0))
         chosen = self.stand_by(node0, ObjectPeer())
         also_chosen = self.stand_by(node0, ObjectPeer(), p2p_idx=1)
 
@@ -508,10 +514,12 @@ class PQCLNetworkTest(PQCLTestFramework):
         also_chosen.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, wanted)]))
         passes(1)
         assert wanted not in also_chosen.requested
-        # Nobody answers: as each request runs out, the next announcer is asked
+        # Nobody answers. When the first request has run out the next announcer is asked: not
+        # the peer that was asked beside it, which has been asked
         passes(5)
-        passes(6)
         also_chosen.wait_until(lambda: wanted in also_chosen.requested)
+        passes(6)
+        assert_equal(chosen.asked.count(wanted), 1)
         # The other way round nobody is asked beside: a peer that chose this node waits for the
         # peer this node chose
         wanted = object_ids(1)[0]
@@ -550,6 +558,20 @@ class PQCLNetworkTest(PQCLTestFramework):
         passes(2)
         early.wait_until(lambda: lost in early.requested)
         assert last not in early.requested
+        # It came in through the node's onion service, where nothing tells one peer from
+        # another: connecting again does not start it afresh, and whoever comes that way is
+        # asked last while one of them is. A peer that comes in another way is not.
+        again = node0.add_p2p_connection(ObjectPeer(), dstport=tor_port(0))
+        elsewhere = node0.add_p2p_connection(ObjectPeer())
+        that_way, another_way = object_ids(2)
+        again.send_and_ping(msg_inv([CInv(MSG_PQCL_ATT, that_way)]))
+        elsewhere.send_message(msg_inv([CInv(MSG_PQCL_ATT, another_way)]))
+        elsewhere.wait_until(lambda: another_way in elsewhere.requested)
+        passes(9)
+        again.sync_with_ping()
+        assert that_way not in again.requested
+        passes(2)
+        again.wait_until(lambda: that_way in again.requested)
         # A peer that answers stays a peer to ask, whatever it is that it sends
         answering = node0.add_p2p_connection(ObjectPeer())
         for _ in range(10):
