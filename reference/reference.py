@@ -5,7 +5,7 @@
 """An independent reference for BLS24-509 as Dash Core uses it.
 
 Written from the curve's definition and from RFC 9380, sharing no code with RELIC
-or with src/bls24: plain integers, affine formulas, no optimisation. It derives
+or with the library (src/, include/): plain integers, affine formulas, no optimisation. It derives
 every constant from the curve seed and reproduces
 
   - the mapping of a message to G1 (hash_to_curve with expand_message_xmd over
@@ -24,16 +24,20 @@ every constant from the curve seed and reproduces
     aggregate with factors of the quorums on BLS12-381, which this curve does not have: a
     vector that must be refused.
 
-Run it to print the vectors that src/test/bls24_tests.cpp checks.
+Run it to print the known answers that kat/kat.cpp and test/bls24_tests.cpp check.
 
-  reference.py                   the vectors, as the tests have them
+  reference.py                   the known answers, as kat/gen_vectors.py reads them
   reference.py --markdown        the same with every input in full, and the vectors of verification,
                                  recovery, aggregation and rejection, as a section of a document
   reference.py --update FILE     writes that section into FILE, between the two marker lines
   reference.py --check FILE      fails if the section of FILE is not what --update would write
   reference.py --json FILE       writes the vectors of verification, recovery, aggregation and
-                                 rejection as src/test/data/bls24_vectors.json has them
+                                 rejection, and of Dash Core's signed messages, as
+                                 vectors/bls24_vectors.json has them: the file Dash Core's tests read
   reference.py --check-json FILE fails if FILE is not what --json would write
+  reference.py --vectors DIR     writes the vector suite, one JSON file a subject and MANIFEST.json with their
+                                 hashes, into DIR: what every implementation reads (vectors/ of the library)
+  reference.py --check-vectors DIR  fails if a file of the suite in DIR is not what --vectors would write
 """
 
 import hashlib
@@ -1439,6 +1443,630 @@ def message_markdown(messages):
     return "\n".join(out) + "\n"
 
 
+# The vector suite: one directory of JSON files that every implementation reads. This script writes it from the
+# definitions above; the library has to write the same bytes from the inputs alone before a case counts
+# (vectors/reproduce.cpp). A file is {"file", "description", "groups"}; a group is {"name", "operation",
+# "description", "cases"}; a case is {"id", "description", "input", "output"} or, for what is to be refused,
+# {"id", "description", "input", "valid": false, "reason"}. Bytes are lowercase hex as on the wire; a number that is
+# no wire object is big-endian hex of the stated width. "reference_only" holds values of this script that an
+# implementation has no call for (the steps inside the message mapping, the number an id is).
+SUITE_NAME = "bls24-509"
+SUITE_FORMAT = 1
+REASONS = ("wrong_size", "not_compressed", "infinity_with_sign", "infinity_not_zero", "coordinate_not_below_p", "not_on_curve",
+           "not_in_subgroup", "is_infinity", "secret_zero", "secret_not_below_r", "id_zero", "id_repeated", "message_repeated",
+           "not_verified")
+
+
+def refusal(data, size):
+    """Why a decoder refuses an encoding of 64 (G1) or 256 (G2) bytes: the first reason that applies, None if it
+    decodes. A point with y = 0 has order two and is refused as outside the group, whatever its sign bit."""
+    if len(data) != size:
+        return "wrong_size"
+    flags = data[0] & 0xe0
+    if not flags & 0x80:
+        return "not_compressed"
+    body = bytes([data[0] & 0x1f]) + data[1:]
+    if flags & 0x40:
+        if flags & 0x20:
+            return "infinity_with_sign"
+        return "infinity_not_zero" if any(body) else None
+    coordinates = [int.from_bytes(body[i:i + 64], "big") for i in range(0, size, 64)]
+    if any(c >= P for c in coordinates):
+        return "coordinate_not_below_p"
+    curve, x = (E1, coordinates[0]) if size == 64 else (E2, ((coordinates[0], coordinates[1]), (coordinates[2], coordinates[3])))
+    f = curve.f
+    y = field_sqrt(f, f.add(f.mul(f.mul(x, x), x), curve.b))
+    if y is None:
+        return "not_on_curve"
+    if curve.mul((x, y), R) is not None:
+        return "not_in_subgroup"
+    return None
+
+
+def secret_refusal(data):
+    if len(data) != 52:
+        return "wrong_size"
+    number = int.from_bytes(data, "big")
+    if number == 0:
+        return "secret_zero"
+    return None if number < R else "secret_not_below_r"
+
+
+class Suite:
+    """The files of the suite, in the order they are written"""
+
+    def __init__(self):
+        self.files = {}
+        self._public_keys = {}
+        self._hashes = {}
+
+    def file(self, name, description):
+        self.files[name] = {"file": name, "description": description, "groups": []}
+        return name
+
+    def group(self, file, name, operation, description):
+        group = {"name": name, "operation": operation, "description": description, "cases": []}
+        self.files[file]["groups"].append(group)
+
+        def add(description, inputs, output=None, reason=None, reference_only=None):
+            assert (output is None) != (reason is None) and (reason is None or reason in REASONS), description
+            case = {"id": f"{file}/{name}/{len(group['cases']):02d}", "description": description, "input": inputs}
+            if reason is None:
+                case["output"] = output
+            else:
+                case["valid"] = False
+                case["reason"] = reason
+            if reference_only is not None:
+                case["reference_only"] = reference_only
+            group["cases"].append(case)
+        return add
+
+    # The same key and the same mapped message are asked for many times
+    def public_key(self, secret):
+        if secret not in self._public_keys:
+            self._public_keys[secret] = public_key(secret)
+        return self._public_keys[secret]
+
+    def hashed(self, message, dst=SIG_DST):
+        if (message, dst) not in self._hashes:
+            self._hashes[(message, dst)] = hash_to_g1(message, dst)
+        return self._hashes[(message, dst)]
+
+    def sign(self, secret, message, dst=SIG_DST):
+        return E1.mul(self.hashed(message, dst), secret)
+
+    def prove(self, secret, context=b""):
+        return E1.mul(self.hashed(encode(self.public_key(secret), 256) + context, POP_DST), secret)
+
+
+def vector_suite():
+    suite = Suite()
+
+    def g1(point):
+        return encode(point, 64).hex()
+
+    def g2(point):
+        return encode(point, 256).hex()
+
+    def fp(a):
+        return f"{a:0128x}"
+
+    def scalar(a):
+        return a.to_bytes(52, "big").hex()
+
+    def fp4(a):
+        return [fp(c) for c in flatten(a)]
+
+    def test_message(label):
+        return hashlib.sha256(b"dash bls24 test message " + label).digest()
+
+    def verify_case(add, description, public, message, signature):
+        """A case of verification by the encodings, with what a verifier answers"""
+        inputs = {"public_key": public.hex(), "message": message.hex(), "signature": signature.hex()}
+        reason = refusal(public, 256) or refusal(signature, 64)
+        if reason is None and (decode(public, 256) is None or decode(signature, 64) is None):
+            reason = "is_infinity"
+        if reason is None and not verify(decode(public, 256), message, decode(signature, 64)):
+            reason = "not_verified"
+        if reason is None:
+            add(description, inputs, output={"verified": True})
+        else:
+            add(description, inputs, reason=reason)
+        return reason is None
+
+    secrets = list(TEST_SECRETS)
+    messages = [test_message(b"%d" % i) for i in range(len(secrets))]
+    infinity_g1, infinity_g2 = encode(None, 64), encode(None, 256)
+
+    # ---- curve.json ----
+    name = suite.file("curve", "The curve by its seed and what follows from it, and the two generators by value. No standard "
+                               "fixes generators for this curve: an implementation takes them from here.")
+    add = suite.group(name, "constants", "constant",
+                      "A constant by its name. Numbers are big-endian hex: of 64 bytes for an element of F_p, of 52 for a number "
+                      "modulo r. F_p2 = F_p[u]/(u^2 + 1), F_p4 = F_p2[v]/(v^2 - (1 + u)); an element (c0 + c1*u) + (c2 + c3*u)*v "
+                      "of F_p4 is the list [c0, c1, c2, c3]. E: y^2 = x^3 + 1 over F_p, and the twist E': y^2 = x^3 + b' over F_p4.")
+    add("the seed x of the curve, which is negative: its absolute value", {"name": "x"}, output={"negative": X < 0, "magnitude": f"{abs(X):016x}"})
+    add("the field modulus p = (x - 1)^2 * r / 3 + x", {"name": "p"}, output={"value": fp(P)})
+    add("the group order r = x^8 - x^4 + 1", {"name": "r"}, output={"value": scalar(R)})
+    add("the cofactor of G1 in E(F_p), (x - 1)^2 / 3", {"name": "h"}, output={"value": f"{(X - 1)**2 // 3:026x}"})
+    add("the factor 1 - x that the message mapping clears the cofactor with", {"name": "h_eff"}, output={"value": f"{H_EFF:016x}"})
+    add("b' of the twist", {"name": "twist_b"}, output={"value": fp4(TWIST_B)})
+    add("the generator of G1: its coordinates and its encoding", {"name": "g1_generator"},
+        output={"x": fp(G1_GENERATOR[0]), "y": fp(G1_GENERATOR[1]), "encoded": g1(G1_GENERATOR)})
+    add("the generator of G2, a point of the twist: its coordinates and its encoding", {"name": "g2_generator"},
+        output={"x": fp4(G2_GENERATOR[0]), "y": fp4(G2_GENERATOR[1]), "encoded": g2(G2_GENERATOR)})
+    add = suite.group(name, "g1_order", "g1_weighted_sum", "The generator of G1 times r and times r - 1")
+    assert E1.mul(G1_GENERATOR, R) is None
+    add("r times the generator is the point at infinity", {"points": [g1(G1_GENERATOR)], "factors": [scalar(R)]}, output={"point": infinity_g1.hex()})
+    add("r - 1 times the generator is its negative", {"points": [g1(G1_GENERATOR)], "factors": [scalar(R - 1)]},
+        output={"point": g1(E1.mul(G1_GENERATOR, R - 1))})
+    add = suite.group(name, "g2_order", "g2_weighted_sum", "The generator of G2 times r and times r - 1")
+    assert E2.mul(G2_GENERATOR, R) is None
+    add("r times the generator is the point at infinity", {"points": [g2(G2_GENERATOR)], "factors": [scalar(R)]}, output={"point": infinity_g2.hex()})
+    add("r - 1 times the generator is its negative", {"points": [g2(G2_GENERATOR)], "factors": [scalar(R - 1)]},
+        output={"point": g2(suite.public_key(R - 1))})
+
+    # ---- encoding.json ----
+    name = suite.file("encoding", "Encodings of points and of secret keys: what decodes, and everything a decoder has to refuse "
+                                  "with the reason. A point is its abscissa, big-endian, with three flags in the highest bits "
+                                  "of the first byte: 0x80 always, 0x40 for the point at infinity, 0x20 for the larger ordinate.")
+    signature, public = suite.sign(secrets[3], messages[3]), suite.public_key(secrets[3])
+    g1_valid, g2_valid = encode(signature, 64), encode(public, 256)
+    p_bytes = P.to_bytes(64, "big")
+
+    def flagged(encoding, flags):
+        return bytes([(encoding[0] & 0x1f) | flags]) + encoding[1:]
+
+    def first_x(curve, size, wanted):
+        f = curve.f
+        for k in range(1, 1000):
+            x = k if size == 64 else ((k, 0), (0, 0))
+            y = field_sqrt(f, f.add(f.mul(f.mul(x, x), x), curve.b))
+            if y is None and wanted == "no point":
+                return bytes([0x80]) + bytes(62) + bytes([k]) + bytes(size - 64)
+            if y is not None and wanted == "outside" and curve.mul((x, y), R) is not None:
+                return encode((x, y), size)
+        raise AssertionError
+
+    def decode_case(add, size, description, encoding):
+        reason = refusal(encoding, size)
+        if reason is None:
+            add(description, {"encoding": encoding.hex()}, output={"infinity": decode(encoding, size) is None})
+        else:
+            try:
+                decode(encoding, size)
+                raise AssertionError(description)
+            except ValueError:
+                pass
+            add(description, {"encoding": encoding.hex()}, reason=reason)
+        return reason
+
+    for group, size, valid, generator in (("g1", 64, g1_valid, G1_GENERATOR), ("g2", 256, g2_valid, G2_GENERATOR)):
+        curve = E1 if size == 64 else E2
+        point = decode(valid, size)
+        other_root = encode((point[0], curve.f.neg(point[1])), size)
+        add = suite.group(name, f"{group}_decode", f"{group}_check",
+                          "Whether the bytes are the encoding of a point of the group, the point at infinity included")
+        assert decode_case(add, size, "the generator", encode(generator, size)) is None
+        assert decode_case(add, size, "a point of the group", valid) is None
+        assert decode_case(add, size, "the same abscissa with the other ordinate", other_root) is None
+        assert decode_case(add, size, "the point at infinity", encode(None, size)) is None
+        assert decode_case(add, size, "all bytes zero", bytes(size)) == "not_compressed"
+        assert decode_case(add, size, "one byte short", valid[:-1]) == "wrong_size"
+        assert decode_case(add, size, "one byte long", valid + b"\x00") == "wrong_size"
+        assert decode_case(add, size, "the point at infinity with a bit of the abscissa", bytes([0xc0]) + bytes(size - 2) + bytes([1])) == "infinity_not_zero"
+        for position in range(size // 64):
+            def with_coordinate(coordinate, position=position):
+                return flagged(valid[:64 * position] + coordinate + valid[64 * (position + 1):], valid[0] & 0xe0)
+            label = "the abscissa" if size == 64 else f"the coordinate c{position}"
+            assert decode_case(add, size, f"{label} is p", with_coordinate(p_bytes)) == "coordinate_not_below_p"
+            assert decode_case(add, size, f"{label} is p + 1", with_coordinate((P + 1).to_bytes(64, "big"))) == "coordinate_not_below_p"
+            assert decode_case(add, size, f"{label} is 2^509 - 1", with_coordinate(((1 << 509) - 1).to_bytes(64, "big"))) == "coordinate_not_below_p"
+            if position:
+                # Only the first coordinate has flags: these bits are bits of the number
+                assert decode_case(add, size, f"{label} has its highest bit set", with_coordinate(bytes([valid[64 * position] | 0x80]) + valid[64 * position + 1:64 * (position + 1)])) == "coordinate_not_below_p"
+        assert decode_case(add, size, "no point of the curve has this abscissa", first_x(curve, size, "no point")) == "not_on_curve"
+        assert decode_case(add, size, "a point of the curve outside the group", first_x(curve, size, "outside")) == "not_in_subgroup"
+        if size == 64:
+            order_two = (P - 1).to_bytes(64, "big")
+        else:
+            root = fp4_cube_root(FP4.neg(TWIST_B))
+            order_two = None if root is None else b"".join(c.to_bytes(64, "big") for c in flatten(root))
+        if order_two is not None:
+            assert decode_case(add, size, "a point with the ordinate zero, which has order two", flagged(order_two, 0x80)) == "not_in_subgroup"
+            assert decode_case(add, size, "the same with the sign bit", flagged(order_two, 0xa0)) == "not_in_subgroup"
+
+        add = suite.group(name, f"{group}_flags", f"{group}_check",
+                          "Every combination of the three flag bits, on the abscissa of a point of the group and on an abscissa of zero")
+        for body_label, body in (("the abscissa of a point of the group", valid), ("an abscissa of zero", bytes(size))):
+            for flags in range(8):
+                decode_case(add, size, f"flags {flags:03b} ({flags << 5:#04x}) on {body_label}", flagged(body, flags << 5))
+
+    add = suite.group(name, "g2_sign_of_ordinate", "g2_sign_of_ordinate",
+                      "Which ordinate the sign bit selects when the highest coordinates of the ordinate are zero: the highest "
+                      "coordinate that is not zero decides, and it is the larger one when it is above (p - 1) / 2. The points are "
+                      "on the twist and outside the group, so that no decoder of keys accepts them; each is given with its sum "
+                      "with the generator of G2, which shows the ordinate that was taken.")
+    for shape in ((1, 0, 0, 0), (1, 1, 0, 0), (1, 1, 1, 0)):
+        found = 0
+        for k in range(2, 400):
+            if found == 2:
+                break
+            coordinates = [(k + 17 * i) * used for i, used in enumerate(shape)]
+            y = ((coordinates[0], coordinates[1]), (coordinates[2], coordinates[3]))
+            x = fp4_cube_root(FP4.sub(FP4.mul(y, y), TWIST_B))
+            if x is None:
+                continue
+            if found == 1:
+                y = FP4.neg(y)
+            point = (x, y)
+            assert E2.on_curve(point) and E2.mul(point, R) is not None
+            encoding = encode(point, 256)
+            assert bool(encoding[0] & 0x20) == (found == 1) and refusal(encoding, 256) == "not_in_subgroup"
+            add(f"an ordinate with {sum(shape)} of its four coordinates not zero, the {'larger' if found else 'smaller'} one",
+                {"encoding": encoding.hex()}, output={"sum_with_generator": g2(E2.add(point, G2_GENERATOR))},
+                reference_only={"y": fp4(y)})
+            found += 1
+        assert found == 2
+
+    add = suite.group(name, "secret_key", "secret_key_check", "A secret key is 52 bytes: a number above zero and below the group order")
+    for description, data in (("one", (1).to_bytes(52, "big")), ("two", (2).to_bytes(52, "big")), ("the group order less one", (R - 1).to_bytes(52, "big")),
+                              ("a hashed value", secrets[3].to_bytes(52, "big")), ("zero", bytes(52)), ("the group order", R.to_bytes(52, "big")),
+                              ("the group order and one", (R + 1).to_bytes(52, "big")),
+                              ("2^409, the first number of more bits than the order", (1 << 409).to_bytes(52, "big")),
+                              ("all bits set", bytes([0xff] * 52)), ("51 bytes", (1).to_bytes(51, "big")), ("53 bytes", (1).to_bytes(53, "big"))):
+        reason = secret_refusal(data)
+        if reason is None:
+            add(description, {"secret": data.hex()}, output={})
+        else:
+            add(description, {"secret": data.hex()}, reason=reason)
+
+    # ---- hash_to_curve.json ----
+    name = suite.file("hash_to_curve", "A message as a point of G1: hash_to_curve of RFC 9380 with expand_message_xmd over SHA-384, "
+                                       "two field elements of L = 88 bytes each, the Shallue-van de Woestijne map with Z = 2 and "
+                                       "the cofactor cleared by 1 - x. RFC 9380 has no suite for this curve.")
+    assert L == 88 and Z == 2
+    for group, dst in (("signatures", SIG_DST), ("proofs_of_possession", POP_DST)):
+        add = suite.group(name, group, "hash_to_g1", f"Under the tag {dst.decode()}. The output is expand_message_xmd's bytes, the two "
+                          "field elements, and the point by its coordinates and its encoding; reference_only has the two mapped "
+                          "points q0 and q1 and their sum, before the cofactor is cleared.")
+        for description, msg in (("the empty message", b""), ("abc", b"abc"), ("the bytes 0 to 31", bytes(range(32))),
+                                 ("32 bytes of 0xff", b"\xff" * 32), ("200 bytes of a", b"a" * 200)):
+            uniform = expand_message_xmd(msg, dst, 2 * L)
+            u0, u1 = (int.from_bytes(part, "big") % P for part in (uniform[:L], uniform[L:]))
+            q0, q1 = map_to_curve_svdw(u0), map_to_curve_svdw(u1)
+            both = E1.add(q0, q1)
+            point = E1.mul(both, H_EFF)
+            assert point == suite.hashed(msg, dst)
+            add(description, {"dst": dst.hex(), "message": msg.hex()},
+                output={"uniform_bytes": uniform.hex(), "u0": fp(u0), "u1": fp(u1), "x": fp(point[0]), "y": fp(point[1]), "point": g1(point)},
+                reference_only={"q0": {"x": fp(q0[0]), "y": fp(q0[1])}, "q1": {"x": fp(q1[0]), "y": fp(q1[1])},
+                                "sum": {"x": fp(both[0]), "y": fp(both[1])}})
+
+    # ---- keys.json ----
+    name = suite.file("keys", "Secret keys to public keys, and sums of secret keys. No derivation of a secret key from a seed "
+                              "is defined yet: a secret key is 52 random bytes drawn again until they are a number in [1, r - 1].")
+    add = suite.group(name, "public_key", "secret_key_public_key", "The public key of a secret key: the generator of G2 times it")
+    for description, secret in (("one: the generator", secrets[0]), ("two", secrets[1]), ("the group order less one: the generator's negative", secrets[2]),
+                                ("SHA-512(\"dash bls24 test secret\") mod r", secrets[3])):
+        add(description, {"secret": scalar(secret)}, output={"public_key": g2(suite.public_key(secret))})
+    add("zero is no secret key", {"secret": scalar(0)}, reason="secret_zero")
+    add("the group order is no secret key", {"secret": scalar(R)}, reason="secret_not_below_r")
+    add = suite.group(name, "sum", "secret_key_add", "a + b modulo the group order. The inputs need not be below the group order.")
+    all_ones = (1 << 416) - 1
+    for description, a, b in (("two secret keys", secrets[1], secrets[3]), ("(r - 1) + 2", R - 1, 2), ("a key and its negative", secrets[3], R - secrets[3]),
+                              ("(2^416 - 1) + 0", all_ones, 0), ("(2^416 - 1) + (2^416 - 1)", all_ones, all_ones)):
+        add(description, {"a": scalar(a), "b": scalar(b)}, output={"sum": scalar((a + b) % R)})
+
+    # ---- signatures.json ----
+    name = suite.file("signatures", "Signatures and proofs of possession. The message of a signature is 32 bytes, a hash in the order "
+                                    "its bytes are serialised. A signature is the message's point times the secret key; it verifies when "
+                                    "e(signature, g2) = e(H(message), public key). Neither a key nor a signature may be the point at infinity.")
+    add = suite.group(name, "sign", "secret_key_sign", "The signature of a message under the tag of signatures")
+    for i, (secret, message) in enumerate(zip(secrets, messages)):
+        add(f"the test secret {i} over SHA-256(\"dash bls24 test message {i}\")", {"secret": scalar(secret), "message": message.hex()},
+            output={"signature": g1(suite.sign(secret, message))})
+    add("zero is no secret key", {"secret": scalar(0), "message": messages[0].hex()}, reason="secret_zero")
+    add = suite.group(name, "verify", "verify", "A public key, a message and a signature, and whether a verifier accepts")
+    for i, (secret, message) in enumerate(zip(secrets, messages)):
+        assert verify_case(add, f"the signature of the test secret {i} over its message", encode(suite.public_key(secret), 256), message,
+                           encode(suite.sign(secret, message), 64))
+    secret, message = secrets[3], messages[3]
+    negated = (signature[0], -signature[1] % P)
+    for description, pk, msg, sig in (
+            ("the message reversed", g2_valid, message[::-1], g1_valid),
+            ("under the public key of another secret", encode(suite.public_key(secrets[1]), 256), message, g1_valid),
+            ("the signature with the other ordinate", g2_valid, message, encode(negated, 64)),
+            ("the signature of another secret over the message", g2_valid, message, encode(suite.sign(secrets[1], message), 64)),
+            ("a signature made under the tag of proofs of possession", g2_valid, message, encode(suite.sign(secret, message, POP_DST), 64)),
+            ("the point at infinity as the public key", infinity_g2, message, g1_valid),
+            ("the point at infinity as the signature", g2_valid, message, infinity_g1),
+            ("the point at infinity as both", infinity_g2, message, infinity_g1),
+            ("a public key outside the group", first_x(E2, 256, "outside"), message, g1_valid),
+            ("a signature outside the group", g2_valid, message, first_x(E1, 64, "outside")),
+            ("a signature whose compression bit is clear", g2_valid, message, flagged(g1_valid, g1_valid[0] & 0x60))):
+        assert not verify_case(add, description, pk, msg, sig)
+
+    context = bytes(range(0x40, 0x60)) + bytes(range(0x80, 0xa0))
+    other_context = bytes(range(0x41, 0x61)) + bytes(range(0x80, 0xa0))
+    add = suite.group(name, "prove_possession", "secret_key_prove_possession",
+                      "The proof of possession of a secret key for a context: the signature, under the tag of proofs, of the "
+                      "256-byte encoding of the secret's own public key followed by the context")
+    for i, secret_i in enumerate(secrets):
+        add(f"the test secret {i}, empty context", {"secret": scalar(secret_i), "context": ""}, output={"proof": g1(suite.prove(secret_i))})
+    for i in (1, 3):
+        add(f"the test secret {i}, a context of 64 bytes", {"secret": scalar(secrets[i]), "context": context.hex()},
+            output={"proof": g1(suite.prove(secrets[i], context))})
+    add = suite.group(name, "verify_possession", "verify_possession", "A public key, a context and a proof, and whether a verifier accepts")
+    proof = suite.prove(secret, context)
+
+    def possession_case(description, pk, ctx, pop):
+        inputs = {"public_key": pk.hex(), "context": ctx.hex(), "proof": pop.hex()}
+        reason = refusal(pk, 256) or refusal(pop, 64)
+        if reason is None and (decode(pk, 256) is None or decode(pop, 64) is None):
+            reason = "is_infinity"
+        if reason is None and not verify_possession(decode(pk, 256), decode(pop, 64), ctx):
+            reason = "not_verified"
+        if reason is None:
+            add(description, inputs, output={"verified": True})
+        else:
+            add(description, inputs, reason=reason)
+        return reason is None
+
+    assert possession_case("the proof of the key for the context", g2_valid, context, encode(proof, 64))
+    assert possession_case("the proof of the key for the empty context", g2_valid, b"", encode(suite.prove(secret), 64))
+    as_signature = suite.sign(secret, hashlib.sha256(g2_valid + context).digest())
+    for description, pk, ctx, pop in (
+            ("a context that differs in the first byte", g2_valid, other_context, encode(proof, 64)),
+            ("the proof of another secret for the context, offered for the key", g2_valid, context, encode(suite.prove(secrets[1], context), 64)),
+            ("the proof for the empty context, offered for the context", g2_valid, context, encode(suite.prove(secret), 64)),
+            ("a signature of the key over SHA-256 of what a proof signs, under the tag of signatures", g2_valid, context, encode(as_signature, 64)),
+            ("the proof with the other ordinate", g2_valid, context, encode((proof[0], -proof[1] % P), 64)),
+            ("the point at infinity as the key", infinity_g2, context, encode(proof, 64)),
+            ("the point at infinity as the proof", g2_valid, context, infinity_g1)):
+        assert not possession_case(description, pk, ctx, pop)
+    add = suite.group(name, "proof_is_no_signature", "verify", "A proof of possession offered as a signature of the hash of what it signs")
+    assert not verify_case(add, "the proof for the context as a signature over SHA-256(encoding of the key, context)", g2_valid,
+                           hashlib.sha256(g2_valid + context).digest(), encode(proof, 64))
+
+    # ---- aggregation.json ----
+    name = suite.file("aggregation", "Sums of keys and of signatures. The aggregate of this curve is the plain sum: signatures of one "
+                                     "message sum to a signature that verifies under the sum of their keys, which is sound only where "
+                                     "every key was registered with a proof of possession. The aggregate with factors that quorums on "
+                                     "BLS12-381 use does not exist on this curve, and is refused.")
+    aggregate_message = test_message(b"aggregate")
+    order = (3, 0, 2, 1)
+    keys = [suite.public_key(secrets[i]) for i in order]
+    signatures = [suite.sign(secrets[i], aggregate_message) for i in order]
+    keys_hex, signatures_hex = [g2(k) for k in keys], [g1(s) for s in signatures]
+    add_keys = suite.group(name, "public_keys", "aggregate_public_keys", "The sum of public keys. A key given twice counts twice.")
+    add_sigs = suite.group(name, "signatures", "aggregate_signatures", "The sum of signatures")
+    add_verify = suite.group(name, "verify", "verify", "An aggregate signature under an aggregate key")
+
+    def aggregate_case(description, some_keys, some_signatures):
+        key, sig = aggregate_members(some_keys, some_signatures)
+        for add_one, encoder, points, total, field in ((add_keys, g2, some_keys, key, "public_keys"), (add_sigs, g1, some_signatures, sig, "signatures")):
+            if total is None:
+                add_one(description, {field: [encoder(point) for point in points]}, reason="is_infinity")
+            else:
+                add_one(description, {field: [encoder(point) for point in points]}, output={field[:-1]: encoder(total)})
+        return key, sig
+
+    three_key, three_signature = aggregate_case("three keys over one message", keys[:3], signatures[:3])
+    assert verify_case(add_verify, "three signatures of one message under the sum of the three keys", encode(three_key, 256), aggregate_message, encode(three_signature, 64))
+    four_key, four_signature = aggregate_case("four keys over one message", keys, signatures)
+    assert verify_case(add_verify, "four signatures of one message under the sum of the four keys", encode(four_key, 256), aggregate_message, encode(four_signature, 64))
+    assert not verify_case(add_verify, "the same under the sum of the first three keys", encode(three_key, 256), aggregate_message, encode(four_signature, 64))
+    assert not verify_case(add_verify, "the same over another message", encode(four_key, 256), messages[3], encode(four_signature, 64))
+    repeated_key, repeated_signature = aggregate_case("a key given twice, and its signature twice", [keys[0], keys[1], keys[0]],
+                                                      [signatures[0], signatures[1], signatures[0]])
+    assert verify_case(add_verify, "a key that is given twice counts twice, and so does its signature", encode(repeated_key, 256), aggregate_message, encode(repeated_signature, 64))
+    assert not verify_case(add_verify, "the sum with a key twice, under the signatures of each key once", encode(repeated_key, 256), aggregate_message,
+                           encode(aggregate_members(keys[:2], signatures[:2])[1], 64))
+    negative = R - secrets[3]
+    pair_keys = [suite.public_key(secrets[3]), suite.public_key(negative)]
+    pair_signatures = [suite.sign(secrets[3], aggregate_message), suite.sign(negative, aggregate_message)]
+    assert aggregate_case("a key and its negative: the sum is the point at infinity", pair_keys, pair_signatures) == (None, None)
+    assert not verify_case(add_verify, "the point at infinity as the sum of a key and its negative, with the sum of their signatures",
+                           infinity_g2, aggregate_message, infinity_g1)
+    third_key, third_signature = aggregate_case("a key, its negative and a third key: the sum is the third", pair_keys + [keys[1]],
+                                                pair_signatures + [signatures[1]])
+    assert (third_key, third_signature) == (keys[1], signatures[1])
+    weighted_key, weighted_signature = aggregate_secure(keys, signatures)
+    assert not verify_case(add_verify, "the aggregate with the factors of BLS12-381's quorums, under the plain sum of the keys",
+                           encode(four_key, 256), aggregate_message, encode(weighted_signature, 64))
+    assert not verify_case(add_verify, "the plain sum of the signatures under the aggregate key with those factors",
+                           encode(weighted_key, 256), aggregate_message, encode(four_signature, 64))
+
+    add = suite.group(name, "distinct_messages", "verify_aggregated",
+                      "One signature for several keys that each signed its own message: e(signature, g2) = prod e(H(message_i), key_i). "
+                      "The messages must all be different.")
+    distinct_keys = [suite.public_key(s) for s in secrets[1:]]
+    distinct_messages = messages[1:]
+    distinct_signature = None
+    for secret_i, message_i in zip(secrets[1:], distinct_messages):
+        distinct_signature = E1.add(distinct_signature, suite.sign(secret_i, message_i))
+
+    def distinct_case(description, some_keys, some_messages, sig):
+        inputs = {"public_keys": [g2(k) for k in some_keys], "messages": [m.hex() for m in some_messages], "signature": g1(sig)}
+        if len(set(some_messages)) != len(some_messages):
+            add(description, inputs, reason="message_repeated")
+            return False
+        pairs = [(G2_GENERATOR, sig)]
+        for key, message_i in zip(some_keys, some_messages):
+            hashed = suite.hashed(message_i)
+            pairs.append((key, (hashed[0], -hashed[1] % P)))
+        if pairing_product_is_one(pairs):
+            add(description, inputs, output={"verified": True})
+            return True
+        add(description, inputs, reason="not_verified")
+        return False
+
+    assert distinct_case("three keys, each over its own message", distinct_keys, distinct_messages, distinct_signature)
+    assert not distinct_case("the same with two messages exchanged", distinct_keys, [distinct_messages[1], distinct_messages[0], distinct_messages[2]], distinct_signature)
+    assert not distinct_case("a message given twice", distinct_keys, [distinct_messages[0], distinct_messages[0], distinct_messages[2]], distinct_signature)
+
+    def factors_from(label, count, size):
+        return [int.from_bytes(hashlib.sha512(b"dash bls24 test factor %s %d" % (label, i)).digest()[:size], "big") for i in range(count)]
+
+    add = suite.group(name, "g1_weighted_sum", "g1_weighted_sum", "The sum of points of G1, each times its factor: a number of 52 bytes that need not be below the group order")
+    points = signatures[:3]
+    for description, factors in (("factors of 256 bits", factors_from(b"g1", 3, 32)), ("factors of 52 bytes, above the group order as often as not", factors_from(b"g1 wide", 3, 52)),
+                                 ("the factors zero, one and the group order", [0, 1, R])):
+        total = None
+        for point, factor in zip(points, factors):
+            total = E1.add(total, E1.mul(point, factor) if factor else None)
+        add(description, {"points": [g1(point) for point in points], "factors": [scalar(f) for f in factors]}, output={"point": g1(total)})
+    add = suite.group(name, "g2_weighted_sum", "g2_weighted_sum", "The same in G2, for three points and for twelve")
+    for description, points, factors in (("three points, factors of 256 bits", keys[:3], factors_from(b"g2", 3, 32)),
+                                         ("twelve points, factors of 52 bytes", [keys[i % 4] for i in range(12)], factors_from(b"g2 wide", 12, 52)),
+                                         ("a point, the point at infinity and a point, with the factors one, one and zero", [keys[0], None, keys[1]], [1, 1, 0])):
+        total = None
+        for point, factor in zip(points, factors):
+            total = E2.add(total, E2.mul(point, factor) if factor and point is not None else None)
+        add(description, {"points": [g2(point) for point in points], "factors": [scalar(f) for f in factors]}, output={"point": g2(total)})
+
+    # ---- threshold.json ----
+    name = suite.file("threshold", "Shares of a secret key by a polynomial, and the recovery of a signature from signature shares. The id "
+                                   "of a member is 32 bytes, read big-endian as a number, which is below the group order and is not "
+                                   "reduced. A member's secret share is the polynomial at its id; the id zero has none.")
+    message = messages[3]
+
+    def threshold_groups(label, coefficients, ids, recover_subsets, what):
+        vvec = [suite.public_key(c) for c in coefficients]
+        vvec_hex = [g2(c) for c in vvec]
+        shares = [secret_share(coefficients, member_id) for member_id in ids]
+        add = suite.group(name, f"{label}_secret_key_share", "secret_key_share", f"{what}: each member's secret share from the coefficients, lowest first")
+        for i, (member_id, share) in enumerate(zip(ids, shares)):
+            add(f"member {i}", {"coefficients": [scalar(c) for c in coefficients], "id": member_id.hex()}, output={"share": scalar(share)},
+                reference_only={"id_as_number": scalar(id_scalar(member_id))})
+        add("the id zero has no share", {"coefficients": [scalar(c) for c in coefficients], "id": bytes(32).hex()}, reason="id_zero")
+        add = suite.group(name, f"{label}_public_key_share", "public_key_share",
+                          f"{what}: each member's public key share from the verification vector, which is the public keys of the coefficients")
+        for i, (member_id, share) in enumerate(zip(ids, shares)):
+            add(f"member {i}", {"verification_vector": vvec_hex, "id": member_id.hex()}, output={"public_key": g2(suite.public_key(share))})
+        add("the id zero has no share", {"verification_vector": vvec_hex, "id": bytes(32).hex()}, reason="id_zero")
+        add = suite.group(name, f"{label}_secret_key_share_verify", "secret_key_share_verify",
+                          f"{what}: whether a secret share is the one the verification vector commits to for the member")
+        for i, (member_id, share) in enumerate(zip(ids, shares)):
+            add(f"member {i} and its share", {"share": scalar(share), "verification_vector": vvec_hex, "id": member_id.hex()}, output={"verified": True})
+        add("member 0 with the share of member 1", {"share": scalar(shares[1]), "verification_vector": vvec_hex, "id": ids[0].hex()}, reason="not_verified")
+        add("the id zero", {"share": scalar(shares[0]), "verification_vector": vvec_hex, "id": bytes(32).hex()}, reason="id_zero")
+        add("zero as the share", {"share": scalar(0), "verification_vector": vvec_hex, "id": ids[0].hex()}, reason="secret_zero")
+        signature_shares = [suite.sign(share, message) for share in shares]
+        add = suite.group(name, f"{label}_signature_share", "secret_key_sign", f"{what}: each member's signature share, the signature of its secret share")
+        for i, (share, signature_share) in enumerate(zip(shares, signature_shares)):
+            add(f"member {i}", {"secret": scalar(share), "message": message.hex()}, output={"signature": g1(signature_share)})
+        add = suite.group(name, f"{label}_recover", "recover_signature",
+                          f"{what}: the signature of the constant coefficient from signature shares, by Lagrange interpolation at zero")
+        recovered = suite.sign(coefficients[0], message)
+        for members in recover_subsets:
+            assert recover([(ids[i], signature_shares[i]) for i in members]) == recovered
+            add(f"from the members {', '.join(map(str, members))}",
+                {"signature_shares": [g1(signature_shares[i]) for i in members], "ids": [ids[i].hex() for i in members]}, output={"signature": g1(recovered)})
+        return vvec, shares, signature_shares, recovered, add
+
+    ids = [bytes(range(32)), bytes([0xff] * 32), hashlib.sha256(b"dash bls24 test id").digest(),
+           hashlib.sha256(b"dash bls24 test id 2").digest(), hashlib.sha256(b"dash bls24 test id 3").digest()]
+    coefficients = secrets[1:]
+    subsets = [(a, b, c) for a in range(5) for b in range(a + 1, 5) for c in range(b + 1, 5)]
+    assert len(subsets) == 10
+    vvec, shares, signature_shares, recovered, add = threshold_groups(
+        "three_of_five", coefficients, ids, subsets + [(4, 0, 3), (0, 1, 2, 3), (0, 1, 2, 3, 4)], "A polynomial of degree two over five members")
+    too_few = recover([(ids[i], signature_shares[i]) for i in (0, 1)])
+    assert too_few != recovered
+    add("from two members, which are too few: another point", {"signature_shares": [g1(signature_shares[i]) for i in (0, 1)], "ids": [ids[i].hex() for i in (0, 1)]},
+        output={"signature": g1(too_few)})
+    wrong = recover([(ids[0], signature_shares[0]), (ids[1], signature_shares[1]), (ids[2], signature_shares[3])])
+    assert wrong != recovered
+    add("from three members, one with the share of another: another point",
+        {"signature_shares": [g1(signature_shares[i]) for i in (0, 1, 3)], "ids": [ids[i].hex() for i in (0, 1, 2)]}, output={"signature": g1(wrong)})
+    add("a share at the id zero", {"signature_shares": [g1(signature_shares[i]) for i in (2, 0, 1)], "ids": [bytes(32).hex(), ids[0].hex(), ids[1].hex()]}, reason="id_zero")
+    add("two shares at one id", {"signature_shares": [g1(signature_shares[i]) for i in (0, 1, 0)], "ids": [ids[i].hex() for i in (0, 1, 0)]}, reason="id_repeated")
+    add("the point at infinity as a share", {"signature_shares": [g1(signature_shares[0]), infinity_g1.hex(), g1(signature_shares[2])], "ids": [ids[i].hex() for i in (0, 1, 2)]},
+        reason="is_infinity")
+    add = suite.group(name, "three_of_five_verify", "verify", "What was recovered, under the public key of the constant coefficient")
+    quorum_key = encode(vvec[0], 256)
+    assert verify_case(add, "the recovered signature", quorum_key, message, encode(recovered, 64))
+    assert not verify_case(add, "what two members give", quorum_key, message, encode(too_few, 64))
+    assert not verify_case(add, "what three members give when one share is another member's", quorum_key, message, encode(wrong, 64))
+    assert verify_case(add, "the signature share of member 0 under its public key share", encode(suite.public_key(shares[0]), 256), message, encode(signature_shares[0], 64))
+
+    high_ids = [bytes([0xff] * 32), bytes([0x80]) + bytes(30) + bytes([1]), bytes([0xfe]) + hashlib.sha256(b"dash bls24 test id high").digest()[1:]]
+    high_vvec, _, _, high_recovered, _ = threshold_groups("two_of_three", secrets[2:], high_ids, [(0, 1), (0, 2), (1, 2), (0, 1, 2)],
+                                                          "A polynomial of degree one over three members whose ids have their highest bits set")
+    add = suite.group(name, "two_of_three_verify", "verify", "What was recovered, under the public key of the constant coefficient")
+    assert verify_case(add, "the recovered signature", encode(high_vvec[0], 256), message, encode(high_recovered, 64))
+
+    add = suite.group(name, "revealed_shares", "revealed_shares_verify",
+                      "The check of shares that a dealer has revealed against the verification vector, as one equation: with a weight "
+                      "w_i for each share s_i at the id x_i, sum_j (sum_i w_i x_i^j) C_j - (sum_i w_i s_i) g2 is the point at infinity. "
+                      "The output has the factors of the points C_j, lowest first, and then the factor of the generator of G2. The "
+                      "weights are random in use; here they are fixed.")
+    weights = factors_from(b"weight", 5, 16)
+
+    def revealed_case(description, some_ids, some_shares, some_weights):
+        factors = [sum(w * pow(id_scalar(x), j, R) for w, x in zip(some_weights, some_ids)) % R for j in range(len(vvec))]
+        factors.append(-sum(w * s for w, s in zip(some_weights, some_shares)) % R)
+        total = None
+        for point, factor in zip(vvec + [G2_GENERATOR], factors):
+            total = E2.add(total, E2.mul(point, factor) if factor else None)
+        inputs = {"verification_vector": [g2(c) for c in vvec], "ids": [x.hex() for x in some_ids], "shares": [scalar(s) for s in some_shares],
+                  "weights": [scalar(w) for w in some_weights]}
+        if total is None:
+            add(description, inputs, output={"factors": [scalar(f) for f in factors], "verified": True})
+        else:
+            add(description, inputs, reason="not_verified", reference_only={"factors": [scalar(f) for f in factors]})
+        return total is None
+
+    assert revealed_case("the five shares of the polynomial of degree two", ids, shares, weights)
+    assert revealed_case("one share with the weight one", ids[:1], shares[:1], [1])
+    assert not revealed_case("the five shares with two of them exchanged", ids, [shares[0], shares[3], shares[2], shares[1], shares[4]], weights)
+    assert not revealed_case("one share that is another member's, with the weight one", ids[:1], shares[1:2], [1])
+    add("a share at the id zero", {"verification_vector": [g2(c) for c in vvec], "ids": [bytes(32).hex()], "shares": [scalar(shares[0])], "weights": [scalar(1)]},
+        reason="id_zero")
+    add("zero as a share", {"verification_vector": [g2(c) for c in vvec], "ids": [ids[0].hex()], "shares": [scalar(0)], "weights": [scalar(1)]}, reason="secret_zero")
+    return suite.files
+
+
+def write_vector_suite(directory, check):
+    """Writes the files of the suite and MANIFEST.json into the directory, or with `check` fails if they are not
+    there as this script writes them. A file of the directory that the suite does not have is left alone and, if
+    it is JSON, listed in the manifest under other_files with its hash."""
+    import json
+    import os
+    files = {f"{name}.json": json.dumps(content, indent=2) + "\n" for name, content in vector_suite().items()}
+    with open(__file__, "rb") as f:
+        generator_hash = hashlib.sha256(f.read()).hexdigest()
+    manifest = {"suite": SUITE_NAME, "format": SUITE_FORMAT,
+                "generator": "reference/reference.py --vectors", "generator_sha256": generator_hash,
+                "reasons": list(REASONS),
+                "files": {name: {"sha256": hashlib.sha256(text.encode()).hexdigest(),
+                                 "cases": sum(len(group["cases"]) for group in json.loads(text)["groups"])}
+                          for name, text in files.items()},
+                "other_files": {}}
+    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+        if name.endswith(".json") and name not in files and name != "MANIFEST.json":
+            with open(os.path.join(directory, name), "rb") as f:
+                manifest["other_files"][name] = {"sha256": hashlib.sha256(f.read()).hexdigest()}
+    files["MANIFEST.json"] = json.dumps(manifest, indent=2) + "\n"
+    failed = []
+    for name, text in files.items():
+        path = os.path.join(directory, name)
+        if check:
+            try:
+                with open(path, encoding="utf8") as f:
+                    if f.read() != text:
+                        failed.append(name)
+            except FileNotFoundError:
+                failed.append(name)
+        else:
+            os.makedirs(directory, exist_ok=True)
+            with open(path, "w", encoding="utf8") as f:
+                f.write(text)
+    return failed
+
+
 def section_of(text):
     begin = text.index(MARKER_BEGIN) + len(MARKER_BEGIN)
     return begin, text.index(MARKER_END, begin)
@@ -1467,5 +2095,8 @@ if __name__ == "__main__":
             sys.exit(0 if document[begin:end] == written else f"{sys.argv[2]}: the vectors are not those of this script")
         with open(sys.argv[2], "w", encoding="utf8") as f:
             f.write(document[:begin] + written + document[end:])
+    elif len(sys.argv) == 3 and sys.argv[1] in ("--vectors", "--check-vectors"):
+        not_as_written = write_vector_suite(sys.argv[2], sys.argv[1] == "--check-vectors")
+        sys.exit(f"{sys.argv[2]}: not the vectors of this script: {', '.join(not_as_written)}" if not_as_written else 0)
     else:
         sys.exit(__doc__)
