@@ -34,6 +34,7 @@ constexpr uint8_t DB_BEST{'b'};
 constexpr uint8_t DB_BEST_IS_LOCK{'l'};
 constexpr uint8_t DB_PRUNED_BELOW{'p'};
 constexpr uint8_t DB_RULES{'r'};
+constexpr uint8_t DB_FIRST_BLOCK{'f'};
 
 //! Cycles for which Manager::GetInfo() says how many members were seen attesting
 constexpr size_t PARTICIPATION_CYCLES{8};
@@ -152,22 +153,33 @@ void Manager::Start()
     bool was_lock{false};
     {
         LOCK(m_mutex);
+        if (tip != nullptr && tip->nHeight >= 1) m_first_block = tip->GetAncestor(1)->GetBlockHash();
         int32_t best_height{-1};
         CChainLockCert cert;
         CDBWrapper* const db{OpenDb(/*create=*/false)};
         if (db == nullptr) return;
-        // Certificates are loaded as verified. They were, under the rules this database was
-        // written under: under other rules they are not this chain's, and none is taken over.
-        uint256 rules;
-        if (!db->Read(DB_RULES, rules) || rules != CertificateRules(m_chain_id, m_chainman.GetConsensus().pqcl)) {
-            LogPrintf("pqattest::Manager::%s -- the stored certificates were verified under other parameters of the "
-                      "deployment, or by a build that kept no record of them, and are discarded\n",
-                      __func__);
+        const auto discard = [&](const char* why) EXCLUSIVE_LOCKS_REQUIRED(m_mutex) {
+            LogPrintf("pqattest::Manager::Start -- the stored certificates %s, and are discarded\n", why);
             m_db.reset();
             if (!m_options.memory_only) {
                 std::error_code ec;
                 fs::remove_all(m_options.db_path, ec);
             }
+        };
+        // Certificates are loaded as verified. They were, under the rules this database was
+        // written under: under other rules they are not this chain's, and none is taken over.
+        uint256 rules;
+        if (!db->Read(DB_RULES, rules) || rules != CertificateRules(m_chain_id, m_chainman.GetConsensus().pqcl)) {
+            discard("were verified under other parameters of the deployment, or by a build that kept no record of them");
+            return;
+        }
+        // Nor of another chain that has the same first block of all and the same parameters (a
+        // devnet made again under its name, a data directory put together from two): the
+        // certificates say which chain they were stored on by its block at height 1. A node
+        // that has no such block cannot tell, and has no chain for a lock to hold.
+        uint256 stored_on;
+        if (m_first_block.IsNull() || (db->Read(DB_FIRST_BLOCK, stored_on) && stored_on != m_first_block)) {
+            discard("are of another chain than this node's, or this node has no block of its chain yet");
             return;
         }
         if (!db->Read(DB_BEST, best_height) || !db->Read(std::make_pair(DB_CERT, best_height), cert)) return;
@@ -274,6 +286,7 @@ void Manager::WriteCertificate(const CChainLockCert& cert, bool is_lock)
         batch.Write(DB_BEST, cert.nHeight);
         batch.Write(DB_BEST_IS_LOCK, is_lock);
         batch.Write(DB_RULES, CertificateRules(m_chain_id, m_chainman.GetConsensus().pqcl));
+        if (!m_first_block.IsNull()) batch.Write(DB_FIRST_BLOCK, m_first_block);
         if (m_keep_certificates > 0) {
             // Nothing is stored below the first certificate this database gets.
             int32_t pruned_below{cert.nHeight};
@@ -629,7 +642,11 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::UpdatedBlockTip
     m_tip_height = tip->nHeight;
     const bool enforced{pqattest::GetStages(tip, m_chainman).Enforced(tip->nHeight)};
     m_chainlocks.SetCertificatesEnforced(enforced);
-    const CertCPtr best { WITH_LOCK(m_mutex, Prune(tip->nHeight); return m_best_cert) };
+    const CertCPtr best{WITH_LOCK(
+        m_mutex,
+        if (tip->nHeight >= 1) m_first_block = tip->GetAncestor(1)->GetBlockHash();
+        Prune(tip->nHeight);
+        return m_best_cert)};
     if (best) {
         const CBlockIndex* const best_index{LookupBlock(best->blockHash)};
         LOCK(m_mutex);

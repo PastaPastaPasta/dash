@@ -210,6 +210,9 @@ private:
     //! The best certificate before the current one, until it is known whether it was displaced
     CertCPtr m_replaced_lock GUARDED_BY(m_mutex);
     std::atomic<int> m_tip_height{-1};
+    //! The block at height 1 of this node's chain, when it has one. The stored certificates
+    //! say which chain they were stored on by it.
+    uint256 m_first_block GUARDED_BY(m_mutex);
 };
 
 } // namespace pqattest

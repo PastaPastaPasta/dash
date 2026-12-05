@@ -34,6 +34,7 @@ from test_framework.util import (
     assert_greater_than,
     assert_raises_rpc_error,
     force_finish_mnsync,
+    initialize_datadir,
     set_node_times,
 )
 
@@ -250,6 +251,29 @@ class PQCLSporksTest(PQCLTestFramework):
         assert_raises_rpc_error(-32603, "Unable to find any ChainLock", plain.getbestchainlock)
         assert_equal(plain.pqcl("status")["bestCertificate"]["height"], held["height"])
         self.generate(plain, 1, sync_fun=self.no_op)
+
+        self.log.info("Certificates that were stored on another chain are not a node's own")
+        # A chain made again from the same first block of all, as a devnet under its old name,
+        # and a node that is given what was stored on the chain before: once without a block,
+        # once with a chain of its own
+        self.stop_node(plain.index)
+        initialize_datadir(self.options.tmpdir, len(self.nodes), self.chain)
+        self.add_nodes(1, extra_args=[self.extra_args[plain.index]])
+        new = self.nodes[-1]
+        for blocks in (0, 1):
+            (new.datadir_path / self.chain / "pqcl").mkdir(parents=True, exist_ok=True)
+            shutil.copytree(chain_dir / "pqcl" / "certs", new.datadir_path / self.chain / "pqcl" / "certs")
+            self.start_node(new.index)
+            assert_equal(new.getblockcount(), blocks)
+            assert_raises_rpc_error(-32603, "Unable to find any ChainLock", new.getbestchainlock)
+            assert "bestCertificate" not in new.pqcl("status")
+            # Nothing holds it back
+            self.generate(new, 1, sync_fun=self.no_op)
+            assert_equal(new.getblockcount(), blocks + 1)
+            assert not (new.datadir_path / self.chain / "pqcl" / "certs").exists()
+            assert_equal(new.debug_log_path.read_text().count("the stored certificates are of another chain than this node's"),
+                         blocks + 1)
+            self.stop_node(new.index)
 
 
 if __name__ == '__main__':
