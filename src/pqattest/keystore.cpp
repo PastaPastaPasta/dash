@@ -28,7 +28,6 @@ constexpr std::array<uint8_t, 4> JOURNAL_MAGIC{'P', 'Q', 'J', '2'};
 //! SK_SEED || SK_PRF of an XMSS key: what is random in its seed
 constexpr size_t XMSS_SECRET_SEED_SIZE{2 * xmss::HASH_SIZE};
 using keyfile::Checksum;
-using keyfile::JOURNAL_HEADER_SIZE;
 constexpr size_t RECORD_SIZE{keyfile::JOURNAL_RECORD_SIZE};
 constexpr size_t RECORD_BODY_SIZE{RECORD_SIZE - 4};
 

@@ -239,7 +239,7 @@ bool ApplyProUpAttTx(const CTransaction& tx, gsl::not_null<const CBlockIndex*> p
     }
     const auto ignored = [&](const char* why) {
         if (debug_logs) {
-            LogPrintf("%s -- MN %s attestation key update at height %d %s, ignored\n", __func__,
+            LogPrintf("ApplyProUpAttTx -- MN %s attestation key update at height %d %s, ignored\n",
                       opt_ptx->proTxHash.ToString(), pindexPrev->nHeight + 1, why);
         }
         return true;

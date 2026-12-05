@@ -522,6 +522,7 @@ BOOST_AUTO_TEST_CASE(certificate_verification)
 
     for (const Scheme scheme : {Scheme::MLDSA65, Scheme::XMSS}) {
         std::vector<TestKey> keys;
+        keys.reserve(params.size);
         for (int i = 0; i < params.size; ++i)
             keys.push_back(MakeKey(root, scheme, i, /*start_height=*/700));
         const Quorum quorum{MakeQuorum(params, scheme, CYCLE, keys)};
@@ -934,10 +935,9 @@ BOOST_AUTO_TEST_CASE(frozen_attesters_keep_their_seats)
         if (entry->proRegTxHash == protx[2]) BOOST_CHECK(!entry->isValid && entry->attKeys.size() == 1);
     }
     {
-        const auto before{list};
         CDeterministicMNList after{list};
         after.SetBlockHash(TestHash(77));
-        const auto diff{BuildSimplifiedDiff(before, after, false)};
+        const auto diff{BuildSimplifiedDiff(list, after, false)};
         BOOST_CHECK(diff.mnList.empty() && diff.deletedMNs.empty());
     }
 
@@ -2075,6 +2075,7 @@ BOOST_AUTO_TEST_CASE(chain_parameters)
         for (const auto& value : vbparams)
             strings.push_back("-vbparams=" + value);
         std::vector<const char*> argv;
+        argv.reserve(strings.size());
         for (const auto& string : strings)
             argv.push_back(string.c_str());
         std::string error;
