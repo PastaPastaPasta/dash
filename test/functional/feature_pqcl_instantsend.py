@@ -93,10 +93,11 @@ class PQCLInstantSendTest(PQCLTestFramework):
         while self.nodes[0].getblockcount() < height:
             self.mine(min(20, height - self.nodes[0].getblockcount()))
 
-    def conflicting_pair(self):
-        """Two transactions that spend the same coins, neither of them sent anywhere"""
+    def conflicting_pair(self, paid):
+        """Two transactions that spend the same coins, neither of them sent anywhere. The first
+        pays one coin to the wallet of `paid`."""
         node0 = self.nodes[0]
-        first = self.create_raw_tx(node0, node0, 1, 1, 100)["hex"]
+        first = self.create_raw_tx(node0, paid, 1, 1, 100)["hex"]
         second = self.create_raw_tx(node0, node0, 1, 1, 100)["hex"]
         assert_equal({(txin.prevout.hash, txin.prevout.n) for txin in tx_from_hex(first).vin},
                      {(txin.prevout.hash, txin.prevout.n) for txin in tx_from_hex(second).vin})
@@ -153,7 +154,7 @@ class PQCLInstantSendTest(PQCLTestFramework):
 
         # A locked transaction that stays out of blocks (the miner is told to rank it last), and
         # two nodes that hear of neither the transaction nor its lock
-        raw_locked, raw_conflicting = self.conflicting_pair()
+        raw_locked, raw_conflicting = self.conflicting_pair(paid=early)
         locked, conflicting = self.txid(raw_locked), self.txid(raw_conflicting)
         without = [late, last]
         for node in without:
@@ -170,6 +171,12 @@ class PQCLInstantSendTest(PQCLTestFramework):
         self.mine_to(self.off_height - 4)
         below = node0.getbestblockhash()
         assert locked in node0.getrawmempool()
+
+        def wallet_view():
+            balances = early.getbalances()["mine"]
+            return early.gettransaction(locked)["trusted"], balances["trusted"], balances["untrusted_pending"]
+        # The wallet that the locked transaction pays counts on it before it is in a block
+        assert_equal(wallet_view(), (True, 1, 0))
         for node in without:
             assert not self.holds_lock(node, locked)
             assert locked not in node.getrawmempool()
@@ -215,6 +222,16 @@ class PQCLInstantSendTest(PQCLTestFramework):
             info = node.getrawtransaction(locked, True)
             assert not info["instantlock"] and not info["instantlock_internal"]
             assert_raises_rpc_error(-26, "txn-mempool-conflict", node.sendrawtransaction, raw_conflicting)
+        # A payment that a lock held and no block has is one that the block of the height may
+        # spend otherwise. The wallet that it pays counts on it no more than on any payment that
+        # waits for its block, and not after a restart either
+        assert_equal(wallet_view(), (False, 0, 1))
+        self.restart_node(early.index)
+        early.setmocktime(self.mocktime)
+        force_finish_mnsync(early)
+        self.wait_until(lambda: early.getrawmempool() == [locked])
+        assert_equal(wallet_view(), (False, 0, 1))
+        self.connect_nodes(early.index, hub)
         assert locked not in last.getrawmempool()
         self.isolate_node(last.index)
         assert_equal(last.sendrawtransaction(raw_conflicting), conflicting)

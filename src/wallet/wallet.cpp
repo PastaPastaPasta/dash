@@ -4685,11 +4685,8 @@ int CWallet::GetTxDepthInMainChain(const CWalletTx& wtx) const
 bool CWallet::IsTxLockedByInstantSend(const CWalletTx& wtx) const
 {
     AssertLockHeld(cs_wallet);
-    if (wtx.fIsChainlocked) {
-        wtx.fIsInstantSendLocked = false;
-    } else if (!wtx.fIsInstantSendLocked) {
-        wtx.fIsInstantSendLocked = chain().isInstantSendLockedTx(wtx.GetHash());
-    }
+    // Asked each time: a lock that the node held is one it may no longer read
+    wtx.fIsInstantSendLocked = !wtx.fIsChainlocked && chain().isInstantSendLockedTx(wtx.GetHash());
     return wtx.fIsInstantSendLocked;
 }
 
