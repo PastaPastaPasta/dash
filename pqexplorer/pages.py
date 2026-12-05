@@ -257,7 +257,7 @@ def block(ctx, ref):
     head = ui.title_row("Block", ui.number(height), H.span(nav, cls="pager"))
 
     sizes = None
-    if row["strippedsize"] is not None:
+    if row["strippedsize"] is not None and row["strippedsize"] != row["size"]:
         sizes = ui.split_bar([("Without witnesses", row["strippedsize"], "base"), ("Witnesses", row["size"] - row["strippedsize"], "witness")])
     summary = ui.card(None, ui.kv([
         ("Hash", ui.ident(row["hash"], full=True)),
@@ -650,6 +650,20 @@ def masternodes(ctx):
     return 200, ui.page(ctx, "Masternodes", head, H.div(stats, cls="stats"), body, active="/masternodes")
 
 
+def payout_rows(ctx, state):
+    """One payout address, or (a newer form of the masternode's state) a list of them with their shares"""
+    payouts = state.get("payouts")
+    if payouts is None:
+        return [("Payout address", address_link(ctx, state.get("payoutAddress"), 34, 0))]
+    rows = []
+    for payout in payouts:
+        target = address_link(ctx, payout["address"], 34, 0) if payout.get("address") else H.span(payout.get("script", ""), cls="mono wrap")
+        # the node gives the share in hundredths of a percent
+        share = H.span(f" {payout['reward'] / 100:g}% of the owner's payout", cls="muted") if "reward" in payout else None
+        rows.append(("Payout address", join(target, share)))
+    return rows
+
+
 def masternode(ctx, pro_tx_hash):
     if not HEX64.match(pro_tx_hash):
         return not_found(ctx, "Not a masternode", "A masternode is named by the 64 hexadecimal characters of its registration.")
@@ -710,7 +724,7 @@ def masternode(ctx, pro_tx_hash):
         ("PoSe penalty", H.span(state.get("PoSePenalty", 0), cls="num")),
         ("Owner address", address_link(ctx, state.get("ownerAddress"), 34, 0)),
         ("Voting address", address_link(ctx, state.get("votingAddress"), 34, 0)),
-        ("Payout address", address_link(ctx, state.get("payoutAddress"), 34, 0)),
+        *payout_rows(ctx, state),
         ("Operator payout address", address_link(ctx, state["operatorPayoutAddress"], 34, 0)) if state.get("operatorPayoutAddress") else None,
         ("Operator reward", H.span(f"{mn['operatorReward']}%", cls="num")) if mn.get("operatorReward") else None,
     ])))

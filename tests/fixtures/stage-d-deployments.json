@@ -1,0 +1,634 @@
+{
+ "source": "RPC samples of the combined-branch lane's regtest run of the post-quantum outputs activated by options on a running network (stage D), image dashpay/dashd:24.1.0-devpr8310.6e96d22a-nonguix",
+ "answers": {
+  "getdeploymentinfo before the option": {
+   "hash": "01c5d64167d7df50eb3ba7f5a1ef7a983c6760332800c4fdd2cab52c28d39788",
+   "height": 1107,
+   "deployments": {
+    "bip34": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip66": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip65": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip147": {
+     "type": "buried",
+     "active": true,
+     "height": 0
+    },
+    "csv": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0001": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0003": {
+     "type": "buried",
+     "active": true,
+     "height": 2
+    },
+    "dip0008": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0020": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0024": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "realloc": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "v19": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "v20": {
+     "type": "buried",
+     "active": true,
+     "height": 100
+    },
+    "mn_rr": {
+     "type": "buried",
+     "active": true,
+     "height": 100
+    },
+    "withdrawals": {
+     "type": "buried",
+     "active": true,
+     "height": 600
+    },
+    "v24": {
+     "type": "bip9",
+     "height": 250,
+     "active": true,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 999999999999,
+      "ehf": false,
+      "min_activation_height": 250,
+      "status": "active",
+      "since": 250,
+      "status_next": "active"
+     }
+    },
+    "evo_shares": {
+     "type": "bip9",
+     "active": false,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": true,
+      "min_activation_height": 0,
+      "status": "defined",
+      "since": 0,
+      "status_next": "defined"
+     }
+    },
+    "pqcl": {
+     "type": "buried",
+     "active": true,
+     "height": 808
+    },
+    "bls24": {
+     "type": "bip9",
+     "height": 552,
+     "active": true,
+     "signing_height": 744,
+     "bls24_switch": {
+      "masternodes_valid": 5,
+      "masternodes_registered": 5,
+      "masternodes_taking_part": 5,
+      "masternodes_required": 4,
+      "quorums": {
+       "llmq_test_bls24": {
+        "mined": 2,
+        "needed": 2,
+        "members": 6,
+        "members_valid": 6
+       },
+       "llmq_test_dip0024_bls24": {
+        "mined": 2,
+        "needed": 2,
+        "members": 8,
+        "members_valid": 8
+       }
+      },
+      "ready": true
+     },
+     "dkg_pose": {
+      "llmq_test_bls24": 0,
+      "llmq_test_dip0024_bls24": 0,
+      "llmq_test_platform_bls24": 0
+     },
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": false,
+      "min_activation_height": 0,
+      "status": "active",
+      "since": 552,
+      "status_next": "active"
+     }
+    },
+    "testdummy": {
+     "type": "bip9",
+     "height": 432,
+     "active": true,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": false,
+      "min_activation_height": 0,
+      "status": "active",
+      "since": 432,
+      "status_next": "active"
+     }
+    },
+    "pqmn": {
+     "type": "buried",
+     "height": 480,
+     "active": true,
+     "registration_height": -1,
+     "selection_height": -1,
+     "deadline_height": -1
+    }
+   }
+  },
+  "getdeploymentinfo with the option, before the height": {
+   "hash": "5eac66ac222a8809ddded6aef2a28bb9cf6ebcb21016da8349af575b47d5a2b0",
+   "height": 1169,
+   "deployments": {
+    "bip34": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip66": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip65": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip147": {
+     "type": "buried",
+     "active": true,
+     "height": 0
+    },
+    "csv": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0001": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0003": {
+     "type": "buried",
+     "active": true,
+     "height": 2
+    },
+    "dip0008": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0020": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0024": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "realloc": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "v19": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "v20": {
+     "type": "buried",
+     "active": true,
+     "height": 100
+    },
+    "mn_rr": {
+     "type": "buried",
+     "active": true,
+     "height": 100
+    },
+    "withdrawals": {
+     "type": "buried",
+     "active": true,
+     "height": 600
+    },
+    "v24": {
+     "type": "bip9",
+     "height": 250,
+     "active": true,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 999999999999,
+      "ehf": false,
+      "min_activation_height": 250,
+      "status": "active",
+      "since": 250,
+      "status_next": "active"
+     }
+    },
+    "evo_shares": {
+     "type": "bip9",
+     "active": false,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": true,
+      "min_activation_height": 0,
+      "status": "defined",
+      "since": 0,
+      "status_next": "defined"
+     }
+    },
+    "pq": {
+     "type": "bip9",
+     "active": false,
+     "bip9": {
+      "bit": 18,
+      "start_time": 0,
+      "timeout": 9999999999,
+      "ehf": false,
+      "activation_height": 1130,
+      "min_activation_height": 1180,
+      "status": "locked_in",
+      "since": 1120,
+      "status_next": "locked_in",
+      "statistics": {
+       "period": 10,
+       "elapsed": 10,
+       "count": 10
+      },
+      "signalling": "##########"
+     }
+    },
+    "pqcl": {
+     "type": "buried",
+     "active": true,
+     "height": 808
+    },
+    "bls24": {
+     "type": "bip9",
+     "height": 552,
+     "active": true,
+     "signing_height": 744,
+     "bls24_switch": {
+      "masternodes_valid": 5,
+      "masternodes_registered": 5,
+      "masternodes_taking_part": 5,
+      "masternodes_required": 4,
+      "quorums": {
+       "llmq_test_bls24": {
+        "mined": 2,
+        "needed": 2,
+        "members": 6,
+        "members_valid": 6
+       },
+       "llmq_test_dip0024_bls24": {
+        "mined": 2,
+        "needed": 2,
+        "members": 8,
+        "members_valid": 8
+       }
+      },
+      "ready": true
+     },
+     "dkg_pose": {
+      "llmq_test_bls24": 0,
+      "llmq_test_dip0024_bls24": 0,
+      "llmq_test_platform_bls24": 0
+     },
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": false,
+      "min_activation_height": 0,
+      "status": "active",
+      "since": 552,
+      "status_next": "active"
+     }
+    },
+    "testdummy": {
+     "type": "bip9",
+     "height": 432,
+     "active": true,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": false,
+      "min_activation_height": 0,
+      "status": "active",
+      "since": 432,
+      "status_next": "active"
+     }
+    },
+    "pqmn": {
+     "type": "buried",
+     "height": 480,
+     "active": true,
+     "registration_height": -1,
+     "selection_height": -1,
+     "deadline_height": -1
+    }
+   },
+   "pq_retirement": {
+    "active": false,
+    "grace": 100,
+    "ecdsa_retired": false
+   }
+  },
+  "getdeploymentinfo active": {
+   "hash": "29dff4344db1fc6524af2f3f4fec34a13093bdee05d3c3fbbd566520edf11ba8",
+   "height": 1179,
+   "deployments": {
+    "bip34": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip66": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip65": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "bip147": {
+     "type": "buried",
+     "active": true,
+     "height": 0
+    },
+    "csv": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0001": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0003": {
+     "type": "buried",
+     "active": true,
+     "height": 2
+    },
+    "dip0008": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0020": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "dip0024": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "realloc": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "v19": {
+     "type": "buried",
+     "active": true,
+     "height": 1
+    },
+    "v20": {
+     "type": "buried",
+     "active": true,
+     "height": 100
+    },
+    "mn_rr": {
+     "type": "buried",
+     "active": true,
+     "height": 100
+    },
+    "withdrawals": {
+     "type": "buried",
+     "active": true,
+     "height": 600
+    },
+    "v24": {
+     "type": "bip9",
+     "height": 250,
+     "active": true,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 999999999999,
+      "ehf": false,
+      "min_activation_height": 250,
+      "status": "active",
+      "since": 250,
+      "status_next": "active"
+     }
+    },
+    "evo_shares": {
+     "type": "bip9",
+     "active": false,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": true,
+      "min_activation_height": 0,
+      "status": "defined",
+      "since": 0,
+      "status_next": "defined"
+     }
+    },
+    "pq": {
+     "type": "bip9",
+     "height": 1180,
+     "active": true,
+     "bip9": {
+      "bit": 18,
+      "start_time": 0,
+      "timeout": 9999999999,
+      "ehf": false,
+      "activation_height": 1130,
+      "min_activation_height": 1180,
+      "status": "locked_in",
+      "since": 1120,
+      "status_next": "active",
+      "statistics": {
+       "period": 10,
+       "elapsed": 10,
+       "count": 10
+      },
+      "signalling": "##########"
+     }
+    },
+    "pqcl": {
+     "type": "buried",
+     "active": true,
+     "height": 808
+    },
+    "bls24": {
+     "type": "bip9",
+     "height": 552,
+     "active": true,
+     "signing_height": 744,
+     "bls24_switch": {
+      "masternodes_valid": 5,
+      "masternodes_registered": 5,
+      "masternodes_taking_part": 5,
+      "masternodes_required": 4,
+      "quorums": {
+       "llmq_test_bls24": {
+        "mined": 2,
+        "needed": 2,
+        "members": 6,
+        "members_valid": 6
+       },
+       "llmq_test_dip0024_bls24": {
+        "mined": 2,
+        "needed": 2,
+        "members": 8,
+        "members_valid": 8
+       }
+      },
+      "ready": true
+     },
+     "dkg_pose": {
+      "llmq_test_bls24": 0,
+      "llmq_test_dip0024_bls24": 0,
+      "llmq_test_platform_bls24": 0
+     },
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": false,
+      "min_activation_height": 0,
+      "status": "active",
+      "since": 552,
+      "status_next": "active"
+     }
+    },
+    "testdummy": {
+     "type": "bip9",
+     "height": 432,
+     "active": true,
+     "bip9": {
+      "start_time": 0,
+      "timeout": 9223372036854775807,
+      "ehf": false,
+      "min_activation_height": 0,
+      "status": "active",
+      "since": 432,
+      "status_next": "active"
+     }
+    },
+    "pqmn": {
+     "type": "buried",
+     "height": 480,
+     "active": true,
+     "registration_height": -1,
+     "selection_height": -1,
+     "deadline_height": -1
+    }
+   },
+   "pq_retirement": {
+    "active": true,
+    "grace": 100,
+    "ecdsa_retired": false
+   }
+  },
+  "getpqinfo before the option": {
+   "hash": "01c5d64167d7df50eb3ba7f5a1ef7a983c6760332800c4fdd2cab52c28d39788",
+   "height": 1107,
+   "active": false,
+   "grace": 100,
+   "ecdsa_retired": false,
+   "instantsend_cutoff": false,
+   "masternode_payouts": false,
+   "lockdown_signal": false,
+   "tripwire": {
+    "derivation": "0x02 || SHA256(\"Dash PQ ... (195 chars)",
+    "pubkey": "02bc037283009246c426ddbaf5d310790b31e58da8e3af9a67f13c415249f9523d",
+    "test_key": false,
+    "p2pk_script": "2102bc037283009246c426ddbaf5d310790b31e58da8e3af9a67f13c415249f9523dac",
+    "p2pkh_script": "76a914529a6642dae95ae305e71872372c106f0a1175ec88ac",
+    "address": "yTrDDo6SqshhAagMX62LKLuvYH2p45VYSm"
+   },
+   "limits": {
+    "max_element_size": 8000,
+    "max_witness_size": 100000,
+    "max_standard_witness_size": 25000,
+    "leaf_version": 208
+   }
+  },
+  "getpqinfo active": {
+   "hash": "29dff4344db1fc6524af2f3f4fec34a13093bdee05d3c3fbbd566520edf11ba8",
+   "height": 1179,
+   "active": true,
+   "grace": 100,
+   "ecdsa_retired": false,
+   "instantsend_cutoff": false,
+   "masternode_payouts": false,
+   "lockdown_signal": false,
+   "tripwire": {
+    "derivation": "0x02 || SHA256(\"Dash PQ ... (195 chars)",
+    "pubkey": "02bc037283009246c426ddbaf5d310790b31e58da8e3af9a67f13c415249f9523d",
+    "test_key": false,
+    "p2pk_script": "2102bc037283009246c426ddbaf5d310790b31e58da8e3af9a67f13c415249f9523dac",
+    "p2pkh_script": "76a914529a6642dae95ae305e71872372c106f0a1175ec88ac",
+    "address": "yTrDDo6SqshhAagMX62LKLuvYH2p45VYSm"
+   },
+   "limits": {
+    "max_element_size": 8000,
+    "max_witness_size": 100000,
+    "max_standard_witness_size": 25000,
+    "leaf_version": 208
+   }
+  }
+ }
+}

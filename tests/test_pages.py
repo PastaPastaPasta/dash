@@ -7,10 +7,14 @@ quorums on BLS24-509, certificates). e2e/test_e2e.py --tape writes the two fixtu
 
 Every value these pages show is checked against the recorded answer it came from."""
 
+import json
+import os
 import unittest
 
-from support import ReplayNode, load
+from support import FIXTURES, ReplayNode, load
 from test_web import WebCase
+
+from pqexplorer.rpc import record_key
 
 LABELS = {"shrincs": "SHRINCS", "slhdsa": "SLH-DSA-SHA2-128s", "hybrid": "Hybrid: secp256k1 + SHRINCS", "fallback": "secp256k1",
           "mldsa": "ML-DSA-44"}
@@ -84,7 +88,10 @@ class EnforcedStageTest(TapeCase):
                      f"Operator key ML-DSA-65 key id {state['pq']['operatorKeyId'][:16]}", f"Withdrawal address {state['pq']['withdrawalAddress']}",
                      f"Scheme ML-DSA-65 Key id {state['attestationKeys'][0]['keyId'][:16]}",
                      f"Registered at block {state['attestationKeys'][0]['registeredHeight']:,}", f"Collateral address {mn['collateralAddress']}",
-                     f"Payout address {state['payoutAddress']}")
+                     *([f"Payout address {p['address']} {p['reward'] / 100:g}% of the owner's payout" for p in state["payouts"]]
+                       if "payouts" in state else [f"Payout address {state['payoutAddress']}"]))
+        # the masternode that updated its service has the newer form of the state, with a list of payouts
+        self.assertEqual(sorted("payouts" in mn["state"] for mn in listed), [False] * (len(listed) - 1) + [True])
 
     def test_new_special_transactions(self):
         expect = {"13": ("Attestation key update payload", "ProUpAttTx", "attestationKey", "scheme mldsa65"),
@@ -139,6 +146,33 @@ class ShadowStageTest(TapeCase):
                  "Shadow: certificates form beside quorum ChainLocks", f"Enforced from {status['stages']['enforcementHeight']:,}")
         self.has(self.page("/"), f"Best ChainLock {best['height']:,} BLS24-509 quorum", "Height none")
         self.has(self.page("/masternodes"), "Lattice: owner, voting, operator", "BLS24-509", "Attestation ML-DSA-65")
+
+
+class ActivationByOptionsTest(TapeCase):
+    """The post-quantum outputs scheduled on a network that already runs (answers recorded by the lane that
+    ran that sequence): before the option, locked in, active"""
+    fixture = "network-shadow.json.gz"
+    index = False
+
+    def show(self, deployments, pqinfo):
+        with open(os.path.join(FIXTURES, "stage-d-deployments.json")) as f:
+            answers = json.load(f)["answers"]
+        self.rpc.tape[f"getdeploymentinfo-{record_key('getdeploymentinfo', ())}"] = {"result": answers[deployments], "error": None}
+        self.rpc.tape[f"getpqinfo-{record_key('getpqinfo', ())}"] = {"result": answers[pqinfo], "error": None}
+        self.app.node.cache.entries.clear()
+        return self.page("/network"), answers[deployments]
+
+    def test_before_locked_in_and_active(self):
+        page, _ = self.show("getdeploymentinfo before the option", "getpqinfo before the option")
+        self.has(page, "pq Post-quantum outputs, witness section and Bech32m addresses Not scheduled", "Post-quantum outputs not active")
+        page, answer = self.show("getdeploymentinfo with the option, before the height", "getpqinfo before the option")
+        self.assertEqual(answer["deployments"]["pq"]["bip9"]["status"], "locked_in")
+        self.has(page, f"pq Post-quantum outputs, witness section and Bech32m addresses Locked in not before "
+                       f"{answer['deployments']['pq']['bip9']['min_activation_height']:,}",
+                 f"Grace period after a retirement {answer['pq_retirement']['grace']} blocks")
+        page, answer = self.show("getdeploymentinfo active", "getpqinfo active")
+        self.has(page, f"pq Post-quantum outputs, witness section and Bech32m addresses Active {answer['deployments']['pq']['height']:,}",
+                 "Post-quantum outputs active", "ECDSA retired no", "Largest witness 100.0 kB standard up to 25,000 B")
 
 
 if __name__ == "__main__":

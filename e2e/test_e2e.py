@@ -220,9 +220,16 @@ def masternode_pages(x, state):
         has("masternode", page, mn["proTxHash"], "ML-DSA-87", "ML-DSA-44", "ML-DSA-65", s["pq"]["ownerKeyId"][:16], s["pq"]["votingKeyId"][:16],
             s["pq"]["operatorKeyId"][:16], s["pq"]["withdrawalAddress"], s["pubKeyOperator"][:16], s["pubKeyOperatorBls24"][:16],
             f"{len(s['pubKeyOperatorBls24']) // 2} bytes", s["attestationKeys"][0]["keyId"][:16], f"block {n(s['attestationKeys'][0]['registeredHeight'])}",
-            mn["collateralAddress"], s["payoutAddress"], "Valid")
+            mn["collateralAddress"], *payout_texts(s), "Valid")
     status, _, headers = x.fetch(f"/search?q={listed[0]['proTxHash']}")
     check("search for a ProTx hash goes to the masternode", status == 302 and "/masternode/" in headers.get("Location", ""))
+
+
+def payout_texts(state):
+    """A masternode's state has one payout address or, after an update on this build, a list with shares"""
+    if "payouts" in state:
+        return [f"Payout address {p['address']} {p['reward'] / 100:g}% of the owner's payout" for p in state["payouts"]]
+    return [f"Payout address {state['payoutAddress']}"]
 
 
 def network_page(x, stage):
@@ -273,17 +280,21 @@ def faucet(x):
     status, body, _ = x.fetch("/faucet")
     page = fold(body)
     has("faucet page", page, "Devnet coins have no value", "Faucet balance", "Each request 1.00", "once every hour", "once every 10 min", "Send 1.00")
-    token = re.search(r'name="token" value="([^"]+)"', body).group(1)
     balance_before = node.call("getbalances", user="faucet", wallet="faucet")["mine"]["trusted"]
     pq_before = node.call("getbalances", user="faucet", wallet="faucetpq")["mine"]["trusted"]
 
-    def ask(address, ip, token=token, **headers):
+    def ask(address, ip, token=None, **headers):
+        if token is None:  # the form's token is for the network address that asked for the form
+            token = re.search(r'name="token" value="([^"]+)"', x.fetch("/faucet", ip=ip)[1]).group(1)
         return x.fetch("/faucet", {"address": address, "token": token}, ip=ip, headers=headers)
 
     status, body, _ = ask(fresh[0], "203.0.113.5", token="")
     check("faucet: a request without the form's token is refused", status == 400 and "expired" in fold(body))
     status, body, _ = ask(fresh[0], "203.0.113.5", **{"Sec-Fetch-Site": "cross-site"})
     check("faucet: a request from another site is refused", status == 400)
+    elsewhere = re.search(r'name="token" value="([^"]+)"', x.fetch("/faucet", ip="192.0.2.99")[1]).group(1)
+    status, body, _ = ask(fresh[0], "203.0.113.5", token=elsewhere)
+    check("faucet: a token that another network address fetched is refused", status == 400 and "expired" in fold(body))
     status, body, _ = ask("yNotAnAddressAtAll", "203.0.113.5")
     check("faucet: an invalid address is refused with the node's reason", status == 400 and "does not accept this address" in fold(body))
     status, body, _ = ask(fresh[0] + '", 1000', "203.0.113.5")

@@ -23,7 +23,7 @@ def amount(env, name, default):
         value = Decimal(env.get(name, default))
     except InvalidOperation:
         raise ConfigError(f"{name} is not a number")
-    if value != value.quantize(Decimal("0.00000001")) or value <= 0:
+    if not value.is_finite() or value <= 0 or value > 21_000_000 or value != value.quantize(Decimal("0.00000001")):
         raise ConfigError(f"{name} must be positive with at most 8 decimals")
     return value
 

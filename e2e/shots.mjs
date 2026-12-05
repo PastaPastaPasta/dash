@@ -29,7 +29,12 @@ for (const scheme of ["light", "dark"]) {
     for (const entry of pages) {
       if (only && !only.includes(entry.name)) continue;
       if (entry.schemes && !entry.schemes.includes(scheme)) continue;
-      await page.goto(base + entry.path, { waitUntil: "load" });
+      try {
+        await page.goto(base + entry.path, { waitUntil: "load" });
+      } catch (error) {  // a loaded machine: once more
+        console.log(`retry ${entry.name}: ${error.message.split("\n")[0]}`);
+        await page.goto(base + entry.path, { waitUntil: "load", timeout: 120000 });
+      }
       const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
       if (wide > 0) { overflow++; console.log(`OVERFLOW ${wide}px ${size} ${entry.name}`); }
       await page.screenshot({ path: `${out}/${entry.name}-${size}-${scheme}.png`, fullPage: true });

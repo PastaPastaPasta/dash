@@ -68,6 +68,13 @@ def wait_text(seconds):
 
 PQ_SCRIPT_PREFIX = "5220"  # OP_2 and a push of 32 bytes: a post-quantum output
 DUST_SAT = 10_000
+# sendrawtransaction: the transaction was rejected (-26), is invalid (-25) or could not be decoded (-22).
+# Not -27, "already in the chain or the mempool".
+SEND_REFUSED = frozenset({-26, -25, -22})
+
+
+def to_sat(value):
+    return int((Decimal(str(value)) * COIN).to_integral_exact())
 
 
 def coins(sat):
@@ -174,7 +181,8 @@ class Faucet:
                 if e.code == -6:
                     raise Refused("The faucet is empty right now.")
                 raise Refused("The node's wallet refused the payment. Nothing was sent.")
-            except RpcUnavailable:
+            except Exception:
+                # no answer, or one that makes no sense: whether a payment went out is not known, and it counts as one
                 self.finish(row, "unknown")
                 raise Refused("The node did not answer. If a payment went out it will show under the address shortly.")
             if not isinstance(txid, str) or len(txid) != 64:
@@ -195,25 +203,31 @@ class Faucet:
             if not info.get("active") or info.get("stateful_allowed") is not False:
                 return None
             need = self.amount_sat + self.pq_fee_sat
+            # an output is used only if it pays the amount and the fee exactly, or leaves change worth an output
             coin = next((c for c in self.pq_wallet.call("listunspent", 1)
                          if c.get("spendable") and c.get("safe", True) and str(c.get("scriptPubKey", "")).startswith(PQ_SCRIPT_PREFIX)
-                         and len(c["scriptPubKey"]) == 68 and c.get("address") != address and int(c["amount"] * COIN) >= need), None)
+                         and len(c["scriptPubKey"]) == 68 and isinstance(c.get("address"), str) and c["address"] != address
+                         and (to_sat(c["amount"]) == need or to_sat(c["amount"]) - need >= DUST_SAT)), None)
             if coin is None:
                 return None
-            change = int(coin["amount"] * COIN) - need
+            change = to_sat(coin["amount"]) - need
             outputs = [{address: coins(self.amount_sat)}]
-            if change >= DUST_SAT:
+            if change:
                 outputs.append({coin["address"]: coins(change)})
             raw = self.pq_wallet.call("createrawtransaction", [{"txid": coin["txid"], "vout": coin["vout"]}], outputs)
             signed = self.pq_wallet.call("signrawtransactionwithwallet", raw)
-            if not signed.get("complete"):
+            if signed.get("complete") is not True or not isinstance(signed.get("hex"), str):
                 return None
-        except (RpcError, RpcUnavailable, KeyError, TypeError, ValueError):
+        except (RpcError, RpcUnavailable, PermissionError, AttributeError, KeyError, TypeError, ValueError, ArithmeticError):
             return None
+        # From here a transaction may be out. A refusal is taken as "nothing went out" only for the node's
+        # own verdicts on a transaction it has not seen; "already known" means it is out.
         try:
             return self.pq_wallet.call("sendrawtransaction", signed["hex"])
-        except RpcError:
-            return None  # the node refused it: nothing went out
+        except RpcError as e:
+            if e.code in SEND_REFUSED:
+                return None
+            raise RpcUnavailable(f"sendrawtransaction: {e}")
 
     def finish(self, row, status, txid=None, source=None):
         with self.connect() as db:

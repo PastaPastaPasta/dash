@@ -3,6 +3,7 @@
 import os
 import tempfile
 import threading
+import time
 import unittest
 from decimal import Decimal
 
@@ -40,6 +41,8 @@ class FakeWallet:
     def __init__(self):
         self.calls = []
         self.fail = None
+        self.fail_on = {}
+        self.answers = {}
         self.unspent = []
         self.info = {"active": True, "stateful_allowed": False}
 
@@ -47,6 +50,10 @@ class FakeWallet:
         self.calls.append((method, params))
         if self.fail is not None:
             raise self.fail
+        if method in self.fail_on:
+            raise self.fail_on[method]
+        if method in self.answers:
+            return self.answers[method]
         if method == "sendtoaddress":
             return TXID
         if method == "getbalances":
@@ -78,7 +85,7 @@ class Clock:
 def make_config(**env):
     base = {"PQX_RPC_URL": "http://node:1", "PQX_FAUCET_RPC_URL": "http://node:1", "PQX_FAUCET_WALLET": "faucet",
             "PQX_FAUCET_AMOUNT": "1", "PQX_FAUCET_ADDRESS_COOLDOWN": "3600", "PQX_FAUCET_IP_COOLDOWN": "600",
-            "PQX_FAUCET_DAILY_CAP": "5"}
+            "PQX_FAUCET_DAILY_CAP": "50"}
     base.update(env)
     return config.load(base)
 
@@ -142,12 +149,13 @@ class FaucetTest(FaucetCase):
     def test_daily_cap(self):
         addresses = [f"y{n:033d}" for n in range(7)]
         self.node.valid.update({a.lower(): a for a in addresses})
+        faucet = self.make(PQX_FAUCET_DAILY_CAP="5")
         for n in range(5):
-            self.faucet.request(addresses[n], f"198.51.100.{n}")
-        self.assertIn("limit for the last 24 hours", self.refused(addresses[5], "198.51.100.50").message)
-        self.assertEqual(self.faucet.status()["left_today_sat"], 0)
+            faucet.request(addresses[n], f"198.51.100.{n}")
+        self.assertIn("limit for the last 24 hours", self.refused(addresses[5], "198.51.100.50", faucet).message)
+        self.assertEqual(faucet.status()["left_today_sat"], 0)
         self.clock.now += 24 * 3600 + 1
-        self.faucet.request(addresses[5], "198.51.100.50")
+        faucet.request(addresses[5], "198.51.100.50")
         self.assertEqual(len(self.wallet.sent()), 6)
         self.assertTrue(all(params[1] == "1.00000000" for params in self.wallet.sent()))
 
@@ -186,6 +194,20 @@ class FaucetTest(FaucetCase):
         self.assertIn("network address", self.refused(OTHER, "198.51.100.2").message)
         self.assertEqual(self.faucet.status()["paid_today_sat"], 2 * 100_000_000)
 
+    def test_an_answer_that_makes_no_sense_counts_as_a_payment(self):
+        for answer in (None, 17, "short", {"txid": TXID}):
+            self.wallet.answers["sendtoaddress"] = answer
+            self.clock.now += 4000
+            before = self.faucet.status()["paid_today_sat"]
+            self.refused(PQ, "198.51.100.1")
+            self.assertEqual(self.faucet.status()["paid_today_sat"], before + 100_000_000, answer)
+        self.wallet.answers.clear()
+        self.wallet.fail = AttributeError("'NoneType' object has no attribute 'get'")
+        self.clock.now += 4000
+        self.assertIn("did not answer", self.refused(PQ, "198.51.100.1").message)
+        self.wallet.fail = None
+        self.assertIn("paid recently", self.refused(PQ, "198.51.100.2").message)
+
     def test_concurrent_requests_for_one_address_pay_once(self):
         results = []
 
@@ -217,6 +239,7 @@ class FaucetTest(FaucetCase):
 
     def test_configuration_is_checked(self):
         for env in ({"PQX_FAUCET_AMOUNT": "0"}, {"PQX_FAUCET_AMOUNT": "-1"}, {"PQX_FAUCET_AMOUNT": "1e3x"}, {"PQX_FAUCET_AMOUNT": "0.000000001"},
+                    {"PQX_FAUCET_AMOUNT": "Infinity"}, {"PQX_FAUCET_AMOUNT": "NaN"}, {"PQX_FAUCET_DAILY_CAP": "1e30"}, {"PQX_FAUCET_PQ_FEE": "sNaN"},
                     {"PQX_FAUCET_DAILY_CAP": "0.5"}, {"PQX_FAUCET_WALLET": ""}, {"PQX_FAUCET_ADDRESS_COOLDOWN": "-5"},
                     {"PQX_FAUCET_PQ_WALLET": "faucet"}):
             with self.assertRaises(config.ConfigError, msg=env):
@@ -274,11 +297,122 @@ class PostQuantumSpendTest(FaucetCase):
             self.assertEqual(self.wallet.sent(), [(PQ, "1.00000000")], name)
             self.assertNotIn("sendrawtransaction", [m for m, _ in self.pq_wallet.calls], name)
 
-    def test_small_change_is_left_to_the_fee(self):
-        self.pq_wallet.unspent = [dict(self.COIN_OUT, amount=Decimal("1.00105"))]
+    def test_never_more_than_the_amount_and_the_fee(self):
+        # change too small to be an output would go to the fee: such an output is not used
+        for amount in ("1.00100001", "1.00105", "1.00109999"):
+            self.pq_wallet.unspent = [dict(self.COIN_OUT, amount=Decimal(amount))]
+            self.wallet.calls.clear()
+            self.clock.now += 4000
+            self.faucet.request(PQ, "198.51.100.1")
+            self.assertEqual(self.wallet.sent(), [(PQ, "1.00000000")], amount)
+            self.assertNotIn("createrawtransaction", [m for m, _ in self.pq_wallet.calls], amount)
+        # one that pays the amount and the fee exactly is, without change
+        self.pq_wallet.unspent = [dict(self.COIN_OUT, amount=Decimal("1.001"))]
+        self.clock.now += 4000
+        self.faucet.request(PQ, "198.51.100.1")
+        created = [params for method, params in self.pq_wallet.calls if method == "createrawtransaction"]
+        self.assertEqual(created, [([{"txid": "ef" * 32, "vout": 1}], [{PQ: "1.00000000"}])])
+        # and the smallest change that is an output
+        self.pq_wallet.unspent = [dict(self.COIN_OUT, amount=Decimal("1.0011"))]
+        self.pq_wallet.calls.clear()
+        self.clock.now += 4000
         self.faucet.request(PQ, "198.51.100.1")
         created = next(params for method, params in self.pq_wallet.calls if method == "createrawtransaction")
-        self.assertEqual(created[1], [{PQ: "1.00000000"}])
+        self.assertEqual(created[1], [{PQ: "1.00000000"}, {"dsrt1zfaucet": "0.00010000"}])
+
+    def test_one_request_is_never_paid_by_both_wallets(self):
+        # the node's verdict on a transaction it has not seen: nothing went out, the ordinary wallet pays
+        self.pq_wallet.fail_on["sendrawtransaction"] = RpcError(-26, "min relay fee not met")
+        self.faucet.request(PQ, "198.51.100.1")
+        self.assertEqual(self.wallet.sent(), [(PQ, "1.00000000")])
+        # no answer, an answer that the transaction is known already, or any other: it may be out, and nobody pays again
+        for n, failure in enumerate((RpcUnavailable("timed out"), RpcError(-27, "Transaction already in block chain"),
+                                     RpcError(-1, "something else"), AttributeError("no answer to read"))):
+            self.pq_wallet.fail_on["sendrawtransaction"] = failure
+            self.wallet.calls.clear()
+            self.clock.now += 4000
+            before = self.faucet.status()["paid_today_sat"]
+            self.assertIn("did not answer", self.refused(PQ, f"198.51.100.{n}").message)
+            self.assertEqual(self.wallet.sent(), [], failure)
+            self.assertEqual(self.faucet.status()["paid_today_sat"], before + 100_000_000)
+            self.assertIn("paid recently", self.refused(PQ, "198.51.100.99").message)
+
+    def test_answers_that_make_no_sense_before_anything_is_sent_fall_back(self):
+        for method, answer in (("pqgetwalletinfo", None), ("pqgetwalletinfo", "x"), ("listunspent", {"a": 1}), ("listunspent", [None]),
+                               ("listunspent", [dict(self.COIN_OUT, amount="x")]), ("listunspent", [dict(self.COIN_OUT, address=None)]),
+                               ("signrawtransactionwithwallet", None), ("signrawtransactionwithwallet", {"complete": True}),
+                               ("signrawtransactionwithwallet", {"complete": "yes", "hex": "signed"}),
+                               ("signrawtransactionwithwallet", {"complete": False, "hex": "signed"})):
+            self.pq_wallet.answers = {method: answer}
+            self.pq_wallet.calls.clear()
+            self.wallet.calls.clear()
+            self.clock.now += 4000
+            self.faucet.request(PQ, "198.51.100.1")
+            self.assertEqual(self.wallet.sent(), [(PQ, "1.00000000")], (method, answer))
+            self.assertNotIn("sendrawtransaction", [m for m, _ in self.pq_wallet.calls], (method, answer))
+
+
+class SlowNode:
+    """An HTTP server that takes its time over every request and counts them"""
+
+    def __init__(self, delay):
+        import http.server
+        outer = self
+        self.requests = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers["Content-Length"]))
+                outer.requests.append(body)
+                time.sleep(delay)
+                answer = b'{"result":"' + (b"ab" * 32) + b'","error":null,"id":0}'
+                try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(answer)))
+                    self.end_headers()
+                    self.wfile.write(answer)
+                except OSError:
+                    pass
+
+            def log_message(self, *args):
+                pass
+        self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        self.server.daemon_threads = True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.server.server_address[1]}"
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class RpcOnceTest(unittest.TestCase):
+    def test_a_payment_is_sent_once_whatever_happens_to_the_answer(self):
+        slow = SlowNode(1.0)
+        try:
+            wallet = Rpc(slow.url, "u", "p", FAUCET_METHODS, wallet="faucet", timeout=0.3)
+            with self.assertRaises(RpcUnavailable):
+                wallet.call("sendtoaddress", PQ, "1.00000000")
+            time.sleep(1.2)
+            self.assertEqual(len(slow.requests), 1)
+            # the explorer's reads are asked again: nothing changes by them
+            reader = Rpc(slow.url, "u", "p", ("getblockcount",), timeout=0.3, retry=True)
+            with self.assertRaises(RpcUnavailable):
+                reader.call("getblockcount")
+            time.sleep(1.2)
+            self.assertEqual(len(slow.requests), 3)
+        finally:
+            slow.close()
+
+    def test_a_payment_that_is_answered_in_time(self):
+        fast = SlowNode(0)
+        try:
+            wallet = Rpc(fast.url, "u", "p", FAUCET_METHODS, wallet="faucet")
+            self.assertEqual(wallet.call("sendtoaddress", PQ, "1.00000000"), "ab" * 32)
+            self.assertEqual(wallet.call("sendtoaddress", LEGACY, "1.00000000"), "ab" * 32)
+            self.assertEqual(len(fast.requests), 2)
+        finally:
+            fast.close()
 
 
 class FixtureAddressTest(unittest.TestCase):

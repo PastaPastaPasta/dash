@@ -82,8 +82,8 @@ class WebCase(unittest.TestCase):
         self.assertEqual(status, expect, path)
         return fold(body)
 
-    def token(self, path="/faucet"):
-        return re.search(r'name="token" value="([^"]+)"', self.fetch(path)[1]).group(1)
+    def token(self, path="/faucet", headers=None):
+        return re.search(r'name="token" value="([^"]+)"', self.fetch(path, headers=headers)[1]).group(1)
 
 
 class PagesTest(WebCase):
@@ -193,10 +193,13 @@ class FaucetFormTest(WebCase):
 
     def post(self, address, ip, token=None, **headers):
         headers["X-Forwarded-For"] = ip
-        return self.fetch("/faucet", {"address": address, "token": self.token() if token is None else token}, headers)
+        if token is None:
+            token = self.token(headers={"X-Forwarded-For": ip})
+        return self.fetch("/faucet", {"address": address, "token": token}, headers)
 
     def test_form_flow_and_limits(self):
         address = self.objects["onward"]
+        paid = len(self.wallet.sent())
         page = self.page("/faucet")
         for needle in ("Devnet coins have no value", "Each request 1.00", "Faucet balance 500.00", "once every hour", "once every 10 min"):
             self.assertIn(needle, page)
@@ -205,14 +208,17 @@ class FaucetFormTest(WebCase):
         self.assertIn("expired", fold(body))
         self.assertIn(f'value="{address}"', body)  # what was typed is still in the field
         self.assertEqual(self.post(address, "198.51.100.1", token="1.deadbeef")[0], 400)
-        self.assertEqual(self.post(address, "198.51.100.1", token=self.app.form_token(now=0))[0], 400)
+        self.assertEqual(self.post(address, "198.51.100.1", token="².ab")[0], 400)
+        self.assertEqual(self.post(address, "198.51.100.1", token=self.app.form_token("198.51.100.1", now=0))[0], 400)
+        # a token is good for the network address it was given to, and no other
+        self.assertEqual(self.post(address, "198.51.100.1", token=self.token(headers={"X-Forwarded-For": "203.0.113.200"}))[0], 400)
         self.assertEqual(self.post(address, "198.51.100.1", **{"Sec-Fetch-Site": "cross-site"})[0], 400)
-        self.assertEqual(self.wallet.sent(), [])
+        self.assertEqual(len(self.wallet.sent()), paid)
 
         status, _, headers = self.post(address.upper(), "198.51.100.1")
         self.assertEqual(status, 303)
         self.assertRegex(headers["Location"], r"^/faucet\?sent=[0-9a-f]{64}$")
-        self.assertEqual(self.wallet.sent(), [(address, "1.00000000")])
+        self.assertEqual(self.wallet.sent()[paid:], [(address, "1.00000000")])
         self.assertIn("Sent.", self.page(headers["Location"]))
         self.assertNotIn("Sent.", self.page("/faucet?sent=%3Cb%3E"))
 
@@ -223,13 +229,50 @@ class FaucetFormTest(WebCase):
         status, body, _ = self.post(self.objects["legacy"], "10.9.9.9, 198.51.100.1")
         self.assertEqual(status, 429)
         self.assertIn("network address", fold(body))
-        self.assertEqual(len(self.wallet.sent()), 1)
+        self.assertEqual(len(self.wallet.sent()), paid + 1)
+
+    def test_a_proxy_that_adds_a_header_line_of_its_own(self):
+        """The visitor sends a line, the proxy adds one below it: the proxy's counts"""
+        paid = len(self.wallet.sent())
+
+        def ask(address, spoofed, real):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
+            try:
+                results = []
+                for form in (None, {"address": address}):
+                    connection.putrequest("POST" if form else "GET", "/faucet")
+                    connection.putheader("X-Forwarded-For", spoofed)
+                    connection.putheader("X-Forwarded-For", real)
+                    body = urllib.parse.urlencode(dict(form, token=results[0])).encode() if form else b""
+                    if form:
+                        connection.putheader("Content-Type", "application/x-www-form-urlencoded")
+                    connection.putheader("Content-Length", str(len(body)))
+                    connection.endheaders(body)
+                    response = connection.getresponse()
+                    text = response.read().decode()
+                    results.append(re.search(r'name="token" value="([^"]+)"', text).group(1) if not form else response.status)
+                return results[1]
+            finally:
+                connection.close()
+        self.assertEqual(ask(self.objects["addresses"]["shrincs"], "10.1.1.1", "198.51.100.77"), 303)
+        self.assertEqual(ask(self.objects["addresses"]["slhdsa"], "10.2.2.2", "198.51.100.77"), 429)
+        self.assertEqual(len(self.wallet.sent()), paid + 1)
 
     def test_requests_that_are_not_the_form(self):
         before = len(self.wallet.sent())
         self.assertEqual(self.fetch("/faucet", {"address": "x" * 5000, "token": "t"})[0], 413)
         self.assertEqual(self.fetch("/faucet", method="POST", headers={"Content-Type": "application/json", "Content-Length": "0"})[0], 413)
         self.assertEqual(self.fetch("/blocks", {"a": "b"})[0], 404)
+        for length in ("-1", "-999999", "abc", ""):
+            connection = http.client.HTTPConnection("127.0.0.1", self.port, timeout=10)
+            try:
+                connection.putrequest("POST", "/faucet")
+                connection.putheader("Content-Type", "application/x-www-form-urlencoded")
+                connection.putheader("Content-Length", length)
+                connection.endheaders()
+                self.assertIn(connection.getresponse().status, (411, 413), length)
+            finally:
+                connection.close()
         self.assertEqual(len(self.wallet.sent()), before)
 
 

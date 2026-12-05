@@ -62,7 +62,10 @@ class RpcUnavailable(Exception):
 
 
 class Rpc:
-    def __init__(self, url, user, password, methods, *, wallet=None, timeout=30, record_dir=None):
+    def __init__(self, url, user, password, methods, *, wallet=None, timeout=30, record_dir=None, retry=False):
+        """A call is sent one time, on a connection of its own, and never again whatever happens to it:
+        a payment that timed out may have been made. `retry` is for a client that only reads: it keeps
+        its connection and asks once more after a failure."""
         parts = urlsplit(url)
         if parts.scheme != "http" or not parts.hostname:
             raise ValueError("RPC URL must be http://host:port")
@@ -73,6 +76,7 @@ class Rpc:
         self.methods = frozenset(methods)
         self.timeout = timeout
         self.record_dir = record_dir
+        self.once = not retry
         self.local = threading.local()
 
     def allowed(self, method, params):
@@ -93,11 +97,12 @@ class Rpc:
 
     def post(self, body):
         last = None
-        for attempt in range(2):
-            connection = getattr(self.local, "connection", None)
+        for attempt in range(1 if self.once else 2):
+            connection = None if self.once else getattr(self.local, "connection", None)
             if connection is None:
                 connection = http.client.HTTPConnection(self.host, self.port, timeout=self.timeout)
-                self.local.connection = connection
+                if not self.once:
+                    self.local.connection = connection
             try:
                 connection.request("POST", self.path, body, {"Authorization": self.auth, "Content-Type": "application/json"})
                 response = connection.getresponse()
@@ -107,6 +112,9 @@ class Rpc:
                 self.local.connection = None
                 last = e
                 continue
+            finally:
+                if self.once:
+                    connection.close()
             if response.status in (401, 403):
                 raise RpcUnavailable(f"the node refused the request (HTTP {response.status})")
             try:

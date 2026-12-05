@@ -29,8 +29,8 @@ def main():
     os.makedirs(cfg.data_dir, exist_ok=True)
     db_path = os.path.join(cfg.data_dir, "index.sqlite")
     record = cfg.record_dir or None
-    node = Node(Rpc(cfg.rpc_url, cfg.rpc_user, cfg.rpc_password, EXPLORER_METHODS, record_dir=record))
-    indexer = Indexer(Rpc(cfg.rpc_url, cfg.rpc_user, cfg.rpc_password, EXPLORER_METHODS, timeout=120, record_dir=record), db_path)
+    node = Node(Rpc(cfg.rpc_url, cfg.rpc_user, cfg.rpc_password, EXPLORER_METHODS, record_dir=record, retry=True))
+    indexer = Indexer(Rpc(cfg.rpc_url, cfg.rpc_user, cfg.rpc_password, EXPLORER_METHODS, timeout=120, record_dir=record, retry=True), db_path)
     indexer.open()
     faucet = None
     if cfg.faucet_enabled:

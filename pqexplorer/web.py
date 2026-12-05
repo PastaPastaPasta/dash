@@ -14,7 +14,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 from . import __version__, pages, ui
 from . import db as store
-from .faucet import Refused
+from .faucet import Refused, client_key
 from .html import H
 
 log = logging.getLogger("pqexplorer.web")
@@ -81,17 +81,21 @@ class App:
             db.close()
             self.local.db = None
 
-    def form_token(self, now=None):
-        stamp = str(int(time.time() if now is None else now))
-        return stamp + "." + hmac.new(self.form_key, stamp.encode(), hashlib.sha256).hexdigest()[:32]
+    def form_mac(self, stamp, client):
+        return hmac.new(self.form_key, f"{stamp}|{client}".encode(), hashlib.sha256).hexdigest()[:32]
 
-    def form_token_ok(self, token, now=None):
+    def form_token(self, client, now=None):
+        """A token for the faucet's form, good for a while and for the network address it was given to:
+        a page elsewhere cannot hand its visitors a token that it fetched itself"""
+        stamp = str(int(time.time() if now is None else now))
+        return stamp + "." + self.form_mac(stamp, client)
+
+    def form_token_ok(self, token, client, now=None):
         stamp, _, mac = (token or "").partition(".")
-        if not stamp.isdigit():
+        if not (stamp.isascii() and stamp.isdigit() and len(stamp) < 12):
             return False
-        good = hmac.new(self.form_key, stamp.encode(), hashlib.sha256).hexdigest()[:32]
         age = (time.time() if now is None else now) - int(stamp)
-        return hmac.compare_digest(mac, good) and 0 <= age <= FORM_TOKEN_LIFE
+        return hmac.compare_digest(mac.encode(), self.form_mac(stamp, client).encode()) and 0 <= age <= FORM_TOKEN_LIFE
 
 
 class Ctx:
@@ -138,7 +142,7 @@ def faucet_page(ctx, error=None, value="", sent=None):
         H.label("Address", for_="address"),
         H.input(type="text", name="address", id="address", value=value, required=True, maxlength="120", autocomplete="off",
                 autocapitalize="none", spellcheck="false", placeholder="tds1z… or a legacy address", cls="mono"),
-        H.input(type="hidden", name="token", value=app.form_token()),
+        H.input(type="hidden", name="token", value=app.form_token(client_key(ctx.client_ip))),
         H.div(message, cls="form-message-slot"),
         H.button(f"Send {ui.amount_text(app.faucet.amount_sat)} {cfg.unit}", type="submit", cls="button primary", disabled=empty or out),
         H.p("The faucet is empty right now." if empty else "The faucet has reached its limit for the last 24 hours." if out else None,
@@ -170,6 +174,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "pqexplorer"
     sys_version = ""
     protocol_version = "HTTP/1.1"
+    timeout = 30  # a connection that sends nothing for this long is closed
     app = None
 
     def log_message(self, fmt, *args):
@@ -179,7 +184,9 @@ class Handler(BaseHTTPRequestHandler):
         """The visitor's address: the socket's, or the one a known number of reverse proxies in front reported"""
         hops = self.app.cfg.proxy_hops
         if hops:
-            forwarded = [part.strip() for part in self.headers.get("X-Forwarded-For", "").split(",") if part.strip()]
+            # every X-Forwarded-For line counts: a proxy may add a line of its own below the visitor's
+            lines = self.headers.get_all("X-Forwarded-For") or []
+            forwarded = [part.strip() for part in ",".join(lines).split(",") if part.strip()]
             if len(forwarded) >= hops:
                 return forwarded[-hops]
         return self.client_address[0]
@@ -272,13 +279,14 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length", ""))
         except ValueError:
             return self.send(411, "Length required", "text/plain; charset=utf-8")
-        if length > MAX_FORM or "application/x-www-form-urlencoded" not in self.headers.get("Content-Type", ""):
+        if not 0 <= length <= MAX_FORM or "application/x-www-form-urlencoded" not in self.headers.get("Content-Type", ""):
             self.close_connection = True
             return self.send(413, "Request too large", "text/plain; charset=utf-8")
         form = {key: values[0] for key, values in parse_qs(self.rfile.read(length).decode("utf-8", "replace"), max_num_fields=4).items()}
         ctx = Ctx(app, query, self.client_ip())
         value = form.get("address", "")[:120]
-        if self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none") or not app.form_token_ok(form.get("token")):
+        if (self.headers.get("Sec-Fetch-Site", "same-origin") not in ("same-origin", "none")
+                or not app.form_token_ok(form.get("token"), client_key(ctx.client_ip))):
             return self.send(400, faucet_page(ctx, error="The form had expired. Check the address and send it again.", value=value))
         try:
             _, txid = app.faucet.request(value, ctx.client_ip)
