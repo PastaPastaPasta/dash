@@ -722,7 +722,7 @@ class PQRetiredLocksTest(DashTestFramework):
         child_hex, child = signed([conflict["txid"]], Decimal("0.02"), [conflict])
         for tx_hex in (conflict_hex, child_hex):
             target.sendrawtransaction(tx_hex)
-        # Another spend of that output, which pays what the others ask and less than this node does
+        # Another spend of that output, which pays what the others ask and less than this node asks of a payment without a lock
         locked_hex, locked = signed([pq_coin], Decimal("0.000025"))
         node.sendrawtransaction(locked_hex)
         self.wait_for_lock_on(others, locked["txid"])
@@ -730,7 +730,8 @@ class PQRetiredLocksTest(DashTestFramework):
         peer.send_and_ping(from_hex(msg_isdlock(), node.getislocks([locked["txid"]])[0]["hex"]))
         self.wait_until(lambda: self.lock_processed(target, locked["txid"]) > 0)
         time.sleep(1)
-        assert_equal(target.testmempoolaccept([locked_hex])[0]["reject-reason"], "mempool min fee not met")
+        # (a full mempool asks no more than the relay minimum of a payment that a lock waits for)
+        assert target.testmempoolaccept([locked_hex])[0]["allowed"]
         # (trying it has removed nothing)
         mempool = target.getrawmempool()
         assert conflict["txid"] in mempool and child["txid"] in mempool
@@ -774,10 +775,7 @@ class PQRetiredLocksTest(DashTestFramework):
         mempool = target.getrawmempool()
         assert conflict["txid"] in mempool and child["txid"] in mempool and locked["txid"] not in mempool
 
-        self.log.info("Alone, the locked payment makes what conflicts with it give way, when it pays what the node asks")
-        assert_raises_rpc_error(-26, "mempool min fee not met", target.sendrawtransaction, locked_hex)
-        assert conflict["txid"] in target.getrawmempool()
-        target.prioritisetransaction(locked["txid"], COIN // 100)
+        self.log.info("Alone, the locked payment is taken for less than the full mempool asks, and what conflicts with it gives way")
         assert_equal(target.sendrawtransaction(locked_hex), locked["txid"])
         mempool = target.getrawmempool()
         assert locked["txid"] in mempool
