@@ -227,6 +227,15 @@ static void ApplyPQCLOptions(Consensus::Params& consensus, const CChainParams::P
             pqcl.freezeHeight, pqcl.activationHeight, pqcl.freezeContestWindow, pqcl.freezeRegistrationLead,
             pqcl.freezeHeight - pqcl.freezeContestWindow - pqcl.freezeRegistrationLead));
     }
+    if (pqcl.activationHeight != Consensus::PQCLParams::NEVER && pqcl.enforceHeight != Consensus::PQCLParams::NEVER &&
+        int64_t{pqcl.enforceHeight} < int64_t{pqcl.activationHeight} + pqcl.freezeRegistrationLead) {
+        throw std::runtime_error(strprintf(
+            "pqcl: certificates enforced from height %d come too soon after the activation at %d: keys are "
+            "registered from the activation on, and before a quorum has members there is no ChainLock. With a "
+            "registration lead of %d blocks the enforcement height must not lie below %d",
+            pqcl.enforceHeight, pqcl.activationHeight, pqcl.freezeRegistrationLead,
+            int64_t{pqcl.activationHeight} + pqcl.freezeRegistrationLead));
+    }
     // With a version bit the activation is known to a node only when it is reached
     const Consensus::BIP9Deployment& bit{consensus.vDeployments[Consensus::DEPLOYMENT_PQCL]};
     if (pqcl.activationHeight == Consensus::PQCLParams::NEVER && bit.nStartTime != Consensus::BIP9Deployment::NEVER_ACTIVE &&

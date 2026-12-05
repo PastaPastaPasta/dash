@@ -23,6 +23,8 @@ neither stores it. The 33,000-byte limit is node 2's alone.
 
 Then node 0's data directory, written without any parameters, is opened with
 the deployment active below its tip: it holds no attestation data, and opens.
+With certificates enforced fewer blocks above that activation than the
+registration lead, the node does not start.
 
 Once that chain has had an attestation key, its data directory opens with the
 deployment and with nothing else, also after the key has left its slot: what
@@ -47,7 +49,7 @@ OVERSIZE = "bad-txns-payload-oversize"
 MAX_TX_EXTRA_PAYLOAD = 10000
 MAX_ATTESTATION_PAYLOAD = 33000
 SIZES = (9000, MAX_TX_EXTRA_PAYLOAD, MAX_TX_EXTRA_PAYLOAD + 1, 20000, MAX_ATTESTATION_PAYLOAD, MAX_ATTESTATION_PAYLOAD + 1, 60000)
-SCHEDULED = ["-pqclactivationheight=100000", "-pqclparams=xmss:4:3:8:100000:100100:5"]
+SCHEDULED = ["-pqclactivationheight=100000", "-pqclparams=xmss:4:3:8:100050:100100:5"]
 ACTIVE = ["-pqclactivationheight=1", "-pqclparams=xmss:4:3:8"]
 #: getblock of a block that failed before its header was indexed, and of one whose header was
 NO_HEADER = (-5, "Block not found")
@@ -189,7 +191,13 @@ class PQCLDormancyTest(DashTestFramework):
         self.log.info("A database written without the deployment opens with the deployment active below its tip")
         tip_height = node0.getblockcount()
         late_activation = [f"-pqclactivationheight={tip_height - 20}", "-pqclparams=xmss:4:3:8"]
-        self.restart_node(0, extra_args=late_activation)
+        self.stop_node(0)
+        # Not with certificates enforced before the registration lead (8 blocks) is over
+        for enforce_height in (tip_height - 20, tip_height - 13):
+            node0.assert_start_raises_init_error(
+                [late_activation[0], f"{late_activation[1]}:{enforce_height}"],
+                "come too soon after the activation", match=ErrorMatch.PARTIAL_REGEX)
+        self.start_node(0, extra_args=late_activation)
         assert self.is_active(node0)
         assert_equal(node0.getblockcount(), tip_height)
         self.connect_nodes(0, 2)

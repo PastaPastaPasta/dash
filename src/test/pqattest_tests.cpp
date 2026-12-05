@@ -1727,10 +1727,15 @@ BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
         BOOST_CHECK_EQUAL(stages.freeze, 480);
     }
     {
-        // Certificates may be enforced from the activation on, and an activation after the
-        // enforcement height does not reach that stage, whatever the height
-        BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:400", 400).enforcement, 400);
-        const Stages late{stages_with("xmss:4:3:8:400", 401)};
+        // An activation after the enforcement height does not reach that stage, whatever the
+        // height. A version bit can become active that late; a configured height is refused.
+        Consensus::Params consensus{chain_with("xmss:4:3:8:400", 392)->GetConsensus()};
+        VersionBitsCache cache;
+        BOOST_CHECK_EQUAL(GetStages(nullptr, consensus, cache).enforcement, 400);
+        consensus.pqcl.activationHeight = 400;
+        BOOST_CHECK_EQUAL(GetStages(nullptr, consensus, cache).enforcement, 400);
+        consensus.pqcl.activationHeight = 401;
+        const Stages late{GetStages(nullptr, consensus, cache)};
         BOOST_CHECK_EQUAL(late.activation, 401);
         BOOST_CHECK_EQUAL(late.enforcement, Stages::NEVER);
         BOOST_CHECK(!late.Enforced(1000000));
@@ -1747,6 +1752,8 @@ BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
     BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:-1:480", 472).freeze, 480);
     BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:-1:480:20", 452).freeze, 480);
     BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:-1:480:20:50", 410).freeze, 480);
+    BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:400", 392).enforcement, 400);
+    BOOST_CHECK_EQUAL(stages_with("xmss:4:3:8:400:480:0:50", 350).enforcement, 400);
     // With the activation at a configured height the parameters are refused
     for (const auto& [params, activation] : std::vector<std::pair<std::string, int>>{
              {"xmss:4:3:8:-1:480", 473},       // inside the lead
@@ -1755,6 +1762,11 @@ BOOST_AUTO_TEST_CASE(stage_heights_are_the_chain_parameters)
              {"xmss:4:3:8:-1:480:20", 453},    // the lead reaches into the window
              {"xmss:4:3:8:-1:480:20", 461},    // inside the window: the freeze would void every slot
              {"xmss:4:3:8:-1:480:20:50", 411}, // a lead of the chain's choosing
+             // Certificates enforced before the lead is over: no key may be registered yet
+             {"xmss:4:3:8:400", 393},
+             {"xmss:4:3:8:400", 400},
+             {"xmss:4:3:8:400", 401},
+             {"xmss:4:3:8:400:480:0:50", 351},
          }) {
         BOOST_CHECK_THROW(chain_with(params, activation), std::runtime_error);
     }
@@ -1876,8 +1888,9 @@ BOOST_AUTO_TEST_CASE(certificates_are_not_enforced_just_above_a_version_bit_acti
     // Below the first height at which the bit can become active, the stage is not reached at all
     BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:293", "-vbparams", bit));
     BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8", "-vbparams", bit));
-    // With the activation at a configured height the stages are known at every tip
-    BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:303", "-pqclactivationheight", "300"));
+    // With the activation at a configured height the stages are known at every tip: what is
+    // asked of the enforcement height there is the registration lead, here of three blocks
+    BOOST_CHECK_NO_THROW(regtest_with("mldsa65:4:3:8:303:480:0:3", "-pqclactivationheight", "300"));
 }
 
 BOOST_AUTO_TEST_CASE(chain_parameters)
