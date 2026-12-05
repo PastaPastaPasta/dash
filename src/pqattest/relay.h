@@ -118,6 +118,13 @@ public:
         return it != m_counts.end() && it->second.occasions >= m_limit && !Over(it->second, now);
     }
 
+    /** On how many occasions within the window it has let requests run out. */
+    [[nodiscard]] int Occasions(const Key& key, std::chrono::microseconds now) const
+    {
+        const auto it{m_counts.find(key)};
+        return it != m_counts.end() && !Over(it->second, now) ? it->second.occasions : 0;
+    }
+
     /** A connection is gone. What was counted for it alone goes with it. */
     void Disconnected(const Key& key)
     {

@@ -28,9 +28,12 @@
 #include <validation.h>
 #include <validationinterface.h>
 
+#include <algorithm>
+#include <chrono>
 #include <ios>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -48,6 +51,10 @@ class ObjectHandler final : public NetHandler
 public:
     using NetHandler::NetHandler;
 
+    //! What a step did: the objects that a peer sent, and those that the node then had
+    std::vector<std::pair<NodeId, CInv>> m_sent;
+    std::vector<CInv> m_accepted;
+
     void ProcessMessage(CNode& pfrom, const std::string& msg_type, DataStream& vRecv) override
     {
         const bool attestation{msg_type == NetMsgType::PQCLATT};
@@ -56,12 +63,38 @@ public:
         vRecv >> n >> accepted;
         const CInv inv{attestation ? MSG_PQCL_ATT : MSG_PQCL_CERT, ObjectId(n)};
         LOCK(::cs_main);
+        m_sent.emplace_back(pfrom.GetId(), inv);
         // An object that was not asked for is dropped unread, as that handler drops it
         if (m_peer_manager->PeerConsumeGetDataResponse(pfrom.GetId(), inv) == GetDataResponse::UNREQUESTED) return;
         m_peer_manager->PeerEraseObjectRequest(pfrom.GetId(), inv);
-        if (accepted & 1) m_peer_manager->PeerForgetObjectRequest(inv);
+        if (accepted & 1) {
+            m_peer_manager->PeerForgetObjectRequest(inv);
+            m_accepted.push_back(inv);
+        }
     }
 };
+
+ObjectHandler* g_handler;
+
+//! After this long a request has run out (GetObjectInterval of these types)
+constexpr std::chrono::seconds REQUEST_INTERVAL{5};
+
+struct PeerRequests {
+    std::vector<std::pair<CInv, std::chrono::microseconds>> asked_beside;
+    int run_out{0};
+    size_t tracked{0};
+};
+
+PeerRequests RequestsOf(const CNode& node)
+{
+    CNodeStateStats stats;
+    Assert(g_setup->m_node.peerman->GetNodeStateStats(node.GetId(), stats));
+    return {std::move(stats.m_pqcl_asked_beside), stats.m_pqcl_requests_run_out,
+            g_setup->m_node.peerman->PeerGetRequestedObjectCount(node.GetId())};
+}
+
+template <typename T>
+bool Has(const std::vector<T>& in, const T& what) { return std::find(in.begin(), in.end(), what) != in.end(); }
 } // namespace
 
 void initialize_pqattest_object_requests()
@@ -78,7 +111,9 @@ void initialize_pqattest_object_requests()
     // Every message of Dash's own passes the handler of mnauth, which asserts that this store
     // was loaded or written. No test setup does either.
     Assert(g_setup->m_node.mn_metaman->LoadCache(/*load_cache=*/false));
-    g_setup->m_node.peerman->AddExtraHandler(std::make_unique<ObjectHandler>(g_setup->m_node.peerman.get()));
+    auto handler{std::make_unique<ObjectHandler>(g_setup->m_node.peerman.get())};
+    g_handler = handler.get();
+    g_setup->m_node.peerman->AddExtraHandler(std::move(handler));
 }
 
 // Announcements, requests and answers of attestations and certificates between several peers,
@@ -120,7 +155,9 @@ FUZZ_TARGET(pqattest_object_requests, .init = initialize_pqattest_object_request
 
     // Two bytes a step, so that every byte of an input decides something: who, what, which of the
     // eight objects; how many seconds have passed (a request runs out after five), attestation or
-    // certificate, and whether the node accepts the object that is sent
+    // certificate, and whether the node accepts the object that is sent. At most seven seconds a
+    // step and 400 steps: within the hour for which a peer's occasions are counted, so that what
+    // is checked below of the count holds (it never falls)
     LIMITED_WHILE(fuzzed_data_provider.remaining_bytes() >= 2, 400)
     {
         const auto what{fuzzed_data_provider.ConsumeIntegral<uint8_t>()};
@@ -158,6 +195,10 @@ FUZZ_TARGET(pqattest_object_requests, .init = initialize_pqattest_object_request
             break;
         }
 
+        std::vector<PeerRequests> before;
+        for (const CNode* peer : peers) before.push_back(RequestsOf(*peer));
+        g_handler->m_sent.clear();
+        g_handler->m_accepted.clear();
         connman.FlushSendBuffer(node);
         if (!net_msg.m_type.empty()) (void)connman.ReceiveMsgFrom(node, std::move(net_msg));
 
@@ -169,6 +210,40 @@ FUZZ_TARGET(pqattest_object_requests, .init = initialize_pqattest_object_request
             } catch (const std::ios_base::failure&) {
             }
             g_setup->m_node.peerman->SendMessages(&node);
+        }
+
+        // What is counted against a peer, against what the step did. A request that is made
+        // beside is out until the peer sends the object, the node has it from anybody, or the
+        // node looks at what it has out with that peer after the interval: only the last is
+        // counted, once however many run out together.
+        const std::chrono::microseconds time{std::chrono::seconds{now}};
+        for (size_t i = 0; i < peers.size(); ++i) {
+            const CNode& peer{*peers[i]};
+            const PeerRequests after{RequestsOf(peer)};
+            const bool acted{&peer == &node};
+            bool ran_out{false};
+            for (const auto& asked : before[i].asked_beside) {
+                const bool sent{Has(g_handler->m_sent, {peer.GetId(), asked.first})};
+                const bool accepted{Has(g_handler->m_accepted, asked.first)};
+                const bool still_out{Has(after.asked_beside, asked)};
+                if (sent || accepted) {
+                    Assert(!still_out);
+                } else if (acted && asked.second + REQUEST_INTERVAL <= time) {
+                    // A peer that is being disconnected is not looked at anymore
+                    Assert(!still_out || node.fDisconnect);
+                    ran_out = !still_out;
+                } else {
+                    Assert(still_out);
+                }
+            }
+            for (const auto& asked : after.asked_beside) {
+                Assert(!Has(g_handler->m_accepted, asked.first));
+                Assert(asked.second == time || Has(before[i].asked_beside, asked));
+            }
+            Assert(after.run_out >= before[i].run_out && after.run_out <= before[i].run_out + 1);
+            if (ran_out) Assert(after.run_out > 0);
+            // The requests that the tracker has out run out for a peer whoever the node looks at
+            if (after.run_out > before[i].run_out) Assert(ran_out || before[i].tracked > 0);
         }
     }
     SyncWithValidationInterfaceQueue();

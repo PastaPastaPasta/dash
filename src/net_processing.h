@@ -81,6 +81,10 @@ struct CNodeStateStats {
     bool m_addr_relay_enabled{false};
     ServiceFlags their_services;
     std::chrono::seconds time_offset{0};
+    //! The attestations and certificates it is asked for beside a request that is out, and since when
+    std::vector<std::pair<CInv, std::chrono::microseconds>> m_pqcl_asked_beside;
+    //! On how many occasions it is counted to have let requests for them run out
+    int m_pqcl_requests_run_out{0};
 };
 
 struct PeerManagerInfo {

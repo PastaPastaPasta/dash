@@ -2134,6 +2134,9 @@ bool PeerManagerImpl::GetNodeStateStats(NodeId nodeid, CNodeStateStats& stats) c
             if (queue.pindex)
                 stats.vHeightInFlight.push_back(queue.pindex->nHeight);
         }
+        stats.m_pqcl_asked_beside.assign(state->m_pqcl_asked_beside.begin(), state->m_pqcl_asked_beside.end());
+        stats.m_pqcl_requests_run_out = m_pqcl_requests_expired.Occasions(state->m_pqcl_expired_key,
+                                                                          GetTime<std::chrono::microseconds>());
     }
 
     PeerRef peer = GetPeerRef(nodeid);
