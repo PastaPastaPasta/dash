@@ -582,8 +582,13 @@ void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock,
 
     m_is_manager.CacheTipHeight(pindex);
 
-    // The transactions of a block for which locks are not read are not watched for one
-    if (m_mn_sync.IsBlockchainSynced() && !pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)) {
+    if (pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)) {
+        // The transactions of a block for which locks are not read are not watched for one, also
+        // those that were watched in the mempool. No lock that comes later finds this block
+        for (const auto& tx : pblock->vtx) {
+            m_is_manager.RemoveNonLockedTx(tx->GetHash(), /*retryChildren=*/false);
+        }
+    } else if (m_mn_sync.IsBlockchainSynced()) {
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
         for (const auto& tx : pblock->vtx) {
             if (!instantsend::HasLockInputs(*tx)) {
@@ -627,12 +632,6 @@ void NetInstantSend::NotifyChainLock(const CBlockIndex* pindex, const std::share
 void NetInstantSend::ResolveBlockConflicts(const uint256& islockHash, const instantsend::InstantSendLock& islock)
 {
     auto conflicts = m_is_manager.RetrieveISConflicts(islockHash, islock);
-
-    // A block of a height for which the chain does not read InstantSend locks is not judged by
-    // one, also by a lock that was on its way through this node when that height came
-    std::erase_if(conflicts, [&](const auto& conflict) {
-        return pqattest::InstantSendOffAfter(conflict.first->pprev, m_chainman);
-    });
 
     // Lets see if any of the conflicts was already mined into a ChainLocked block
     bool hasChainLockedConflict = false;

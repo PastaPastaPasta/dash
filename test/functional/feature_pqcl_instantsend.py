@@ -17,7 +17,8 @@ heard of the lock:
   was above the height takes it down when it hears of the lock;
 - a node that holds a lock from below the height, and the locked transaction
   in its mempool, takes a block of that height with a conflicting transaction;
-  a node that gets that block first and the lock afterwards keeps it;
+  a node that gets that block first and the lock afterwards keeps it, and
+  once its ChainLock is a certificate a node takes no lock in;
 - from the height a transaction is mined and its block attested as they come,
   nothing is locked, and RPC reports no InstantSend lock, of before or after;
 - two locks that contradict each other, given to half of the nodes in one
@@ -28,6 +29,7 @@ heard of the lock:
 
 from decimal import Decimal
 from io import BytesIO
+import time
 
 from test_framework.authproxy import JSONRPCException
 from test_framework.messages import CInv, hash256, msg_inv, msg_isdlock, tx_from_hex, uint256_from_str
@@ -221,6 +223,22 @@ class PQCLInstantSendTest(PQCLTestFramework):
         # The node that is given the block holds the lock from below the height, and the
         # transaction it locks
         assert_equal(early.submitblock(last.getblock(tip, 0)), None)
+
+        self.log.info("A node that has the block and no certificate for it takes the lock in and keeps the block")
+        # Open to the test's own connection and to no node: no certificate reaches it
+        last.setnetworkactive(True)
+        last_sender = last.add_p2p_connection(LockSender())
+        with last.assert_debug_log([], unexpected_msgs=["invalidating block"]):
+            with last.assert_debug_log(["received islock", "processing islock"], timeout=30):
+                last_sender.send_isdlock(isdlock)
+                last_sender.sync_with_ping()
+            assert_raises_rpc_error(-25, "bad-txns-inputs-missingorspent", last.sendrawtransaction, raw_locked)
+            self.bump_mocktime(1)
+            last.syncwithvalidationinterfacequeue()
+            time.sleep(1)
+        assert_equal(last.getbestblockhash(), tip)
+        assert not last.getblock(tip)["chainlock"]
+        last.disconnect_p2ps()
         self.reconnect_isolated_node(last.index, hub)
         self.sync_blocks()
         assert_equal(node0.getbestblockhash(), tip)
@@ -231,17 +249,6 @@ class PQCLInstantSendTest(PQCLTestFramework):
         for node in self.nodes:
             best = node.getbestchainlock()
             assert_equal((best["blockhash"], best["signature"]), (tip, ZERO_SIG))
-
-        self.log.info("A node that has the block and gets the lock afterwards keeps the block")
-        last_sender = last.add_p2p_connection(LockSender())
-        with last.assert_debug_log([], unexpected_msgs=["invalidating block"]):
-            last_sender.send_isdlock(isdlock)
-            last_sender.sync_with_ping()
-            assert_raises_rpc_error(-25, "bad-txns-inputs-missingorspent", last.sendrawtransaction, raw_locked)
-            self.bump_mocktime(1)
-            last.syncwithvalidationinterfacequeue()
-        assert not self.holds_lock(last, locked)
-        assert_equal(last.getbestblockhash(), tip)
 
         self.log.info("From the height nothing is locked, and RPC reports no lock of before either")
         fresh = node0.sendtoaddress(node0.getnewaddress(), 1)
@@ -260,6 +267,19 @@ class PQCLInstantSendTest(PQCLTestFramework):
                 assert not info["instantlock_internal"]
                 assert info["chainlock"] and info["instantlock"]
             assert_raises_rpc_error(-5, "No such mempool or blockchain transaction", node.getrawtransaction, locked, True)
+
+        self.log.info("A node whose ChainLock is a certificate takes no lock in")
+        # A lock that no node has seen, signed by the quorum's members when they are asked to
+        unseen = self.create_isdlock(node0.getrawtransaction(fresh))
+        last_sender = last.add_p2p_connection(LockSender())
+        with last.assert_debug_log([], unexpected_msgs=["received islock", "processing islock"]):
+            last_sender.send_message(unseen)
+            last_sender.sync_with_ping()
+            self.bump_mocktime(1)
+            last.syncwithvalidationinterfacequeue()
+            time.sleep(1)
+        last.disconnect_p2ps()
+        assert_equal(last.getbestblockhash(), tip)
 
         self.log.info("Two locks that contradict each other, in one order to half of the nodes and in the other to the rest")
         # Whoever can sign for the InstantSend quorum can make two. Here its members are asked
