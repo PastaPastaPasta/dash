@@ -989,8 +989,9 @@ std::vector<pqsig::LeafSpend> PQScriptPubKeyMan::SpendableLeaves(const KeyId& id
         // through it now may not confirm before then.
         return {it->second.leaves[1]};
     }
-    if (id.first == PQAddressType::MLDSA && m_avoid_mldsa) {
-        // The hash-based leaf is why the address has two
+    if (id.first == PQAddressType::MLDSA && (m_avoid_mldsa || !m_chain_state.mldsa_active)) {
+        // The hash-based leaf is why the address has two. Where the chain has not taken ML-DSA
+        // up, a spend through the other leaf would not be relayed.
         return {it->second.leaves[1]};
     }
     return it->second.leaves;
@@ -1182,9 +1183,11 @@ bool PQScriptPubKeyMan::SignPQ(Span<const unsigned char> typed_pubkey, const uin
         if (failed) return false;
     }
 
-    unsigned char random[16];
+    unsigned char random[pqsig::SIGN_RANDOM_SIZE];
     GetStrongRandBytes(random);
-    if (!pqsig::SignTyped(key_type, seckey, state, random, sighash, sig)) return false;
+    const bool ok{pqsig::SignTyped(key_type, seckey, state, random, sighash, sig)};
+    memory_cleanse(random, sizeof(random));
+    if (!ok) return false;
     if (state) m_own_signature_ids[{id, *state}] = pqsig::SignatureId(sig);
     return true;
 }

@@ -178,6 +178,7 @@
 #ifdef ENABLE_ZMQ
 #include <zmq/zmqabstractnotifier.h>
 #include <zmq/zmqnotificationinterface.h>
+#include <zmq/zmqpublishnotifier.h>
 #include <zmq/zmqrpc.h>
 #endif
 
@@ -736,6 +737,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     argsman.AddArg("-zmqpubrawtxlock=<address>", "Enable publish raw transaction (locked via InstantSend) in <address>", ArgsManager::ALLOW_ANY, OptionsCategory::ZMQ);
     argsman.AddArg("-zmqpubrawtxlocksig=<address>", "Enable publish raw transaction (locked via InstantSend) and ISLOCK in <address>", ArgsManager::ALLOW_ANY, OptionsCategory::ZMQ);
     argsman.AddArg("-zmqpubsequence=<address>", "Enable publish hash block and tx sequence in <address>", ArgsManager::ALLOW_ANY, OptionsCategory::ZMQ);
+    argsman.AddArg("-zmqserialversion", strprintf("Sets the serialization of the transactions and blocks that the raw topics publish, on a chain whose transactions can have witnesses: without them (0), which is what software from before reads, or with them (1); a block whose witnesses the node does not have any more is published without them either way (default: %d)", DEFAULT_ZMQ_SERIALIZE_VERSION), ArgsManager::ALLOW_ANY, OptionsCategory::ZMQ);
     argsman.AddArg("-zmqpubhashblockhwm=<n>", strprintf("Set publish hash block outbound message high water mark (default: %d)", CZMQAbstractNotifier::DEFAULT_ZMQ_SNDHWM), ArgsManager::ALLOW_ANY, OptionsCategory::ZMQ);
     argsman.AddArg("-zmqpubhashchainlockhwm=<n>", strprintf("Set publish hash chain lock outbound message high water mark (default: %d)", CZMQAbstractNotifier::DEFAULT_ZMQ_SNDHWM), ArgsManager::ALLOW_ANY, OptionsCategory::ZMQ);
     argsman.AddArg("-zmqpubhashgovernanceobjecthwm=<n>", strprintf("Set publish hash governance object outbound message high water mark (default: %d)", CZMQAbstractNotifier::DEFAULT_ZMQ_SNDHWM), ArgsManager::ALLOW_ANY, OptionsCategory::ZMQ);
@@ -775,6 +777,7 @@ void SetupServerArgs(ArgsManager& argsman, bool can_listen_ipc)
     hidden_args.emplace_back("-zmqpubrawtxlock=<address>");
     hidden_args.emplace_back("-zmqpubrawtxlocksig=<address>");
     hidden_args.emplace_back("-zmqpubsequence=<n>");
+    hidden_args.emplace_back("-zmqserialversion");
     hidden_args.emplace_back("-zmqpubhashblockhwm=<n>");
     hidden_args.emplace_back("-zmqpubhashchainlockhwm=<n>");
     hidden_args.emplace_back("-zmqpubhashgovernanceobjecthwm=<n>");
@@ -1382,6 +1385,9 @@ bool AppInitParameterInteraction(const ArgsManager& args)
 
     if (const int64_t version{args.GetIntArg("-rpcserialversion", DEFAULT_RPC_SERIALIZE_VERSION)}; version < 0 || version > 1) {
         return InitError(Untranslated("Unknown rpcserialversion requested: it is 0 (without witnesses) or 1 (with witnesses)."));
+    }
+    if (const int64_t version{args.GetIntArg("-zmqserialversion", 0)}; version < 0 || version > 1) {
+        return InitError(Untranslated("Unknown zmqserialversion requested: it is 0 (without witnesses) or 1 (with witnesses)."));
     }
 
     peer_connect_timeout = args.GetIntArg("-peertimeout", DEFAULT_PEER_CONNECT_TIMEOUT);
@@ -2008,7 +2014,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     g_zmq_notification_interface = CZMQNotificationInterface::Create(
         [&chainman = node.chainman](CBlock& block, const CBlockIndex& index) {
             assert(chainman);
-            return chainman->m_blockman.ReadBlockFromDisk(block, index);
+            if (!chainman->m_blockman.ReadBlockFromDisk(block, index)) return false;
+            // With its witnesses where those are asked for and the node has them
+            if (ZmqSerializationWithWitness()) chainman->m_blockman.AttachBlockWitnesses(block, index);
+            return true;
         },
         [&chainman = node.chainman, &mempool = node.mempool](const uint256& txid) {
             assert(chainman);
@@ -2546,8 +2555,9 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     } else {
         LogPrintf("Setting NODE_NETWORK on non-prune mode\n");
         nLocalServices = ServiceFlags(nLocalServices | NODE_NETWORK);
-        if (IsTxWitnessKnown() && chainman.m_blockman.GetWitnessPruneDepth() == 0 && !chainman.m_blockman.m_have_pruned_witnesses) {
-            // Said by a node that has every block and has never dropped a witness
+        if (IsTxWitnessKnown() && chainman.m_blockman.GetWitnessPruneDepth() == 0) {
+            // Said by a node that has every block and is to keep every witness, for as long as
+            // it has never been without one: BlockManager::KeepsAllWitnesses()
             nLocalServices = ServiceFlags(nLocalServices | NODE_WITNESS);
         }
     }

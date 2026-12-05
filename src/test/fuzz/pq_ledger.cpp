@@ -138,7 +138,7 @@ void initialize_pq_ledger()
     const uint256 message{1};
     for (uint64_t state = 0; state < STATES; ++state) {
         std::vector<uint8_t> signature;
-        const bool is_signed{pqsig::SignTyped(pqsig::KEY_TYPE_SHRINCS, seckey, state, std::array<uint8_t, 16>{}, message, signature)};
+        const bool is_signed{pqsig::SignTyped(pqsig::KEY_TYPE_SHRINCS, seckey, state, std::array<uint8_t, pqsig::SIGN_RANDOM_SIZE>{}, message, signature)};
         assert(is_signed);
         assert(shrincs::StateCounterFromSignature(signature, pqsig::SignatureLedger::SHAPE, pqsig::SignatureLedger::DEPTH) == state);
         g_signatures.push_back(std::move(signature));

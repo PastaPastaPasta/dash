@@ -122,6 +122,15 @@ enum : uint32_t {
     // upgrades. Never a mandatory flag.
     SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_PQ = (1U << 19),
 
+    // The key type of ML-DSA-44 is assigned in post-quantum leaves. Without it a key of that
+    // type is one of a type reserved for upgrades: setting the flag narrows what is valid.
+    SCRIPT_VERIFY_PQ_MLDSA = (1U << 20),
+
+    // Discourage a post-quantum spend whose leaf verified more ECDSA signatures than an input
+    // of its weight verifies under the rules before witnesses (PQ_STANDARD_WEIGHT_PER_ECDSA_CHECK).
+    // Never a mandatory flag.
+    SCRIPT_VERIFY_DISCOURAGE_DENSE_PQ_CHECKS = (1U << 21),
+
     // Constants to point to the highest flag in use. Add new flags above this line.
     //
     SCRIPT_VERIFY_END_MARKER

@@ -187,10 +187,11 @@ void CChainParams::ApplyPQOptions(const PQOptions& opts)
         dep.nWindowSize = vb.window_size;
         dep.nThresholdStart = vb.threshold_start;
         dep.nThresholdMin = vb.threshold_start;
-        dep.useEHF = false;
+        dep.useEHF = vb.use_ehf > 0;
     }
     if (opts.retirement_grace) consensus.nPQRetirementGrace = *opts.retirement_grace;
     if (opts.masternode_payout_height) consensus.PQMasternodePayoutHeight = *opts.masternode_payout_height;
+    if (opts.mldsa_height) consensus.PQMlDsaHeight = *opts.mldsa_height;
     if (opts.masternode_payouts_with_retirement) consensus.fPQMasternodePayoutsWithRetirement = *opts.masternode_payouts_with_retirement;
     if (opts.test_tripwire_key) consensus.pqTestTripwirePubKey = *opts.test_tripwire_key;
 }
@@ -1402,6 +1403,7 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_PQ_LOCKDOWN].useEHF = false;
         consensus.nPQRetirementGrace = 100;
         consensus.fPQMasternodePayoutsWithRetirement = true;
+        consensus.PQMlDsaHeight = 0; // with post-quantum outputs, unless -pqmldsaheight says otherwise
 
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].bit = 17;
         consensus.vDeployments[Consensus::DEPLOYMENT_PQCL].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;

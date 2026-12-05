@@ -145,6 +145,12 @@ unsigned int MaxProtocolMessageLength()
     return std::max<unsigned int>(MAX_PROTOCOL_MESSAGE_LENGTH, MaxBlockTotalSize(MaxBlockSize()) + 1024 * 1024);
 }
 
+unsigned int MaxProtocolMessageLength(std::string_view msg_type)
+{
+    const bool carries_a_block{msg_type == NetMsgType::BLOCK || msg_type == NetMsgType::BLOCKTXN || msg_type == NetMsgType::CMPCTBLOCK};
+    return carries_a_block ? MaxProtocolMessageLength() : MAX_PROTOCOL_MESSAGE_LENGTH;
+}
+
 size_t CSerializedNetMsg::GetMemoryUsage() const noexcept
 {
     // Don't count the dynamic memory used for the m_type string, by assuming it fits in the
@@ -692,6 +698,7 @@ bool CNode::ReceiveMsgBytes(Span<const uint8_t> msg_bytes, bool& complete)
     LOCK(cs_vRecv);
     m_last_recv = std::chrono::duration_cast<std::chrono::seconds>(time);
     nRecvBytes += msg_bytes.size();
+    if (fSuccessfullyConnected) m_transport->HandshakeCompleted();
     while (msg_bytes.size() > 0) {
         // absorb network data
         if (!m_transport->ReceivedBytes(msg_bytes)) {
@@ -771,9 +778,10 @@ int V1Transport::readHeader(Span<const uint8_t> msg_bytes)
         return -1;
     }
 
-    // reject messages larger than MAX_SIZE or the maximum protocol message length: the larger of
-    // what the peer's handshake allows and what the witness rules of the chain need
-    if (hdr.nMessageSize > MAX_SIZE || hdr.nMessageSize > std::max<unsigned int>(m_max_message_length, MaxProtocolMessageLength())) {
+    // reject messages larger than MAX_SIZE or what a message of this type may be: the larger of
+    // what the peer's handshake allows and what the witness rules of the chain need for the type
+    if (hdr.nMessageSize > MAX_SIZE ||
+        hdr.nMessageSize > std::max<unsigned int>(m_max_message_length, MaxMessageLength(hdr.GetCommand()))) {
         LogPrint(BCLog::NET, "Header error: Size too large (%s, %u bytes), peer=%d\n", SanitizeString(hdr.GetCommand()), hdr.nMessageSize, m_node_id);
         return -1;
     }
@@ -1331,7 +1339,8 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
     if (m_recv_buffer.size() == BIP324Cipher::LENGTH_LEN) {
         // Length descriptor received.
         m_recv_len = m_cipher.DecryptLength(MakeByteSpan(m_recv_buffer));
-        if (m_recv_len > std::max<size_t>(m_max_contents_len, MaxContentsLen(MaxProtocolMessageLength()))) {
+        // The larger of what the peer's handshake allows and what a message may be now
+        if (m_recv_len > std::max<size_t>(m_max_contents_len, MaxContentsLen(MaxMessageLength(std::nullopt)))) {
             LogPrint(BCLog::NET, "V2 transport error: packet too large (%u bytes), peer=%d\n", m_recv_len, m_nodeid);
             return false;
         }
@@ -1365,7 +1374,21 @@ bool V2Transport::ProcessReceivedPacketBytes() noexcept
                 SetReceiveState(RecvState::APP);
                 break;
             case RecvState::APP:
-                // Application message decrypted correctly. It can be extracted using GetMessage().
+                // Application message decrypted correctly. A packet longer than any could be
+                // before blocks had witnesses was let in because a block may be that long,
+                // and only now is it known what it carries: the limit of its type is applied
+                // here, as the other transport applies it when it has read the header.
+                if (m_recv_decode_buffer.size() > 1 + CMessageHeader::COMMAND_SIZE + MAX_PROTOCOL_MESSAGE_LENGTH) {
+                    Span<const uint8_t> contents{m_recv_decode_buffer};
+                    const auto msg_type{GetMessageType(contents)};
+                    // ... or what the peer's handshake allows, if that is more
+                    const size_t handshake_limit{m_max_contents_len.load() - 1 - CMessageHeader::COMMAND_SIZE};
+                    if (!msg_type || contents.size() > std::max<size_t>(handshake_limit, MaxMessageLength(*msg_type))) {
+                        LogPrint(BCLog::NET, "V2 transport error: message too large (%s, %u bytes), peer=%d\n", msg_type ? SanitizeString(*msg_type) : "of no known type", m_recv_decode_buffer.size(), m_nodeid);
+                        return false;
+                    }
+                }
+                // It can be extracted using GetMessage().
                 SetReceiveState(RecvState::APP_READY);
                 break;
             default:
