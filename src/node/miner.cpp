@@ -20,6 +20,7 @@
 #include <policy/feerate.h>
 #include <policy/policy.h>
 #include <pow.h>
+#include <pqattest/deployment.h>
 #include <primitives/transaction.h>
 #include <util/moneystr.h>
 #include <validation.h>
@@ -449,6 +450,8 @@ bool BlockAssembler::TestPackage(uint64_t packageSize, unsigned int packageSigOp
 bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& package) const
 {
     const SpecialTxRules special_tx_rules{GetSpecialTxRules(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman)};
+    // Where InstantSend locks are not read for the block being built, no transaction waits for one
+    const bool islocks_read{!pqattest::InstantSendOffAfter(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman)};
     for (CTxMemPool::txiter it : package) {
         if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff)) {
             return false;
@@ -484,7 +487,9 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
         }
 
         const auto& txid = it->GetTx().GetHash();
-        if (auto* isman{m_chainstate.m_isman}; isman == nullptr || !isman->IsInstantSendEnabled() || isman->IsLocked(txid)) {
+        if (auto* isman{m_chainstate.m_isman};
+            isman == nullptr || !islocks_read || !isman->IsSwitchedOn() ||
+            isman->IsLocked(txid, llmq::CInstantSendManager::ForJudgedHeight{})) {
             continue;
         }
 

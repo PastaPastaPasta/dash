@@ -161,7 +161,10 @@ void ChainLockSigner::TrySignChainTip()
     // considered safe when it is islocked or at least known since 10 minutes (from mempool or block). These checks are
     // performed for the tip (which we try to sign) and the previous 5 blocks. If a ChainLocked block is found on the
     // way down, we consider all TXs to be safe.
-    if (m_isman.IsInstantSendEnabled()) {
+    // The walk is for a tip of a height at which the chain reads InstantSend locks. Where the
+    // ChainLock is a certificate every tip is safe as it comes: no lock can contradict what a
+    // ChainLock makes final.
+    if (!certificates && m_isman.IsSwitchedOn()) {
         const auto* pindexWalk = pindex;
         while (pindexWalk != nullptr) {
             if (pindex->nHeight - pindexWalk->nHeight > TX_CONFIRM_THRESHOLD) {
@@ -183,7 +186,7 @@ void ChainLockSigner::TrySignChainTip()
             }
 
             for (const auto& txid : *txids) {
-                if (!m_clhandler.IsTxSafeForMining(txid) && !m_isman.IsLocked(txid)) {
+                if (!m_clhandler.IsTxSafeForMining(txid) && !m_isman.IsLocked(txid, llmq::CInstantSendManager::ForJudgedHeight{})) {
                     LogPrint(BCLog::CHAINLOCKS,
                              "%s -- not signing block %s due to TX %s not being islocked and not old enough.\n",
                              __func__, pindexWalk->GetBlockHash().ToString(), txid.ToString());

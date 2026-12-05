@@ -30,6 +30,9 @@ Once that chain has had an attestation key, its data directory opens with the
 deployment and with nothing else, also after the key has left its slot: what
 is in the blocks stays there.
 
+Before any of that, InstantSend is on all three what it is on a node without
+the deployment: none of them has a height from which its locks are not read.
+
 With --develop=<dashd> a node of that binary joins, the answers of nodes 0 and
 1 are compared with its own instead of with the constants here, and the step
 before the last is also made with the data directory that binary wrote (the
@@ -157,6 +160,19 @@ class PQCLDormancyTest(DashTestFramework):
         assert not self.is_active(node0) and not self.is_active(scheduled) and self.is_active(active)
         # Without parameters the deployment is not one the node lists
         assert "pqcl" not in node0.getdeploymentinfo()["deployments"]
+
+        self.log.info("InstantSend is what it is on all of them: a transaction that is not locked waits ten minutes for a block")
+        # Without the deployment, with it far ahead and with it active and no height for
+        # certificates: nowhere is there a height from which InstantSend locks are not read
+        node0.sporkupdate("SPORK_2_INSTANTSEND_ENABLED", 0)
+        self.wait_for_sporks_same()
+        for miner in self.nodes:
+            txid = node0.sendtoaddress(node0.getnewaddress(), 1)
+            self.sync_mempools()
+            assert not miner.getrawtransaction(txid, True)["instantlock"]
+            assert txid not in miner.getblock(self.generate(miner, 1)[0])["tx"]
+            self.bump_mocktime(10 * 60 + 1)
+            assert txid in miner.getblock(self.generate(miner, 1)[0])["tx"]
 
         self.script = bytes.fromhex(node0.getaddressinfo(node0.getnewaddress())["scriptPubKey"])
         self.utxo = next(utxo for utxo in node0.listunspent() if utxo["amount"] > 1)

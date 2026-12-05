@@ -50,7 +50,8 @@ struct PQCLParams {
     //! The block height from which ChainLocks are certificates, or NEVER. A height of the chain
     //! parameters and not a distance from activation: when the version bit locks in is up to
     //! miners, and when certificates take over must not be. Reached only if the deployment is
-    //! active by then.
+    //! active by then. From the same height no InstantSend lock is read: a lock is a BLS
+    //! signature, and a certificate that waited for one or gave way to one would depend on BLS.
     int enforceHeight{NEVER};
     //! The block height from which the operator BLS key no longer authorises attestation keys
     //! and the holders of keys keep their seats, or NEVER. Absolute for the same reason, and

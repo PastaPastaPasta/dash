@@ -919,6 +919,9 @@ class PQCLNetworkTest(PQCLTestFramework):
         # key in it signs.
         _, late_registration = self.new_registration(second)
         late = node0.protx("pqcl_register", second.proTxHash, late_registration, second.keyOperator, self.fee_addr)
+        # No transaction waits for an InstantSend lock at these heights: the miner is told to
+        # leave this one out
+        node0.prioritisetransaction(late, -100000000)
         self.mine_to(FREEZE_HEIGHT - 2)
         assert late in node0.getrawmempool()
         # The block below the freeze height is the last that leaves room for it
@@ -1070,9 +1073,11 @@ class PQCLNetworkTest(PQCLTestFramework):
         keys[second.proTxHash] = frozen_key
 
         self.log.info("A reorganisation that takes a rotation back does not lose it to what its new key signed since")
-        # The new key signs its exit, good for the next block only. That block is mined before
-        # the exit is ten minutes old, so it is never mined.
+        # The new key signs its exit, good for the next block only. The miner is told to leave it
+        # out of that block (no transaction waits for an InstantSend lock at these heights), so
+        # it is never mined.
         exit_tx = self.exit_key(second.proTxHash, second.get_node(self), expiry=node0.getblockcount() + 1)
+        node0.prioritisetransaction(exit_tx, -100000000)
         self.sync_mempools(network)
         plain.sendrawtransaction(node0.getrawtransaction(exit_tx))
         plain.invalidateblock(rotation_block)
@@ -1298,6 +1303,8 @@ class PQCLNetworkTest(PQCLTestFramework):
         # An update that waits in the mempool until no block can take it is dropped there, and
         # does not keep the next one out
         waiting = self.rotate_key(departed.proTxHash, registration, departed.get_node(self), expiry=node0.getblockcount() + 2)
+        # The miner leaves it out: it waits for no InstantSend lock at these heights
+        node0.prioritisetransaction(waiting, -100000000)
         self.mine(1)
         assert waiting in node0.getrawmempool()
         assert_raises_rpc_error(-26, "protx-dup", self.rotate_key, departed.proTxHash, registration, departed.get_node(self))

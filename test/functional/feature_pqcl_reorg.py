@@ -49,6 +49,8 @@ CYCLE = 8
 ACTIVATION = 330
 ENFORCE_HEIGHT = 345
 FREEZE_HEIGHT = 362
+#: A fee, in duffs, that a transaction is told to have less for a miner to leave it out
+LEFT_OUT = 100000000
 CONTEST_WINDOW = 4
 HOLDERS = 5
 SPECIAL_TX_HEAD = (5, 6)
@@ -142,17 +144,27 @@ class PQCLReorgTest(PQCLTestFramework):
         for node in self.nodes[:3]:
             self.wait_until(lambda: node.getconnectioncount() == 0)
         # The builder starts with an empty mempool, and gets back what the blocks it gives up
-        # held. A miner takes a transaction that is not InstantSend-locked once it is ten
-        # minutes old: its blocks are empty but for the one that is to hold what `include` names.
+        # held. Its blocks are empty but for the one that is to hold what `include` names. Below
+        # the enforcement height a miner leaves a transaction out that is not InstantSend-locked
+        # until it is ten minutes old; from that height it waits for no lock, and the builder is
+        # told to leave out what it holds.
         self.restart_node(2, extra_args=self.extra_args[2] + ["-persistmempool=0"])
         assert_equal(self.mempool(builder), [])
         self.bump_mocktime(1, nodes=self.nodes[:3])
         builder.invalidateblock(builder.getblockhash(fork_height + 1))
         branch = []
+        left_out = set()
         for height in range(fork_height + 1, new_height + 1):
             if height in include:
                 assert_equal(sorted(self.mempool(builder)), sorted(include[height]))
+                for txid in left_out:
+                    builder.prioritisetransaction(txid, LEFT_OUT)
+                left_out.clear()
                 self.bump_mocktime(10 * 60 + 1, nodes=self.nodes[:3])
+            else:
+                for txid in set(builder.getrawmempool()) - left_out:
+                    builder.prioritisetransaction(txid, -LEFT_OUT)
+                    left_out.add(txid)
             branch += self.generate(builder, 1, sync_fun=self.no_op)
             assert_equal(len(self.transactions(builder, branch[-1])), len(include.get(height, [])))
         assert_equal(builder.getblockcount(), new_height)

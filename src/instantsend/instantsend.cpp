@@ -362,7 +362,7 @@ void CInstantSendManager::RemoveConflictingLock(const uint256& islockHash, const
 
 bool CInstantSendManager::AlreadyHave(const CInv& inv) const
 {
-    if (!IsInstantSendEnabled()) {
+    if (!TakesLocksIn()) {
         return true;
     }
 
@@ -373,7 +373,7 @@ bool CInstantSendManager::AlreadyHave(const CInv& inv) const
 
 bool CInstantSendManager::GetInstantSendLockByHash(const uint256& hash, instantsend::InstantSendLock& ret) const
 {
-    if (!IsInstantSendEnabled()) {
+    if (!TakesLocksIn()) {
         return false;
     }
 
@@ -408,7 +408,12 @@ instantsend::InstantSendLockPtr CInstantSendManager::GetInstantSendLockByTxid(co
 
 bool CInstantSendManager::IsLocked(const uint256& txHash) const
 {
-    if (!IsInstantSendEnabled()) {
+    return IsInstantSendEnabled() && IsLocked(txHash, ForJudgedHeight{});
+}
+
+bool CInstantSendManager::IsLocked(const uint256& txHash, ForJudgedHeight) const
+{
+    if (!IsSwitchedOn()) {
         return false;
     }
 
@@ -417,7 +422,12 @@ bool CInstantSendManager::IsLocked(const uint256& txHash) const
 
 bool CInstantSendManager::IsWaitingForTx(const uint256& txHash) const
 {
-    if (!IsInstantSendEnabled()) {
+    return IsInstantSendEnabled() && IsWaitingForTx(txHash, ForJudgedHeight{});
+}
+
+bool CInstantSendManager::IsWaitingForTx(const uint256& txHash, ForJudgedHeight) const
+{
+    if (!IsSwitchedOn()) {
         return false;
     }
 
@@ -440,6 +450,11 @@ instantsend::InstantSendLockPtr CInstantSendManager::GetConflictingLock(const CT
         return nullptr;
     }
 
+    return ConflictingLock(tx);
+}
+
+instantsend::InstantSendLockPtr CInstantSendManager::ConflictingLock(const CTransaction& tx) const
+{
     for (const auto& outpoint : instantsend::GetLockInputs(tx)) {
         auto otherIsLock = db.GetInstantSendLockByInput(outpoint);
         if (!otherIsLock) {
@@ -456,7 +471,14 @@ instantsend::InstantSendLockPtr CInstantSendManager::GetConflictingLock(const CT
 std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> CInstantSendManager::ConflictingISLockIfAny(
     const CTransaction& tx) const
 {
-    const auto islock = GetConflictingLock(tx);
+    if (!IsInstantSendEnabled()) return std::nullopt;
+    return ConflictingISLockIfAny(tx, ForJudgedHeight{});
+}
+
+std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> CInstantSendManager::ConflictingISLockIfAny(
+    const CTransaction& tx, ForJudgedHeight) const
+{
+    const auto islock = IsSwitchedOn() ? ConflictingLock(tx) : nullptr;
     if (!islock) return std::nullopt;
     return std::make_pair(::SerializeHash(*islock), islock->txid);
 }
@@ -538,6 +560,11 @@ int CInstantSendManager::GetTipHeight() const
 }
 
 bool CInstantSendManager::IsInstantSendEnabled() const
+{
+    return IsSwitchedOn() && !m_off_for_next_block;
+}
+
+bool CInstantSendManager::IsSwitchedOn() const
 {
     return !fReindex && !fImporting && spork_manager.IsSporkActive(SPORK_2_INSTANTSEND_ENABLED);
 }

@@ -128,6 +128,7 @@ BASE_SCRIPTS = [
     'feature_pqcl_schemes.py', # NOTE: needs dash_hash to pass
     'feature_pqcl_clock.py',
     'feature_pqcl_sporks.py', # NOTE: needs dash_hash to pass
+    'feature_pqcl_instantsend.py', # NOTE: needs dash_hash to pass
     'feature_pqcl_reorg.py --scheme=mldsa65',
     'feature_pqcl_reorg.py --scheme=xmss',
     'feature_pqcl_reorg.py --scheme=mldsa65 --path=invalidate',

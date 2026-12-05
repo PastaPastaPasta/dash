@@ -25,6 +25,9 @@ namespace pqattest {
  *               certificate; the coinbase carries no ChainLock.
  *  freeze:      attestation keys are no longer authorised by the operator BLS
  *               key, only by the key they replace.
+ *               InstantSend locks are not read for a block at or above
+ *               this height, nor for the mempool of a tip one below it or
+ *               higher.
  *
  *  Enforcement and freeze are heights of the chain parameters, known in
  *  advance whatever miners signal. A stage that is not reached on the chain,
@@ -51,6 +54,11 @@ struct Stages {
 [[nodiscard]] Stages GetStages(const CBlockIndex* pindexPrev, const Consensus::Params& params, VersionBitsCache& cache);
 /** Defined with ChainstateManager in validation.cpp, so that this module does not depend on it. */
 [[nodiscard]] Stages GetStages(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
+/** Whether InstantSend locks are not read for the block after pindexPrev, and for the mempool
+ *  of a node whose tip pindexPrev is: the ChainLock of that block is a certificate. A function
+ *  of the chain below that block: not of a spork, and not of when a node heard of a lock or of
+ *  the transaction it locks. */
+[[nodiscard]] bool InstantSendOffAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
 
 } // namespace pqattest
 

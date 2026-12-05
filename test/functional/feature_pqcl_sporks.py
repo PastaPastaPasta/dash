@@ -11,10 +11,10 @@ certificate waits for one:
 - with SPORK_19 off, set to a time to come, to a number that reads as a height
   to come, or on without signing, every block of a cycle is attested, gets its
   certificate and is locked by it on every node;
-- a tip with a transaction that InstantSend has not locked is attested when
-  the transaction is ten minutes old, as a BLS ChainLock waits for it, and
-  the tip is looked at again for that whatever SPORK_19 says: on, off, on
-  without signing;
+- below that height, where InstantSend locks are read, a tip with a transaction
+  that InstantSend has not locked is attested when the transaction is ten
+  minutes old, as a BLS ChainLock waits for it, and the tip is looked at again
+  for that whatever SPORK_19 says: on, off, on without signing;
 - a node that holds a certificate as its lock keeps to it at any tip, below the
   enforcement height and below the activation as well: taken there, it comes
   back; a BLS signature for a higher block is nothing to it, and a higher
@@ -37,7 +37,7 @@ THRESHOLD = 3
 CYCLE = 8
 MIN_ACTIVATION_HEIGHT = 250
 # No height at which the version bit can become active is fewer than eight blocks below it
-ENFORCE_HEIGHT = 318
+ENFORCE_HEIGHT = 338
 OFF = 4070908800
 #: Seconds after which a transaction that InstantSend has not locked counts as safe
 WAIT_FOR_ISLOCK = 10 * 60
@@ -90,27 +90,17 @@ class PQCLSporksTest(PQCLTestFramework):
         self.mine(2 * CYCLE)
         assert node0.pqcl("quorum")["valid"]
         assert_greater_than(enforcement, node0.getblockcount())
-        while node0.getblockcount() < enforcement:
-            self.mine(1)
-        self.locked_by_its_certificate(self.mine_until_attested())
 
-        self.log.info("With SPORK_19 off, set to a time or a height to come, or on without signing: a certificate for every block of a cycle, and it is the lock")
-        # A spork's value is a time. A number meant as a height is a time long past: on, and
-        # nothing signed with BLS
-        for value in (OFF, self.mocktime + 365 * 24 * 60 * 60, node0.getblockcount() + 1000, 1):
-            self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", value)
-            for _ in range(CYCLE + 1):
-                self.locked_by_its_certificate(self.mine(1)[0])
-            assert_equal(node0.pqcl("getcert")["height"], node0.getblockcount())
-
-        self.log.info("A tip with a transaction that InstantSend has not locked is looked at again whatever SPORK_19 says")
+        self.log.info("Below the enforcement height a tip with a transaction that InstantSend has not locked is looked at again whatever SPORK_19 says")
         # InstantSend is on and nobody signs for it. Such a transaction counts as safe when a
         # node has known it for ten minutes, and a miner that follows the rules leaves it out
-        # until then.
+        # until then. (From the enforcement height no tip waits for an InstantSend lock at all:
+        # feature_pqcl_instantsend.py.)
         self.set_spork("SPORK_2_INSTANTSEND_ENABLED", 1)
         members = self.nodes[1:]
         for value in (0, OFF, 1, 0):
             self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", value)
+            self.wait_for_cert(self.mine(1)[0])
             txid = node0.sendtoaddress(node0.getnewaddress(), 1)
             self.sync_mempools()
             # To the miner alone the transaction is ten minutes old. The members' clocks are
@@ -128,12 +118,23 @@ class PQCLSporksTest(PQCLTestFramework):
             # nothing but the look that a member takes at its tip every five seconds attests it
             set_node_times(members, members_time + WAIT_FOR_ISLOCK + 1)
             self.wait_until(lambda: node0.pqcl("getcert")["blockHash"] == tip, timeout=60)
-            self.locked_by_its_certificate(tip)
             self.bump_mocktime(1)
-            self.locked_by_its_certificate(self.mine(1)[0])
-        self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", OFF)
+            self.wait_for_cert(self.mine(1)[0])
+        self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", 0)
         self.set_spork("SPORK_2_INSTANTSEND_ENABLED", OFF)
-        self.locked_by_its_certificate(self.mine(1)[0])
+        assert_greater_than(enforcement, node0.getblockcount())
+        while node0.getblockcount() < enforcement:
+            self.mine(1)
+        self.locked_by_its_certificate(self.mine_until_attested())
+
+        self.log.info("With SPORK_19 off, set to a time or a height to come, or on without signing: a certificate for every block of a cycle, and it is the lock")
+        # A spork's value is a time. A number meant as a height is a time long past: on, and
+        # nothing signed with BLS
+        for value in (OFF, self.mocktime + 365 * 24 * 60 * 60, node0.getblockcount() + 1000, 1):
+            self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", value)
+            for _ in range(CYCLE + 1):
+                self.locked_by_its_certificate(self.mine(1)[0])
+            assert_equal(node0.pqcl("getcert")["height"], node0.getblockcount())
 
         self.log.info("A node that holds a certificate keeps to it at any tip: taken below the enforcement height or the activation, it comes back")
         # SPORK_19 is off. Below the enforcement height nothing but the lock itself says that

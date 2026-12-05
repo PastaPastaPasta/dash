@@ -945,7 +945,9 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_CONFLICT, "txn-already-in-mempool");
     }
 
-    if (auto conflictLockOpt = m_isman ? m_isman->ConflictingISLockIfAny(tx) : std::nullopt; conflictLockOpt.has_value()) {
+    // InstantSend locks are read for the block this transaction could be mined in, or not at all
+    const bool islocks_read{m_isman != nullptr && !pqcl_stages.Enforced(next_height)};
+    if (auto conflictLockOpt = islocks_read ? m_isman->ConflictingISLockIfAny(tx, llmq::CInstantSendManager::ForJudgedHeight{}) : std::nullopt; conflictLockOpt.has_value()) {
         auto& [_, conflict_txid] = conflictLockOpt.value();
 
         GetMainSignals().NotifyInstantSendDoubleSpendAttempt(ptx, m_pool.get(conflict_txid), conflict_txid);
@@ -953,7 +955,7 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
         return state.Invalid(TxValidationResult::TX_CONFLICT_LOCK, "tx-txlock-conflict");
     }
 
-    if (m_isman && m_isman->IsWaitingForTx(hash)) {
+    if (islocks_read && m_isman->IsWaitingForTx(hash, llmq::CInstantSendManager::ForJudgedHeight{})) {
         m_pool.removeConflicts(tx);
         m_pool.removeProTxConflicts(tx, m_active_chainstate.m_chain.Tip());
         m_pool.removeAssetUnlockConflicts(tx);
@@ -3058,12 +3060,14 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
     // DASH : CHECK TRANSACTIONS FOR INSTANTSEND
 
-    if (m_isman != nullptr && !m_chainman.IsInitialBlockDownload()) {
+    // From the height at which the chain stops reading InstantSend locks, no block is refused
+    // for one, whenever the node came to hold it
+    if (m_isman != nullptr && !m_chainman.IsInitialBlockDownload() && !pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)) {
         // Require other nodes to comply, send them some data in case they are missing it.
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
         for (const auto& tx : block.vtx) {
             if (!instantsend::HasLockInputs(*tx)) continue;
-            if (auto conflictLockOpt = m_isman->ConflictingISLockIfAny(*tx)) {
+            if (auto conflictLockOpt = m_isman->ConflictingISLockIfAny(*tx, llmq::CInstantSendManager::ForJudgedHeight{})) {
                 auto [conflict_islock_hash, conflict_txid] = conflictLockOpt.value();
                 if (has_chainlock) {
                     LogPrint(BCLog::ALL, "ConnectBlock(DASH): chain-locked transaction %s overrides islock %s\n", tx->GetHash().ToString(), conflict_islock_hash.ToString());
@@ -7176,6 +7180,12 @@ bool IsBIP30Unspendable(const CBlockIndex& block_index)
 pqattest::Stages pqattest::GetStages(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
 {
     return GetStages(pindexPrev, chainman.GetConsensus(), chainman.VersionBitsCacheFor(pindexPrev));
+}
+
+bool pqattest::InstantSendOffAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
+{
+    if (!CanActivate(chainman.GetConsensus())) return false;
+    return GetStages(pindexPrev, chainman).Enforced(pindexPrev == nullptr ? 0 : pindexPrev->nHeight + 1);
 }
 
 SpecialTxRules GetSpecialTxRules(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)

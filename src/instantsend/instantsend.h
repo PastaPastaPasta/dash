@@ -15,6 +15,7 @@
 #include <threadsafety.h>
 #include <unordered_lru_cache.h>
 
+#include <atomic>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -97,6 +98,13 @@ private:
         GUARDED_BY(cs_height_cache);
     mutable int m_cached_tip_height GUARDED_BY(cs_height_cache){-1};
 
+    //! The chain no longer reads InstantSend locks for the block after the tip (SetOffForNextBlock)
+    std::atomic<bool> m_off_for_next_block{false};
+    //! No block is left that a lock could judge (SetLocksOver)
+    std::atomic<bool> m_locks_over{false};
+
+    instantsend::InstantSendLockPtr ConflictingLock(const CTransaction& tx) const;
+
 public:
     CInstantSendManager() = delete;
     CInstantSendManager(const CInstantSendManager&) = delete;
@@ -120,10 +128,21 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingLocks);
     bool HasTxForLock(const uint256& islockHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 
+    /** Passed by a caller that judges a block or a transaction for one height and has asked the
+     *  chain whether InstantSend locks are read for that height (pqattest::Stages::InstantSendOff).
+     *  Without it the answer is for the block after the tip (IsInstantSendEnabled), which is
+     *  another block while several are connected or disconnected in one step. */
+    struct ForJudgedHeight {
+    };
+
     bool IsLocked(const uint256& txHash) const;
+    bool IsLocked(const uint256& txHash, ForJudgedHeight) const;
     bool IsWaitingForTx(const uint256& txHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    bool IsWaitingForTx(const uint256& txHash, ForJudgedHeight) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx) const;
     std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> ConflictingISLockIfAny(const CTransaction& tx) const;
+    std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> ConflictingISLockIfAny(const CTransaction& tx,
+                                                                                               ForJudgedHeight) const;
     void RemoveConflictingISLocksByTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
 
     /* Helpers for communications between CInstantSendManager & NetInstantSend */
@@ -171,7 +190,24 @@ public:
     void CacheTipHeight(const CBlockIndex* const tip) const EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
     int GetTipHeight() const EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
 
+    /** Whether InstantSend locks are read for the block after the tip, and for the mempool: what
+     *  a transaction is told to be, what a masternode signs, what a wallet hears */
     bool IsInstantSendEnabled() const;
+    /** What the spork says, on a node that is not importing blocks: all there is to
+     *  IsInstantSendEnabled() on a chain that reads InstantSend locks at every height. */
+    bool IsSwitchedOn() const;
+    /** Whether locks are taken from peers, verified, kept and passed on. Not by the height of
+     *  the tip: a block below the height at which the chain stops reading locks is judged by
+     *  the locks a node holds, wherever its tip is by then, and every node has to come to
+     *  hold the same ones for it. Until no such block is left to judge (SetLocksOver). */
+    bool TakesLocksIn() const { return IsSwitchedOn() && !m_locks_over; }
+    /** Told at every new tip, before anything else hears of it */
+    void SetOffForNextBlock(bool off) { m_off_for_next_block = off; }
+    bool OffForNextBlock() const { return m_off_for_next_block; }
+    /** This node's ChainLock is a certificate: every block below the height from which locks
+     *  are not read is locked, a lock that contradicted one would be dropped, and a node does
+     *  not go back below its ChainLock. From here on no InstantSend lock is taken in at all. */
+    void SetLocksOver() { m_locks_over = true; }
     Uint256HashMap<instantsend::InstantSendLockPtr> RemoveConfirmedInstantSendLocks(const CBlockIndex* pindex)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingRetry, !cs_timingsTxSeen);
 };

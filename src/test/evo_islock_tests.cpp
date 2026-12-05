@@ -71,6 +71,62 @@ BOOST_FIXTURE_TEST_CASE(chainlocked_conflict_overrides_confirmed_locks, TestChai
     }
 }
 
+BOOST_FIXTURE_TEST_CASE(locks_are_read_for_the_height_that_is_judged, TestChain100Setup)
+{
+    constexpr const char* REGTEST_SPORK_PRIVKEY{"cP4EKFyJsHT39LDqgdcB43Y3YXjNyjb5Fuas1GQSeAtjnZWmZEQK"};
+    BOOST_REQUIRE(m_node.sporkman->SetSporkAddress(Params().SporkAddress()));
+    BOOST_REQUIRE(m_node.sporkman->SetPrivKey(REGTEST_SPORK_PRIVKEY));
+    BOOST_REQUIRE(m_node.sporkman->UpdateSpork(SPORK_2_INSTANTSEND_ENABLED, 0).has_value());
+
+    auto& isman = *m_node.isman;
+    using Judged = llmq::CInstantSendManager::ForJudgedHeight;
+    CMutableTransaction conflict;
+    conflict.vin.emplace_back(COutPoint{GetRandHash(), 0});
+    conflict.vout.emplace_back(COIN, CScript{});
+    const CTransaction conflict_tx{conflict};
+    auto islock = std::make_shared<instantsend::InstantSendLock>();
+    islock->txid = GetRandHash();
+    islock->inputs = {conflict_tx.vin[0].prevout};
+    const uint256 lock_hash{::SerializeHash(*islock)};
+    isman.WriteNewISLock(lock_hash, islock, std::nullopt);
+    const CInv lock_inv{MSG_ISDLOCK, lock_hash};
+    const CInv other_inv{MSG_ISDLOCK, GetRandHash()};
+    instantsend::InstantSendLock served;
+
+    // Where the chain reads locks for the block after the tip, a lock is a lock to everybody
+    BOOST_CHECK(isman.IsInstantSendEnabled() && isman.TakesLocksIn());
+    BOOST_CHECK(isman.IsLocked(islock->txid) && isman.IsLocked(islock->txid, Judged{}));
+    BOOST_CHECK(isman.ConflictingISLockIfAny(conflict_tx) && isman.ConflictingISLockIfAny(conflict_tx, Judged{}));
+    BOOST_CHECK(isman.GetInstantSendLockByTxid(islock->txid) != nullptr);
+
+    // Where it does not: nothing is locked for the mempool, a wallet or RPC. A block of a height
+    // that locks are still read for is judged by the lock all the same, and locks are still
+    // taken in and passed on for such blocks
+    isman.SetOffForNextBlock(true);
+    BOOST_CHECK(!isman.IsInstantSendEnabled() && isman.IsSwitchedOn() && isman.TakesLocksIn());
+    BOOST_CHECK(!isman.IsLocked(islock->txid));
+    BOOST_CHECK(!isman.ConflictingISLockIfAny(conflict_tx));
+    BOOST_CHECK(isman.GetConflictingLock(conflict_tx) == nullptr);
+    BOOST_CHECK(isman.GetInstantSendLockByTxid(islock->txid) == nullptr);
+    BOOST_CHECK(isman.IsLocked(islock->txid, Judged{}));
+    BOOST_CHECK(isman.ConflictingISLockIfAny(conflict_tx, Judged{}));
+    BOOST_CHECK(isman.AlreadyHave(lock_inv) && !isman.AlreadyHave(other_inv));
+    BOOST_CHECK(isman.GetInstantSendLockByHash(lock_hash, served));
+
+    // Once no block is left for a lock to judge, none is asked for and none is served
+    isman.SetLocksOver();
+    BOOST_CHECK(!isman.TakesLocksIn());
+    BOOST_CHECK(isman.AlreadyHave(other_inv));
+    BOOST_CHECK(!isman.GetInstantSendLockByHash(lock_hash, served));
+
+    // With the spork off nothing is read for any height, as before
+    isman.SetOffForNextBlock(false);
+    BOOST_REQUIRE(m_node.sporkman->UpdateSpork(SPORK_2_INSTANTSEND_ENABLED, 4070908800).has_value());
+    BOOST_CHECK(!isman.IsSwitchedOn());
+    BOOST_CHECK(!isman.IsLocked(islock->txid, Judged{}));
+    BOOST_CHECK(!isman.ConflictingISLockIfAny(conflict_tx, Judged{}));
+}
+
 uint256 CalculateRequestId(const std::vector<COutPoint>& inputs)
 {
     HashWriter hw{};

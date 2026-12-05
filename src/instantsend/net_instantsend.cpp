@@ -19,6 +19,7 @@
 #include <llmq/signing.h>
 #include <masternode/sync.h>
 #include <node/interface_ui.h>
+#include <pqattest/deployment.h>
 #include <util/thread.h>
 #include <validation.h>
 
@@ -271,7 +272,7 @@ void NetInstantSend::ProcessMessage(CNode& pfrom, const std::string& msg_type, D
         return;
     }
 
-    if (!m_is_manager.IsInstantSendEnabled()) return;
+    if (!m_is_manager.TakesLocksIn()) return;
 
     auto islock = std::make_shared<instantsend::InstantSendLock>();
     vRecv >> *islock;
@@ -441,7 +442,9 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, co
     TruncateRecoveredSigsForInputs(*islock);
     ResolveBlockConflicts(hash, *islock);
 
-    if (found_transaction) {
+    // The lock is kept and passed on for the blocks it may still judge. Where the next block is
+    // one for which locks are not read, the mempool is not changed for it and nobody is told
+    if (found_transaction && !m_is_manager.OffForNextBlock()) {
         RemoveMempoolConflictsForLock(hash, *islock);
         LogPrint(BCLog::INSTANTSEND, "NetInstantSend::%s -- notify about lock %s for tx %s\n", __func__,
                  hash.ToString(), tx->GetHash().ToString());
@@ -463,7 +466,7 @@ void NetInstantSend::WorkThreadMain()
 {
     while (!workInterrupt) {
         bool fMoreWork = [&]() -> bool {
-            if (!m_is_manager.IsInstantSendEnabled()) return false;
+            if (!m_is_manager.TakesLocksIn()) return false;
 
             auto [more_work, locks] = m_is_manager.FetchPendingLocks();
             if (!locks.empty()) {
@@ -545,6 +548,7 @@ void NetInstantSend::SynchronousUpdatedBlockTip(const CBlockIndex* pindexNew, co
                                                 bool fInitialDownload)
 {
     m_is_manager.CacheTipHeight(pindexNew);
+    m_is_manager.SetOffForNextBlock(pqattest::InstantSendOffAfter(pindexNew, m_chainman));
 }
 
 void NetInstantSend::UpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIndex* pindexFork, bool fInitialDownload)
@@ -572,20 +576,21 @@ void NetInstantSend::TransactionRemovedFromMempool(const CTransactionRef& tx, Me
 
 void NetInstantSend::BlockConnected(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex)
 {
-    if (!m_is_manager.IsInstantSendEnabled()) {
+    if (!m_is_manager.IsSwitchedOn()) {
         return;
     }
 
     m_is_manager.CacheTipHeight(pindex);
 
-    if (m_mn_sync.IsBlockchainSynced()) {
+    // The transactions of a block for which locks are not read are not watched for one
+    if (m_mn_sync.IsBlockchainSynced() && !pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)) {
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
         for (const auto& tx : pblock->vtx) {
             if (!instantsend::HasLockInputs(*tx)) {
                 continue;
             }
 
-            if (!m_is_manager.IsLocked(tx->GetHash()) && !has_chainlock) {
+            if (!m_is_manager.IsLocked(tx->GetHash(), llmq::CInstantSendManager::ForJudgedHeight{}) && !has_chainlock) {
                 // A mined asset unlock is not locked retroactively: its lock exists to make
                 // pending withdrawals spendable, and ChainLocks do not wait for it. It is still
                 // tracked so a lock binding its withdrawal index to another txid is detected.
@@ -615,12 +620,19 @@ void NetInstantSend::BlockDisconnected(const std::shared_ptr<const CBlock>& pblo
 
 void NetInstantSend::NotifyChainLock(const CBlockIndex* pindex, const std::shared_ptr<const chainlock::ChainLockSig>& clsig)
 {
+    if (pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)) m_is_manager.SetLocksOver();
     HandleFullyConfirmedBlock(pindex);
 }
 
 void NetInstantSend::ResolveBlockConflicts(const uint256& islockHash, const instantsend::InstantSendLock& islock)
 {
     auto conflicts = m_is_manager.RetrieveISConflicts(islockHash, islock);
+
+    // A block of a height for which the chain does not read InstantSend locks is not judged by
+    // one, also by a lock that was on its way through this node when that height came
+    std::erase_if(conflicts, [&](const auto& conflict) {
+        return pqattest::InstantSendOffAfter(conflict.first->pprev, m_chainman);
+    });
 
     // Lets see if any of the conflicts was already mined into a ChainLocked block
     bool hasChainLockedConflict = false;
@@ -692,7 +704,7 @@ void NetInstantSend::TruncateRecoveredSigsForInputs(const instantsend::InstantSe
 
 void NetInstantSend::HandleFullyConfirmedBlock(const CBlockIndex* pindex)
 {
-    if (!m_is_manager.IsInstantSendEnabled()) {
+    if (!m_is_manager.IsSwitchedOn()) {
         return;
     }
 
