@@ -159,7 +159,7 @@ private:
         INVALID
     };
     Outcome AcceptCertificate(const CertCPtr& cert, bool verified, std::string* error) EXCLUSIVE_LOCKS_REQUIRED(!m_mutex);
-    void EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex, bool was_lock = false) const;
+    bool EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex, bool was_lock = false) const;
     /** Counts the lock that the best certificate replaced as displaced if it is not on the best
      *  certificate's chain. Waits while the best certificate's block is not known. */
     void CheckReplacedLock(const CBlockIndex* best_index) EXCLUSIVE_LOCKS_REQUIRED(m_mutex);

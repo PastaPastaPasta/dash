@@ -171,7 +171,13 @@ void Manager::Start()
             return;
         }
         if (!db->Read(DB_BEST, best_height) || !db->Read(std::make_pair(DB_CERT, best_height), cert)) return;
-        if (!db->Read(DB_BEST_IS_LOCK, was_lock)) was_lock = false;
+        // The lock it was under the enforcement height this node ran with then. Started with a
+        // later one, a certificate below it is not a lock.
+        const int enforce_height{m_chainman.GetConsensus().pqcl.enforceHeight};
+        if (!db->Read(DB_BEST_IS_LOCK, was_lock) || enforce_height == Consensus::PQCLParams::NEVER ||
+            cert.nHeight < enforce_height) {
+            was_lock = false;
+        }
         best = std::make_shared<const CChainLockCert>(std::move(cert));
     }
     // What is on disk was verified when it was stored. Its block may be one this node was still
@@ -191,11 +197,12 @@ void Manager::Start()
     EnforceIfDue(*best, pindex, was_lock);
 }
 
-void Manager::EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex, bool was_lock) const
+bool Manager::EnforceIfDue(const CChainLockCert& cert, const CBlockIndex* pindex, bool was_lock) const
 {
-    if (m_clhandler == nullptr || (!was_lock && !GetStages().Enforced(cert.nHeight))) return;
+    if (m_clhandler == nullptr || (!was_lock && !GetStages().Enforced(cert.nHeight))) return false;
     m_clhandler->ProcessCertificateLock(chainlock::ChainLockSig{cert.nHeight, cert.blockHash, CBLSSignature{}},
                                         cert.GetHash(), pindex);
+    return true;
 }
 
 void Manager::CheckReplacedLock(const CBlockIndex* best_index)
@@ -632,7 +639,12 @@ std::vector<std::pair<NodeId, MessageProcessingResult>> Manager::UpdatedBlockTip
     // accepted, and the handler keeps it whatever the spork does. This hands it over where it
     // was not: it was accepted or loaded at a tip that did not tell the stages.
     if (best && m_chainlocks.GetBestChainLockHeight() < best->nHeight) {
-        if (const CBlockIndex* const pindex{LookupBlock(best->blockHash)}) EnforceIfDue(*best, pindex);
+        const CBlockIndex* const pindex{LookupBlock(best->blockHash)};
+        if (pindex != nullptr && EnforceIfDue(*best, pindex)) {
+            // Stored as no lock when it was accepted: it is one now, and is stored as one
+            LOCK(m_mutex);
+            if (m_best_cert == best) WriteCertificate(*best, /*is_lock=*/true);
+        }
     }
     return RetryPending();
 }

@@ -211,10 +211,8 @@ class PQCLSporksTest(PQCLTestFramework):
         # and does not have the block the certificate is for. That the certificate was its lock
         # is stored with it.
         assert_greater_than(activation - 1, height_before)
-        for spork_19 in (OFF, 0):
-            self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", spork_19)
-            held = plain.getbestchainlock()
-            assert_equal((held["blockhash"], held["signature"]), (node0.getbestblockhash(), ZERO_SIG))
+
+        def start_on_the_chain_of_before(extra_args=None):
             self.stop_node(plain.index)
             certificates = plain.datadir_path / "certificates-kept"
             shutil.move(chain_dir / "pqcl" / "certs", certificates)
@@ -224,10 +222,16 @@ class PQCLSporksTest(PQCLTestFramework):
             (chain_dir / "pqcl").mkdir(exist_ok=True)
             shutil.move(certificates, chain_dir / "pqcl" / "certs")
             (chain_dir / "sporks.dat").write_bytes(sporks)
-            self.start_node(plain.index)
+            self.start_node(plain.index, extra_args=extra_args)
             force_finish_mnsync(plain)
             assert_equal(plain.getblockcount(), height_before)
             assert plain.pqcl("status")["stages"]["activationHeight"] is None
+
+        for spork_19 in (OFF, 0):
+            self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", spork_19)
+            held = plain.getbestchainlock()
+            assert_equal((held["blockhash"], held["signature"]), (node0.getbestblockhash(), ZERO_SIG))
+            start_on_the_chain_of_before()
             best = plain.getbestchainlock()
             assert_equal((best["blockhash"], best["height"], best["signature"], best["known_block"]),
                          (held["blockhash"], held["height"], ZERO_SIG, False))
@@ -237,6 +241,15 @@ class PQCLSporksTest(PQCLTestFramework):
             self.sync_blocks()
             self.wait_for_chainlocked_block(plain, held["blockhash"])
             self.locked_by_its_certificate(self.mine(1)[0])
+
+        self.log.info("Started with a later enforcement height, the node does not hold a certificate below it as a lock")
+        held = plain.getbestchainlock()
+        later = held["height"] - held["height"] % 10 + 18
+        params = f"-pqclparams={self.options.scheme}:{QUORUM_SIZE}:{THRESHOLD}:{CYCLE}:{later}"
+        start_on_the_chain_of_before([params if arg.startswith("-pqclparams=") else arg for arg in self.extra_args[plain.index]])
+        assert_raises_rpc_error(-32603, "Unable to find any ChainLock", plain.getbestchainlock)
+        assert_equal(plain.pqcl("status")["bestCertificate"]["height"], held["height"])
+        self.generate(plain, 1, sync_fun=self.no_op)
 
 
 if __name__ == '__main__':
