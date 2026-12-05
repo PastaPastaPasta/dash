@@ -739,6 +739,13 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!m_chainstate_mutex)
         LOCKS_EXCLUDED(::cs_main);
 
+    /** Take a block down for an InstantSend lock that this node holds, and everything built on
+     *  it, for as long as the lock binds (BLOCK_CONFLICT_ISLOCK): unlike InvalidateBlock(),
+     *  which is for good. */
+    bool RefuseBlockForLock(BlockValidationState& state, CBlockIndex* pindex)
+        EXCLUSIVE_LOCKS_REQUIRED(!m_chainstate_mutex)
+        LOCKS_EXCLUDED(::cs_main);
+
     /** Remove invalidity status from a block and its descendants. */
     void ResetBlockFailureFlags(CBlockIndex* pindex, bool ignore_chainlocks = false) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
@@ -788,12 +795,16 @@ private:
     bool ConnectTip(BlockValidationState& state, CBlockIndex* pindexNew, const std::shared_ptr<const CBlock>& pblock, ConnectTrace& connectTrace, DisconnectedBlockTransactions& disconnectpool, bool reorganising) EXCLUSIVE_LOCKS_REQUIRED(cs_main, m_mempool->cs);
 
     void InvalidBlockFound(CBlockIndex* pindex, const BlockValidationState& state) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    //! The mark for a block that was refused for a BLS lock on a chain where such a refusal
+    //! does not last (ChainstateManager::BlsLocksCanEnd), or 0 where the refusal is a failure
+    uint32_t LockRefusalMark(const BlockValidationState& state) const;
     CBlockIndex* FindMostWorkChain() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     bool RollforwardBlock(const CBlockIndex* pindex, CCoinsViewCache& inputs) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
-    //! Mark a block as conflicting
-    bool MarkConflictingBlock(BlockValidationState& state, CBlockIndex* pindex) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
+    //! Mark a block as conflicting: with the ChainLock, or (BLOCK_CONFLICT_ISLOCK) with an InstantSend lock
+    bool MarkConflictingBlock(BlockValidationState& state, CBlockIndex* pindex, BlockStatus conflict = BLOCK_CONFLICT_CHAINLOCK)
+        EXCLUSIVE_LOCKS_REQUIRED(cs_main);
 
     void CheckForkWarningConditions() EXCLUSIVE_LOCKS_REQUIRED(cs_main);
     void InvalidChainFound(CBlockIndex* pindexNew) EXCLUSIVE_LOCKS_REQUIRED(cs_main);
@@ -1118,8 +1129,39 @@ public:
      */
     std::set<CBlockIndex*> m_failed_blocks;
 
+    std::atomic<bool> m_bls_locks_over{false};
+
     /** Best header we've seen so far (used for getheaders queries' starting points). */
     CBlockIndex* m_best_header GUARDED_BY(::cs_main){nullptr};
+
+    /**
+     * Whether this node has stopped reading InstantSend locks for every block: the header chain
+     * of most work that it knows is PQCLParams::blsLocksEndDepth blocks above the enforcement
+     * height of ChainLock certificates. A lock is a BLS signature. Below that height a block
+     * that conflicts with one is refused (BLOCK_CONFLICT_ISLOCK), and nodes that hold locks
+     * which contradict each other refuse each other's chains. From this point they do not: no
+     * block is refused for a lock, and the chains are told apart by work and by certificates.
+     * What is known of the block tree decides it, and not when a node heard of a lock.
+     * Set once, also at start (CheckBlsLocksOver); written with ::cs_main held.
+     */
+    bool BlsLocksOver() const { return m_bls_locks_over; }
+
+    /** Whether this is a chain on which BLS locks end: the deployment of ChainLock certificates
+     *  can become active and has an enforcement height. On such a chain nothing is refused for
+     *  good because of an InstantSend lock, from the start: a block that conflicts with one is
+     *  marked (BLOCK_CONFLICT_ISLOCK) and not failed, and the headers above it are taken, so
+     *  that the node knows of the chain when the lock goes. */
+    bool BlsLocksCanEnd() const;
+
+    /** Sets BlsLocksOver() if the header chain of most work says so (m_best_header, or `header`
+     *  if that has more), and lets the blocks that were refused for an InstantSend lock be
+     *  candidates again. Returns whether it did. */
+    bool CheckBlsLocksOver(const CBlockIndex* header = nullptr) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
+    /** Takes the given conflict marks (BLOCK_CONFLICT_ISLOCK, BLOCK_CONFLICT_CHAINLOCK) off
+     *  every block that has them: what set them rules nothing out anymore. A block that is
+     *  left with neither is a candidate again. Returns how many blocks had one. */
+    int ClearConflictMarks(BlockStatus marks) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
     /** The last header for which a headerTip notification was issued. */
     CBlockIndex* m_last_notified_header GUARDED_BY(::cs_main){nullptr};

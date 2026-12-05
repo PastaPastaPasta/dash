@@ -2267,6 +2267,9 @@ bool PeerManagerImpl::MaybePunishNodeForBlock(NodeId nodeid, const BlockValidati
         return true;
     case BlockValidationResult::BLOCK_RECENT_CONSENSUS_CHANGE:
     case BlockValidationResult::BLOCK_TIME_FUTURE:
+    // Ruled out by an InstantSend lock this node holds, for as long as the lock binds: a peer that
+    // holds no such lock, or the other one, sends it honestly
+    case BlockValidationResult::BLOCK_INSTANTSEND_LOCK:
         break;
     }
     if (message != "") {

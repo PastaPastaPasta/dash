@@ -206,7 +206,9 @@ public:
     bool OffForNextBlock() const { return m_off_for_next_block; }
     /** This node's ChainLock is a certificate: every block below the height from which locks
      *  are not read is locked, a lock that contradicted one would be dropped, and a node does
-     *  not go back below its ChainLock. From here on no InstantSend lock is taken in at all. */
+     *  not go back below its ChainLock. Or BLS locks are over for this node
+     *  (ChainstateManager::BlsLocksOver): no block is judged by a lock anymore. From here on
+     *  no InstantSend lock is taken in or reported at all. */
     void SetLocksOver() { m_locks_over = true; }
     Uint256HashMap<instantsend::InstantSendLockPtr> RemoveConfirmedInstantSendLocks(const CBlockIndex* pindex)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingRetry, !cs_timingsTxSeen);

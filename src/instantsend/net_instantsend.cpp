@@ -464,7 +464,18 @@ void NetInstantSend::ProcessInstantSendLock(NodeId from, const uint256& hash, co
 
 void NetInstantSend::WorkThreadMain()
 {
+    bool locks_over{false};
     while (!workInterrupt) {
+        if (!locks_over && m_chainman.BlsLocksOver()) {
+            // No lock is taken in anymore, and the blocks that were refused for one are
+            // candidates again: the chain of most work among them is this node's
+            locks_over = true;
+            m_is_manager.SetLocksOver();
+            BlockValidationState state;
+            if (!m_chainman.ActiveChainstate().ActivateBestChain(state)) {
+                LogPrintf("NetInstantSend::%s -- ActivateBestChain failed: %s\n", __func__, state.ToString());
+            }
+        }
         bool fMoreWork = [&]() -> bool {
             if (!m_is_manager.TakesLocksIn()) return false;
 
@@ -638,7 +649,9 @@ void NetInstantSend::ResolveBlockConflicts(const uint256& islockHash, const inst
     auto conflicts = m_is_manager.RetrieveISConflicts(islockHash, islock);
 
     // Lets see if any of the conflicts was already mined into a ChainLocked block
-    bool hasChainLockedConflict = false;
+    // After the end of BLS locks every block is as one that is ChainLocked: a lock that came
+    // in just before it takes none down, and gives way.
+    bool hasChainLockedConflict = !conflicts.empty() && m_chainman.BlsLocksOver();
     for (const auto& p : conflicts) {
         const auto* pindex = p.first;
         if (m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash())) {
@@ -670,7 +683,10 @@ void NetInstantSend::ResolveBlockConflicts(const uint256& islockHash, const inst
         BlockValidationState state;
         // need non-const pointer
         auto pindex2 = WITH_LOCK(::cs_main, return m_chainman.ActiveChainstate().m_blockman.LookupBlockIndex(pindex->GetBlockHash()));
-        if (!m_chainman.ActiveChainstate().InvalidateBlock(state, pindex2)) {
+        // Where BLS locks end, the block is down for as long as the lock binds, as a block is
+        // that comes after the lock (ConnectBlock)
+        if (m_chainman.BlsLocksCanEnd() ? !m_chainman.ActiveChainstate().RefuseBlockForLock(state, pindex2)
+                                        : !m_chainman.ActiveChainstate().InvalidateBlock(state, pindex2)) {
             LogPrintf("NetInstantSend::%s -- InvalidateBlock failed: %s\n", __func__, state.ToString());
             // This should not have happened and we are in a state were it's not safe to continue anymore
             assert(false);

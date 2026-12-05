@@ -194,6 +194,7 @@ RPCHelpMan pqcl_status()
                 {RPCResult::Type::BOOL, "active", "Whether attestation keys can be registered in the next block"},
                 {RPCResult::Type::BOOL, "enforced", "Whether the ChainLock of the next block is a certificate"},
                 {RPCResult::Type::BOOL, "frozen", "Whether registration by operator key has ended for the next block"},
+                {RPCResult::Type::BOOL, "blsLocksOver", "Whether this node has stopped reading InstantSend locks and BLS ChainLocks for every block: the header chain of most work that it knows is far enough above the enforcement height"},
                 {RPCResult::Type::OBJ,
                  "stages",
                  "Heights at which each stage begins on this chain; null if not reached or never",
@@ -267,6 +268,7 @@ RPCHelpMan pqcl_status()
             ret.pushKV("active", stages.Active(next_height));
             ret.pushKV("enforced", stages.Enforced(next_height));
             ret.pushKV("frozen", stages.Frozen(next_height));
+            ret.pushKV("blsLocksOver", chainman.BlsLocksOver());
             ret.pushKV("stages", StagesToJson(stages));
             // What the chain parameters say, whether or not the deployment is active yet
             const auto configured = [](int height) {

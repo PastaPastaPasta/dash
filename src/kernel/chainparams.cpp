@@ -1058,6 +1058,7 @@ public:
         consensus.pqcl.platform = Consensus::PQ_TEST_EVO;
         consensus.pqcl.minXmssHeight = 10; // keys that take a second to generate
         consensus.pqcl.freezeRegistrationLead = 8;
+        consensus.pqcl.blsLocksEndDepth = 8;
 
         consensus.nMinimumChainWork = uint256{};
         consensus.defaultAssumeValid = uint256{};

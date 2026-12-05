@@ -946,7 +946,8 @@ bool MemPoolAccept::PreChecks(ATMPArgs& args, Workspace& ws)
     }
 
     // InstantSend locks are read for the block this transaction could be mined in, or not at all
-    const bool islocks_read{m_isman != nullptr && !pqcl_stages.Enforced(next_height)};
+    const bool islocks_read{m_isman != nullptr && !pqcl_stages.Enforced(next_height) &&
+                            !m_active_chainstate.m_chainman.BlsLocksOver()};
     if (auto conflictLockOpt = islocks_read ? m_isman->ConflictingISLockIfAny(tx, llmq::CInstantSendManager::ForJudgedHeight{}) : std::nullopt; conflictLockOpt.has_value()) {
         auto& [_, conflict_txid] = conflictLockOpt.value();
 
@@ -2202,6 +2203,15 @@ void Chainstate::InvalidBlockFound(CBlockIndex *pindex, const BlockValidationSta
     AssertLockHeld(cs_main);
 
     ::g_stats_client->inc("warnings.InvalidBlockFound", 1.0f);
+    if (const uint32_t mark{LockRefusalMark(state)}) {
+        // What a lock rules out is not invalid. The block is kept, and nothing is built on it
+        // while the lock binds.
+        pindex->nStatus |= mark;
+        m_blockman.m_dirty_blockindex.insert(pindex);
+        setBlockIndexCandidates.erase(pindex);
+        ConflictingChainFound(pindex);
+        return;
+    }
     if (state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
         pindex->nStatus |= BLOCK_FAILED_VALID;
         m_chainman.m_failed_blocks.insert(pindex);
@@ -2209,6 +2219,13 @@ void Chainstate::InvalidBlockFound(CBlockIndex *pindex, const BlockValidationSta
         setBlockIndexCandidates.erase(pindex);
         InvalidChainFound(pindex);
     }
+}
+
+uint32_t Chainstate::LockRefusalMark(const BlockValidationState& state) const
+{
+    if (!m_chainman.BlsLocksCanEnd()) return 0;
+    if (state.GetResult() == BlockValidationResult::BLOCK_INSTANTSEND_LOCK) return BLOCK_CONFLICT_ISLOCK;
+    return 0;
 }
 
 void UpdateCoins(const CTransaction& tx, CCoinsViewCache& inputs, CTxUndo &txundo, int nHeight)
@@ -3064,19 +3081,25 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
     // for one, whenever the node came to hold it
     if (m_isman != nullptr && !m_chainman.IsInitialBlockDownload() && !pqattest::InstantSendOffAfter(pindex->pprev, m_chainman)) {
         // Require other nodes to comply, send them some data in case they are missing it.
+        // A lock gives way to the ChainLock, and to the end of BLS locks
         const bool has_chainlock = m_chainlocks.HasChainLock(pindex->nHeight, pindex->GetBlockHash());
+        const bool lock_gives_way{has_chainlock || m_chainman.BlsLocksOver()};
         for (const auto& tx : block.vtx) {
             if (!instantsend::HasLockInputs(*tx)) continue;
             if (auto conflictLockOpt = m_isman->ConflictingISLockIfAny(*tx, llmq::CInstantSendManager::ForJudgedHeight{})) {
                 auto [conflict_islock_hash, conflict_txid] = conflictLockOpt.value();
-                if (has_chainlock) {
-                    LogPrint(BCLog::ALL, "ConnectBlock(DASH): chain-locked transaction %s overrides islock %s\n", tx->GetHash().ToString(), conflict_islock_hash.ToString());
+                if (lock_gives_way) {
+                    LogPrint(BCLog::ALL, "ConnectBlock(DASH): %s transaction %s overrides islock %s\n",
+                             has_chainlock ? "chain-locked" : "after the end of BLS locks,", tx->GetHash().ToString(), conflict_islock_hash.ToString());
                     m_isman->RemoveConflictingISLocksByTx(*tx);
                 } else {
                     // The node which relayed this should switch to correct chain.
                     // TODO: relay instantsend data/proof.
                     LogPrintf("ERROR: ConnectBlock(DASH): transaction %s conflicts with transaction lock %s\n", tx->GetHash().ToString(), conflict_txid.ToString());
-                    return state.Invalid(BlockValidationResult::BLOCK_CHAINLOCK, "conflict-tx-lock");
+                    // Where BLS locks end, the block is refused for as long as the lock binds,
+                    // and no longer
+                    return state.Invalid(m_chainman.BlsLocksCanEnd() ? BlockValidationResult::BLOCK_INSTANTSEND_LOCK : BlockValidationResult::BLOCK_CHAINLOCK,
+                                         "conflict-tx-lock");
                 }
             }
         }
@@ -3791,7 +3814,8 @@ CBlockIndex* Chainstate::FindMostWorkChain()
             // for the most work chain if we come across them; we can't switch
             // to a chain unless we have all the non-active-chain parent blocks.
             bool fFailedChain = pindexTest->nStatus & BLOCK_FAILED_MASK;
-            bool fConflictingChain = pindexTest->nStatus & BLOCK_CONFLICT_CHAINLOCK;
+            const uint32_t conflict{pindexTest->nStatus & BLOCK_CONFLICT_MASK};
+            bool fConflictingChain = conflict != 0;
             bool fMissingData = !(pindexTest->nStatus & BLOCK_HAVE_DATA);
             if (fFailedChain || fMissingData || fConflictingChain) {
                 // Candidate chain is not usable (either invalid or conflicting or missing data)
@@ -3806,7 +3830,7 @@ CBlockIndex* Chainstate::FindMostWorkChain()
                         m_blockman.m_dirty_blockindex.insert(pindexFailed);
                     } else if (fConflictingChain) {
                         // We don't need data for conflciting blocks
-                        pindexFailed->nStatus |= BLOCK_CONFLICT_CHAINLOCK;
+                        pindexFailed->nStatus |= conflict;
                         m_blockman.m_dirty_blockindex.insert(pindexFailed);
                     } else if (fMissingData) {
                         // If we're missing data, then add back to m_blocks_unlinked,
@@ -3895,7 +3919,9 @@ bool Chainstate::ActivateBestChainStep(BlockValidationState& state, CBlockIndex*
             if (!ConnectTip(state, pindexConnect, pindexConnect == pindexMostWork ? pblock : std::shared_ptr<const CBlock>(), connectTrace, disconnectpool, /*reorganising=*/fBlocksDisconnected)) {
                 if (state.IsInvalid()) {
                     // The block violates a consensus rule.
-                    if (state.GetResult() != BlockValidationResult::BLOCK_MUTATED) {
+                    // A block that a BLS lock ruled out for now (InvalidBlockFound) is no invalid chain
+                    if (state.GetResult() != BlockValidationResult::BLOCK_MUTATED &&
+                        !(pindexConnect->nStatus & BLOCK_CONFLICT_MASK)) {
                         InvalidChainFound(vpindexToConnect.front());
                     }
                     state = BlockValidationState();
@@ -4133,7 +4159,7 @@ bool Chainstate::PreciousBlock(BlockValidationState& state, CBlockIndex* pindex)
             // call preciousblock 2**31-1 times on the same set of tips...
             m_chainman.nBlockReverseSequenceId--;
         }
-        if (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && !(pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) && pindex->HaveTxsDownloaded()) {
+        if (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) && !(pindex->nStatus & BLOCK_CONFLICT_MASK) && pindex->HaveTxsDownloaded()) {
             setBlockIndexCandidates.insert(pindex);
             PruneBlockIndexCandidates();
         }
@@ -4181,7 +4207,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* pinde
             if (!m_chain.Contains(candidate) &&
                     !CBlockIndexWorkComparator()(candidate, pindex->pprev) &&
                     candidate->IsValid(BLOCK_VALID_TRANSACTIONS) &&
-                    !(candidate->nStatus & BLOCK_CONFLICT_CHAINLOCK) &&
+                    !(candidate->nStatus & BLOCK_CONFLICT_MASK) &&
                     candidate->HaveTxsDownloaded()) {
                 candidate_blocks_by_work.insert(std::make_pair(candidate->nChainWork, candidate));
             }
@@ -4283,7 +4309,7 @@ bool Chainstate::InvalidateBlock(BlockValidationState& state, CBlockIndex* pinde
         // Loop back over all block index entries and add any missing entries
         // to setBlockIndexCandidates.
         for (auto& [_, block_index] : m_blockman.m_block_index) {
-            if (block_index.IsValid(BLOCK_VALID_TRANSACTIONS) && !(block_index.nStatus & BLOCK_CONFLICT_CHAINLOCK) && block_index.HaveTxsDownloaded() && !setBlockIndexCandidates.value_comp()(&block_index, m_chain.Tip())) {
+            if (block_index.IsValid(BLOCK_VALID_TRANSACTIONS) && !(block_index.nStatus & BLOCK_CONFLICT_MASK) && block_index.HaveTxsDownloaded() && !setBlockIndexCandidates.value_comp()(&block_index, m_chain.Tip())) {
                 setBlockIndexCandidates.insert(&block_index);
             }
         }
@@ -4317,8 +4343,10 @@ void Chainstate::EnforceBlock(BlockValidationState& state, const CBlockIndex *pi
     LOCK2(m_chainstate_mutex, ::cs_main);
 
     const CBlockIndex* pindex_walk = pindex;
+    bool refused_for_lock{false};
 
     while (pindex_walk && !m_chain.Contains(pindex_walk)) {
+        refused_for_lock = refused_for_lock || (pindex_walk->nStatus & BLOCK_CONFLICT_ISLOCK) != 0;
         // Mark all blocks that have the same prevBlockHash but are not equal to blockHash as conflicting
         auto itp = m_blockman.m_prev_block_index.equal_range(pindex_walk->pprev->GetBlockHash());
         for (auto jt = itp.first; jt != itp.second; ++jt) {
@@ -4335,13 +4363,23 @@ void Chainstate::EnforceBlock(BlockValidationState& state, const CBlockIndex *pi
         }
         pindex_walk = pindex_walk->pprev;
     }
-    // In case blocks from the enforced chain are invalid at the moment, reconsider them.
-    if (!pindex->IsValid()) {
+    // In case blocks from the enforced chain are invalid at the moment, or were refused for an
+    // InstantSend lock, which the ChainLock overrides, reconsider them.
+    if (!pindex->IsValid() || refused_for_lock) {
         ResetBlockFailureFlags(m_blockman.LookupBlockIndex(pindex->GetBlockHash()));
     }
 }
 
-bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *pindex)
+bool Chainstate::RefuseBlockForLock(BlockValidationState& state, CBlockIndex* pindex)
+{
+    AssertLockNotHeld(m_chainstate_mutex);
+    AssertLockNotHeld(::cs_main);
+
+    LOCK2(m_chainstate_mutex, ::cs_main);
+    return MarkConflictingBlock(state, pindex, BLOCK_CONFLICT_ISLOCK);
+}
+
+bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex* pindex, BlockStatus conflict)
 {
     AssertLockHeld(cs_main);
 
@@ -4350,7 +4388,10 @@ bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *
     bool pindex_was_in_chain = false;
     CBlockIndex *conflicting_walk_tip = m_chain.Tip();
 
-    if (pindex == m_chainman.m_best_header) {
+    // A branch that the ChainLock rules out is not where the headers lead. One that an
+    // InstantSend lock rules out for the time being is.
+    const bool for_good{conflict == BLOCK_CONFLICT_CHAINLOCK};
+    if (for_good && pindex == m_chainman.m_best_header) {
         m_chainman.m_best_header = m_chainman.m_best_header->pprev;
     }
 
@@ -4368,7 +4409,7 @@ bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *
             MaybeUpdateMempoolForReorg(disconnectpool, false);
             return false;
         }
-        if (pindexOldTip == m_chainman.m_best_header) {
+        if (for_good && pindexOldTip == m_chainman.m_best_header) {
             m_chainman.m_best_header = m_chainman.m_best_header->pprev;
         }
     }
@@ -4376,13 +4417,15 @@ bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *
     // Now mark the blocks we just disconnected as descendants conflicting
     // (note this may not be all descendants).
     while (pindex_was_in_chain && conflicting_walk_tip != pindex) {
-        conflicting_walk_tip->nStatus |= BLOCK_CONFLICT_CHAINLOCK;
+        conflicting_walk_tip->nStatus |= conflict;
+        if (!for_good) m_blockman.m_dirty_blockindex.insert(conflicting_walk_tip);
         setBlockIndexCandidates.erase(conflicting_walk_tip);
         conflicting_walk_tip = conflicting_walk_tip->pprev;
     }
 
     // Mark the block itself as conflicting.
-    pindex->nStatus |= BLOCK_CONFLICT_CHAINLOCK;
+    pindex->nStatus |= conflict;
+    if (!for_good) m_blockman.m_dirty_blockindex.insert(pindex);
     setBlockIndexCandidates.erase(pindex);
 
     // DisconnectTip will add transactions to disconnectpool; try to add these
@@ -4394,7 +4437,7 @@ bool Chainstate::MarkConflictingBlock(BlockValidationState& state, CBlockIndex *
     // add it again.
     BlockMap::iterator it = m_blockman.m_block_index.begin();
     while (it != m_blockman.m_block_index.end()) {
-        if (it->second.IsValid(BLOCK_VALID_TRANSACTIONS) && !(it->second.nStatus & BLOCK_CONFLICT_CHAINLOCK) && it->second.HaveTxsDownloaded() && !setBlockIndexCandidates.value_comp()(&it->second, m_chain.Tip())) {
+        if (it->second.IsValid(BLOCK_VALID_TRANSACTIONS) && !(it->second.nStatus & BLOCK_CONFLICT_MASK) && it->second.HaveTxsDownloaded() && !setBlockIndexCandidates.value_comp()(&it->second, m_chain.Tip())) {
             setBlockIndexCandidates.insert(&it->second);
         }
         it++;
@@ -4440,8 +4483,8 @@ void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex, bool ignore_chainlo
 
     // Remove the invalidity flag from this block and all its descendants.
     for (auto& [_, block_index] : m_blockman.m_block_index) {
-        if (!block_index.IsValid() && block_index.GetAncestor(nHeight) == pindex) {
-            block_index.nStatus &= ~BLOCK_FAILED_MASK;
+        if ((!block_index.IsValid() || (block_index.nStatus & BLOCK_CONFLICT_ISLOCK)) && block_index.GetAncestor(nHeight) == pindex) {
+            block_index.nStatus &= ~(BLOCK_FAILED_MASK | BLOCK_CONFLICT_ISLOCK);
             if (ignore_chainlocks) {
                 block_index.nStatus &= ~BLOCK_CONFLICT_CHAINLOCK;
             }
@@ -4457,8 +4500,8 @@ void Chainstate::ResetBlockFailureFlags(CBlockIndex *pindex, bool ignore_chainlo
 
     // Remove the invalidity flag from all ancestors too.
     while (pindex != nullptr) {
-        if (pindex->nStatus & (BLOCK_FAILED_MASK | BLOCK_CONFLICT_CHAINLOCK)) {
-            pindex->nStatus &= ~BLOCK_FAILED_MASK;
+        if (pindex->nStatus & (BLOCK_FAILED_MASK | BLOCK_CONFLICT_MASK)) {
+            pindex->nStatus &= ~(BLOCK_FAILED_MASK | BLOCK_CONFLICT_ISLOCK);
             if (ignore_chainlocks) {
                 pindex->nStatus &= ~BLOCK_CONFLICT_CHAINLOCK;
             }
@@ -4502,7 +4545,7 @@ void Chainstate::TryAddBlockIndexCandidate(CBlockIndex* pindex)
     // check is Dash-only: it preserves the exclusion that the inline insert in
     // ReceivedBlockTransactions applied before upstream routed admission
     // through this helper.
-    if (pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) {
+    if (pindex->nStatus & BLOCK_CONFLICT_MASK) {
         return;
     }
     // The block only is a candidate for the most-work-chain if it has more work than our current tip.
@@ -4969,6 +5012,7 @@ bool ChainstateManager::AcceptBlockHeader(const CBlockHeader& block, BlockValida
         }
     }
     CBlockIndex* pindex{m_blockman.AddToBlockIndex(block, hash, m_best_header)};
+    CheckBlsLocksOver(pindex);
 
     if (ppindex)
         *ppindex = pindex;
@@ -5961,7 +6005,7 @@ void ChainstateManager::CheckBlockIndex()
         nNodes++;
         if (pindexFirstAssumeValid == nullptr && pindex->nStatus & BLOCK_ASSUMED_VALID) pindexFirstAssumeValid = pindex;
         if (pindexFirstInvalid == nullptr && pindex->nStatus & BLOCK_FAILED_VALID) pindexFirstInvalid = pindex;
-        if (pindexFirstConflicing == nullptr && pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) pindexFirstConflicing = pindex;
+        if (pindexFirstConflicing == nullptr && pindex->nStatus & BLOCK_CONFLICT_MASK) pindexFirstConflicing = pindex;
         if (pindexFirstMissing == nullptr && !(pindex->nStatus & BLOCK_HAVE_DATA)) {
             pindexFirstMissing = pindex;
         }
@@ -6044,7 +6088,7 @@ void ChainstateManager::CheckBlockIndex()
         }
         if (pindexFirstConflicing == nullptr) {
             // Checks for non-conflicting blocks.
-            assert((pindex->nStatus & BLOCK_CONFLICT_CHAINLOCK) == 0); // The conflicting mask cannot be set for blocks without conflicting parents.
+            assert((pindex->nStatus & BLOCK_CONFLICT_MASK) == 0); // The conflicting mask cannot be set for blocks without conflicting parents.
         }
         // Chainstate-specific checks on setBlockIndexCandidates
         for (auto c : GetAll()) {
@@ -7180,6 +7224,55 @@ bool IsBIP30Unspendable(const CBlockIndex& block_index)
 pqattest::Stages pqattest::GetStages(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)
 {
     return GetStages(pindexPrev, chainman.GetConsensus(), chainman.VersionBitsCacheFor(pindexPrev));
+}
+
+bool ChainstateManager::BlsLocksCanEnd() const
+{
+    return GetConsensus().pqcl.enforceHeight != Consensus::PQCLParams::NEVER && pqattest::CanActivate(GetConsensus());
+}
+
+bool ChainstateManager::CheckBlsLocksOver(const CBlockIndex* header)
+{
+    AssertLockHeld(::cs_main);
+    if (m_bls_locks_over || !BlsLocksCanEnd()) return false;
+    // By the chain of most work that is known, whether or not its blocks are: a node that holds
+    // a lock has refused the blocks of the other chain, and learns of them by their headers
+    const CBlockIndex* const best{header != nullptr && (m_best_header == nullptr || header->nChainWork > m_best_header->nChainWork)
+                                      ? header
+                                      : m_best_header};
+    if (best == nullptr) return false;
+    const int depth{GetConsensus().pqcl.blsLocksEndDepth};
+    if (!pqattest::GetStages(best, *this).Enforced(best->nHeight - depth)) return false;
+    m_bls_locks_over = true;
+    const int reconsidered{ClearConflictMarks(BLOCK_CONFLICT_ISLOCK)};
+    LogPrintf("%s: the header chain of most work is at height %d, %d blocks above the enforcement height of ChainLock "
+              "certificates: no InstantSend lock is read for any block from here on, and %d blocks that were "
+              "refused for one are looked at again\n",
+              __func__, best->nHeight, depth, reconsidered);
+    return true;
+}
+
+int ChainstateManager::ClearConflictMarks(BlockStatus marks)
+{
+    AssertLockHeld(::cs_main);
+    int cleared{0};
+    for (auto& [_, block_index] : m_blockman.m_block_index) {
+        if (block_index.nStatus & marks) {
+            block_index.nStatus &= ~marks;
+            m_blockman.m_dirty_blockindex.insert(&block_index);
+            ++cleared;
+        }
+    }
+    if (cleared == 0) return 0;
+    // Every block is asked again, not only those that had a mark: a block above a marked one
+    // that came when it was no more than the tip had none, and was no candidate
+    for (auto& [_, block_index] : m_blockman.m_block_index) {
+        if (!block_index.IsValid(BLOCK_VALID_TRANSACTIONS) || !block_index.HaveTxsDownloaded()) continue;
+        for (Chainstate* chainstate : GetAll()) {
+            chainstate->TryAddBlockIndexCandidate(&block_index);
+        }
+    }
+    return cleared;
 }
 
 bool pqattest::InstantSendOffAfter(const CBlockIndex* pindexPrev, const ChainstateManager& chainman)

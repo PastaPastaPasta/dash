@@ -561,7 +561,7 @@ int CInstantSendManager::GetTipHeight() const
 
 bool CInstantSendManager::IsInstantSendEnabled() const
 {
-    return IsSwitchedOn() && !m_off_for_next_block;
+    return IsSwitchedOn() && !m_off_for_next_block && !m_locks_over;
 }
 
 bool CInstantSendManager::IsSwitchedOn() const

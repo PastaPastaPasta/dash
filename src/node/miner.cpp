@@ -451,7 +451,8 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
 {
     const SpecialTxRules special_tx_rules{GetSpecialTxRules(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman)};
     // Where InstantSend locks are not read for the block being built, no transaction waits for one
-    const bool islocks_read{!pqattest::InstantSendOffAfter(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman)};
+    const bool islocks_read{!pqattest::InstantSendOffAfter(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman) &&
+                            !m_chainstate.m_chainman.BlsLocksOver()};
     for (CTxMemPool::txiter it : package) {
         if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff)) {
             return false;

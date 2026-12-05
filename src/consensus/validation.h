@@ -58,6 +58,7 @@ enum class BlockValidationResult {
     BLOCK_TIME_FUTURE,       //!< block timestamp was > 2 hours in the future (or our clock is bad)
     BLOCK_CHECKPOINT,        //!< the block failed to meet one of our checkpoints
     BLOCK_CHAINLOCK,         //!< the block conflicts with the ChainLock
+    BLOCK_INSTANTSEND_LOCK,  //!< the block conflicts with an InstantSend lock, for as long as this node holds that lock
 };
 
 

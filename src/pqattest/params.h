@@ -68,6 +68,14 @@ struct PQCLParams {
     //! this, the freeze would fix an empty or half-filled set for good, and with a contest
     //! window it would void every slot.
     int freezeRegistrationLead{576};
+    //! How many blocks above enforceHeight the header chain of most work has reached when a
+    //! node stops reading InstantSend locks for every block, also for those below
+    //! enforceHeight (ChainstateManager::BlsLocksOver). Until then a block below enforceHeight
+    //! that conflicts with a lock is refused, and two locks that contradict each other can keep
+    //! nodes on two chains; from then on the chains are told apart by their work and by
+    //! certificates alone. An hour of blocks: more than a miner gets ahead of the others by
+    //! chance, so that below it a lock holds against a chain that a miner made in secret.
+    int blsLocksEndDepth{24};
     PQQuorumParams chainlocks;
     PQQuorumParams platform;
 

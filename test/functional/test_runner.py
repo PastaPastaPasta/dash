@@ -129,6 +129,9 @@ BASE_SCRIPTS = [
     'feature_pqcl_clock.py',
     'feature_pqcl_sporks.py', # NOTE: needs dash_hash to pass
     'feature_pqcl_instantsend.py', # NOTE: needs dash_hash to pass
+    'feature_pqcl_locks_end.py', # NOTE: needs dash_hash to pass
+    'feature_pqcl_locks_end.py --members=3', # NOTE: needs dash_hash to pass
+    'feature_pqcl_locks_end.py --lead=second --ahead --scheme=xmss', # NOTE: needs dash_hash to pass
     'feature_pqcl_reorg.py --scheme=mldsa65',
     'feature_pqcl_reorg.py --scheme=xmss',
     'feature_pqcl_reorg.py --scheme=mldsa65 --path=invalidate',

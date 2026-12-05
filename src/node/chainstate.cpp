@@ -288,6 +288,8 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
     // on the condition of each chainstate.
     chainman.MaybeRebalanceCaches();
 
+    chainman.CheckBlsLocksOver();
+
     return {ChainstateLoadStatus::SUCCESS, {}};
 }
 

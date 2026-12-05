@@ -302,6 +302,9 @@ int main(int argc, char* argv[])
         case BlockValidationResult::BLOCK_CHAINLOCK:
             std::cerr << "the block conflicts with the ChainLock" << std::endl;
             break;
+        case BlockValidationResult::BLOCK_INSTANTSEND_LOCK:
+            std::cerr << "the block conflicts with an InstantSend lock" << std::endl;
+            break;
         }
     }
 

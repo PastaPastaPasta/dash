@@ -2205,6 +2205,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     // before a wallet, the mempool or a peer asks
     WITH_LOCK(::cs_main,
               node.isman->SetOffForNextBlock(pqattest::InstantSendOffAfter(chainman.ActiveChain().Tip(), chainman)));
+    if (chainman.BlsLocksOver()) node.isman->SetLocksOver();
 
     assert(!node.dstxman);
     node.dstxman = std::make_unique<CDSTXManager>(*node.chainlocks);

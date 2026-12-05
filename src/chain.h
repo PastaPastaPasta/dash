@@ -132,6 +132,15 @@ enum BlockStatus : uint32_t {
      * should not be used elsewhere.
      */
     BLOCK_ASSUMED_VALID      =   256,
+
+    /**
+     * The block has a transaction that conflicts with an InstantSend lock which this node
+     * holds, on a chain where a ChainLock certificate can override the lock. Not a failure:
+     * nothing is built on the block while it is set, headers and blocks above it are taken, and
+     * it goes when the lock no longer binds.
+     */
+    BLOCK_CONFLICT_ISLOCK    =   512,
+    BLOCK_CONFLICT_MASK      =   BLOCK_CONFLICT_CHAINLOCK | BLOCK_CONFLICT_ISLOCK,
 };
 
 /** The block chain is a tree shaped structure starting with the
