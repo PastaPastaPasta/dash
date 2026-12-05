@@ -663,10 +663,11 @@ BOOST_AUTO_TEST_CASE(a_tree_that_cannot_be_computed_fails_its_caller_and_nothing
     xmss::g_build_tree_fault = nullptr;
 
     // A key that is being loaded and whose tree file is gone: the key's files are as good as
-    // they were, and the failure says that it is not of them
-    KeyStore store{root / "keys", CHAIN_ID};
+    // they were, and the failure says that it is not of them. The store that made the key has
+    // its tree file open, and is gone before that file is removed.
     uint256 id;
     {
+        KeyStore store{root / "keys", CHAIN_ID};
         std::string error;
         const auto key{store.Generate(Scheme::XMSS, HEIGHT, START, THREADS, error)};
         BOOST_REQUIRE_MESSAGE(key, error);
