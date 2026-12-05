@@ -8,12 +8,13 @@ A spork is a message signed with an ECDSA key. From the height at which the
 ChainLock is a certificate, nothing between a new tip and an enforced
 certificate waits for one:
 
-- with SPORK_19 off, set to a time to come, or on without signing, every block
-  of a cycle is attested, gets its certificate and is locked by it on every
-  node;
+- with SPORK_19 off, set to a time to come, to a number that reads as a height
+  to come, or on without signing, every block of a cycle is attested, gets its
+  certificate and is locked by it on every node;
 - a tip with a transaction that InstantSend has not locked is attested when
   the transaction is ten minutes old, as a BLS ChainLock waits for it, and
-  the tip is looked at again for that whatever SPORK_19 says;
+  the tip is looked at again for that whatever SPORK_19 says: on, off, on
+  without signing;
 - a node that holds a certificate as its lock keeps to it at any tip, below the
   enforcement height and below the activation as well: taken there, it comes
   back; a BLS signature for a higher block is nothing to it, and a higher
@@ -93,43 +94,48 @@ class PQCLSporksTest(PQCLTestFramework):
             self.mine(1)
         self.locked_by_its_certificate(self.mine_until_attested())
 
-        self.log.info("With SPORK_19 off, set to a time to come, or on without signing: a certificate for every block of a cycle, and it is the lock")
-        for value in (OFF, self.mocktime + 365 * 24 * 60 * 60, 1):
+        self.log.info("With SPORK_19 off, set to a time or a height to come, or on without signing: a certificate for every block of a cycle, and it is the lock")
+        # A spork's value is a time. A number meant as a height is a time long past: on, and
+        # nothing signed with BLS
+        for value in (OFF, self.mocktime + 365 * 24 * 60 * 60, node0.getblockcount() + 1000, 1):
             self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", value)
             for _ in range(CYCLE + 1):
                 self.locked_by_its_certificate(self.mine(1)[0])
             assert_equal(node0.pqcl("getcert")["height"], node0.getblockcount())
 
         self.log.info("A tip with a transaction that InstantSend has not locked is looked at again whatever SPORK_19 says")
-        # InstantSend is on and nobody signs for it; BLS ChainLocks are off. Such a transaction
-        # counts as safe when a node has known it for ten minutes, and a miner that follows the
-        # rules leaves it out until then.
-        self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", OFF)
+        # InstantSend is on and nobody signs for it. Such a transaction counts as safe when a
+        # node has known it for ten minutes, and a miner that follows the rules leaves it out
+        # until then.
         self.set_spork("SPORK_2_INSTANTSEND_ENABLED", 1)
-        txid = node0.sendtoaddress(node0.getnewaddress(), 1)
-        self.sync_mempools()
-        # To the miner alone the transaction is ten minutes old. The members' clocks are where
-        # they were.
         members = self.nodes[1:]
-        members_time = self.mocktime
-        self.bump_mocktime(WAIT_FOR_ISLOCK + 1, nodes=[node0])
-        tip = self.generate(node0, 1, sync_fun=self.sync_blocks)[0]
-        assert txid in node0.getblock(tip)["tx"]
-        # Each member has looked at the tip, and looks again every five seconds
-        for member in members:
-            member.syncwithvalidationinterfacequeue()
-        time.sleep(7)
-        assert_greater_than(node0.getblockcount(), node0.pqcl("getcert")["height"])
-        # Now it is to the members as well. No block comes and no clock moves from here on:
-        # nothing but the look that a member takes at its tip every five seconds attests it
-        set_node_times(members, members_time + WAIT_FOR_ISLOCK + 1)
-        self.wait_until(lambda: node0.pqcl("getcert")["blockHash"] == tip, timeout=60)
-        self.locked_by_its_certificate(tip)
-        self.bump_mocktime(1)
+        for value in (0, OFF, 1, 0):
+            self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", value)
+            txid = node0.sendtoaddress(node0.getnewaddress(), 1)
+            self.sync_mempools()
+            # To the miner alone the transaction is ten minutes old. The members' clocks are
+            # where they were.
+            members_time = self.mocktime
+            self.bump_mocktime(WAIT_FOR_ISLOCK + 1, nodes=[node0])
+            tip = self.generate(node0, 1, sync_fun=self.sync_blocks)[0]
+            assert txid in node0.getblock(tip)["tx"]
+            # Each member has looked at the tip, and looks again every five seconds
+            for member in members:
+                member.syncwithvalidationinterfacequeue()
+            time.sleep(7)
+            assert_greater_than(node0.getblockcount(), node0.pqcl("getcert")["height"])
+            # Now it is to the members as well. No block comes and no clock moves from here on:
+            # nothing but the look that a member takes at its tip every five seconds attests it
+            set_node_times(members, members_time + WAIT_FOR_ISLOCK + 1)
+            self.wait_until(lambda: node0.pqcl("getcert")["blockHash"] == tip, timeout=60)
+            self.locked_by_its_certificate(tip)
+            self.bump_mocktime(1)
+            self.locked_by_its_certificate(self.mine(1)[0])
+        self.set_spork("SPORK_19_CHAINLOCKS_ENABLED", OFF)
         self.set_spork("SPORK_2_INSTANTSEND_ENABLED", OFF)
         self.locked_by_its_certificate(self.mine(1)[0])
 
-        self.log.info("A node that holds a certificate keeps to it at any tip: taken below the activation, it comes back")
+        self.log.info("A node that holds a certificate keeps to it at any tip: taken below the enforcement height or the activation, it comes back")
         # SPORK_19 is off. Below the enforcement height nothing but the lock itself says that
         # locks count, and below the block under the activation the node does not know the
         # stages of its chain.
@@ -138,9 +144,10 @@ class PQCLSporksTest(PQCLTestFramework):
         held = plain.getbestchainlock()
         assert_equal(held["blockhash"], plain.getbestblockhash())
         self.isolate_node(plain.index)
-        plain.invalidateblock(plain.getblockhash(activation - 2))
-        self.wait_until(lambda: plain.getbestblockhash() == held["blockhash"], timeout=60)
-        assert_equal(plain.getbestchainlock()["blockhash"], held["blockhash"])
+        for height in (enforcement - 1, activation - 2):
+            plain.invalidateblock(plain.getblockhash(height))
+            self.wait_until(lambda: plain.getbestblockhash() == held["blockhash"], timeout=60)
+            assert_equal(plain.getbestchainlock()["blockhash"], held["blockhash"])
         # What it mines conflicts with nothing: its tip is the locked block
         self.generate(plain, 1, sync_fun=self.no_op)
         own = plain.getbestblockhash()
