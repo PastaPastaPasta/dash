@@ -16,6 +16,7 @@
 #include <consensus/params.h>
 #include <deploymentinfo.h>
 #include <logging.h>
+#include <script/solver.h>
 #include <tinyformat.h>
 #include <util/chaintype.h>
 #include <util/strencodings.h>
@@ -116,6 +117,23 @@ static void ReadRegTestActivationArgs(const ArgsManager& args, CChainParams::Reg
         if (!found) {
             throw std::runtime_error(strprintf("Invalid deployment (%s)", vDeploymentParams[0]));
         }
+    }
+}
+
+/** Post-quantum output settings, which a devnet and a regtest take alike. */
+static void ReadPQArgs(const ArgsManager& args, CChainParams::PQOptions& options)
+{
+    if (args.IsArgSet("-pqmnpayoutswithfreeze")) {
+        options.masternode_payouts_with_freeze = args.GetBoolArg("-pqmnpayoutswithfreeze", true);
+        LogPrintf("Setting pqmnpayoutswithfreeze=%d\n", *options.masternode_payouts_with_freeze);
+    }
+    if (args.IsArgSet("-pqmnpayoutheight")) {
+        const int64_t height{args.GetIntArg("-pqmnpayoutheight", 0)};
+        if (height < 0 || height >= std::numeric_limits<int>::max()) {
+            throw std::runtime_error(strprintf("Invalid -pqmnpayoutheight (%d)", height));
+        }
+        options.masternode_payout_height = static_cast<int>(height);
+        LogPrintf("Setting pqmnpayoutheight=%d\n", height);
     }
 }
 
@@ -235,6 +253,7 @@ void ReadRegTestArgs(const ArgsManager& args, CChainParams::RegTestOptions& opti
     if (auto value = args.GetBoolArg("-fastprune")) options.fastprune = *value;
 
     ReadRegTestActivationArgs(args, options);
+    ReadPQArgs(args, options.pq);
     ReadRegTestDIP3Args(args, options);
     ReadRegTestBudgetArgs(args, options);
     ReadRegTestLLMQTestArgs(args, options, Consensus::LLMQType::LLMQ_TEST);
@@ -322,6 +341,7 @@ void ReadDevNetArgs(const ArgsManager& args, CChainParams::DevNetOptions& option
     }
     ReadDevNetLLMQDevnetParamsArgs(args, options);
     ReadDevNetPowTargetSpacingArgs(args, options);
+    ReadPQArgs(args, options.pq);
 }
 
 static std::unique_ptr<const CChainParams> globalChainParams;
@@ -356,6 +376,7 @@ void SelectParams(const ChainType chain)
 {
     SelectBaseParams(chain);
     globalChainParams = CreateChainParams(gArgs, chain);
+    SetPQOutputsKnown(globalChainParams->GetConsensus().vDeployments[Consensus::DEPLOYMENT_PQAI2].nStartTime != Consensus::BIP9Deployment::NEVER_ACTIVE);
 }
 
 void SetupChainParamsOptions(ArgsManager& argsman)
@@ -370,6 +391,8 @@ void SetupChainParamsOptions(ArgsManager& argsman)
     argsman.AddArg("-llmqchainlocks=<quorum name>", "Override the default LLMQ type used for ChainLocks. Allows using ChainLocks with smaller LLMQs. (default: llmq_devnet, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqdevnetparams=<size>:<threshold>", "Override the default LLMQ size for the LLMQ_DEVNET quorum (devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqinstantsenddip0024=<quorum name>", "Override the default LLMQ type used for InstantSendDIP0024. (default: llmq_devnet_dip0024, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-pqmnpayoutswithfreeze", "Whether masternode payout scripts may be post-quantum outputs from the moment the ECDSA freeze is locked in, whatever -pqmnpayoutheight says (default: 1; devnet and regtest only, refused elsewhere: a test of a chain that opens payouts only at their height)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
+    argsman.AddArg("-pqmnpayoutheight=<n>", "Height from which masternode payout scripts may be post-quantum outputs (default: never; devnet and regtest only, refused elsewhere: a test of the payouts before and after that height)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqplatform=<quorum name>", "Override the default LLMQ type used for Platform. (default: llmq_devnet_platform, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqmnhf=<quorum name>", "Override the default LLMQ type used for EHF. (default: llmq_devnet, devnet-only)", ArgsManager::ALLOW_ANY, OptionsCategory::CHAINPARAMS);
     argsman.AddArg("-llmqtestinstantsenddip0024=<quorum name>", "Override the default LLMQ type used for InstantSendDIP0024. Used mainly to test Platform. (default: llmq_test_dip0024, regtest-only)", ArgsManager::ALLOW_ANY | ArgsManager::DEBUG_ONLY, OptionsCategory::CHAINPARAMS);

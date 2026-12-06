@@ -21,8 +21,10 @@
 #include <llmq/signing_shares.h>
 #include <logging.h>
 #include <masternode/sync.h>
+#include <pqsig/rules.h>
 #include <pqmn/deployment.h>
 #include <spork.h>
+#include <txmempool.h>
 #include <util/check.h>
 #include <util/helpers.h>
 #include <validation.h>
@@ -190,6 +192,17 @@ void InstantSendSigner::ProcessPendingRetryLockTxs(const std::vector<CTransactio
     }
 }
 
+bool InstantSendSigner::IsLostToEcdsaFreeze(const CTransaction& tx) const
+{
+    if (!pqsig::IsFreezeLockedInAtTip()) return false;
+    LOCK(::cs_main);
+    const CBlockIndex* const tip{m_chainman.ActiveChain().Tip()};
+    if (tip == nullptr) return false;
+    const auto exempt{m_chainman.ActiveChainstate().m_special_tx.EcdsaFreezeExemptFilter(gsl::not_null{tip})};
+    LOCK(m_mempool.cs);
+    return m_mempool.LeavesAtEcdsaFreeze(tx.GetHash(), exempt);
+}
+
 std::pair<CTransactionRef, const CBlockIndex*> InstantSendSigner::FindInBlocksAbove(const uint256& txid, const CChain& chain,
                                                                                    int final_height) const
 {
@@ -263,6 +276,17 @@ bool InstantSendSigner::SpendsCollateralThroughUnsettledAncestor(const CTransact
 
 bool InstantSendSigner::CheckCanLock(const CTransaction& tx, bool printDebug, const Consensus::Params& params) const
 {
+    // A lock tells the recipient that the payment is final. Once the ECDSA freeze is locked in
+    // that is not true of a transaction in the mempool that it makes invalid, nor of one that
+    // spends from such a transaction there: if no block takes them before the activation, none
+    // ever can. A transaction in a block is locked as before.
+    if (IsLostToEcdsaFreeze(tx)) {
+        if (printDebug) {
+            LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: not locked, the ECDSA freeze is locked in and makes it invalid\n", __func__,
+                     tx.GetHash().ToString());
+        }
+        return false;
+    }
     if (tx.IsPlatformTransfer()) {
         return CheckCanLockAssetUnlock(tx, printDebug);
     }
@@ -699,6 +723,10 @@ void InstantSendSigner::TrySignInstantSendLock(const CTransaction& tx)
             return;
         }
     }
+
+    // The signatures for the inputs may have been asked for before the freeze was locked in. The
+    // lock is not signed after that.
+    if (IsLostToEcdsaFreeze(tx)) return;
 
     LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: got all recovered sigs, creating InstantSendLock\n", __func__,
              tx.GetHash().ToString());
