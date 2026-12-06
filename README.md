@@ -242,18 +242,21 @@ python3 e2e/ctl.py wait stage=shadow
 python3 e2e/test_e2e.py                                  # or --url <explorer> for a running one
 ```
 
-The devnet's own state, with the explorer run as the operator runs it (the image, passwords from
-files, behind one nginx) and a second explorer on a node without `-txindex`: no attestation key,
-certificates active and never enforced, the switch to BLS24-509, then post-quantum outputs
-scheduled by `-pqvbparams` and every node restarted (stage D):
+The devnet's own state, with the explorer as it is deployed: on a plain node of its own (the
+devnet's image, the network's consensus options, `-txindex`, fed by one node of the network, the
+faucet's wallet on it funded from that node's wallet). No attestation key, certificates active and
+never enforced, the switch to BLS24-509, then post-quantum outputs scheduled by `-pqvbparams` and
+every node restarted (stage D), the plain node included. As root, on a host of its own:
 
 ```sh
-SCENARIO=pqx_devnet CORE_TESTS=/tmp/core-tests e2e/run_network.sh
-python3 e2e/ctl.py wait stage=preswitch
-docker run … pq-explorer                                 # as in "The container", RPC at 127.0.0.1:39220, port 39262
-e2e/run_proxy.sh                                         # nginx on 127.0.0.1:39263 in front of it
-python3 e2e/test_devnet.py --url http://127.0.0.1:39263 [--noindex <explorer on node 1, port 39221>] [--tape tests/fixtures]
+SCENARIO=pqx_devnet NETWORK=host PORTSEED=<n> CORE_TESTS=/tmp/core-tests e2e/run_network.sh
+python3 e2e/ctl.py wait stage=preswitch && python3 e2e/ctl.py clock
+e2e/run_plain_node.sh                                    # plain node on 127.0.0.1:39270, explorer on 127.0.0.1:8080
+RPC_PORT=<node 0's RPC port> python3 e2e/test_devnet.py --url http://127.0.0.1:8080
 ```
+
+`e2e/run_proxy.sh` puts one nginx in front of an explorer, to check the faucet's limits behind a
+proxy (`PQX_PROXY_HOPS=1`).
 
 `e2e/ctl.py` drives the network while it holds (`mine`, `send`, `islock`, `chainlock`, …).
 `e2e/shots.mjs` takes the screenshots.

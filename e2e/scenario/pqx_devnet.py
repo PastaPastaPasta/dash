@@ -8,10 +8,15 @@ and certificates are never enforced (-pqclparams=…:-1:-1). Post-quantum output
 wallet node does: -txindex=1 and nothing else for the explorer, in particular no
 -rpcserialversion. Node 1 is a plain node without -txindex.
 
+The explorer and the faucet run on a plain node of their own (e2e/run_plain_node.sh): its consensus
+options are those this network writes to <control>/network.conf, as an operator copies a devnet's
+parameters, and it is fed by node 0 alone. The faucet's wallet is on that node, funded from node 0's.
+
 Holds, in order (ctl.py continue moves on):
   preswitch  lattice keys and BLS24-509 keys registered, certificates active, the switch not decided
   switched   ChainLocks and InstantSend on the quorums on BLS24-509, still no certificate
   outputs    stage D: post-quantum outputs active, an output of every key type funded and spent
+At "switched" the state names the -pqvbparams line of stage D: a plain node gets it before "continue".
 """
 
 import json
@@ -23,7 +28,7 @@ from feature_pq_combined_orders import (
     CYCLE, DKG_INTERVAL, LLMQ_TEST_BLS24, QUORUM_SIZE, SCHEME_BLS12_381, SCHEME_BLS24_509, SWITCH_DELAY, THRESHOLD, V24_HEIGHT,
     PqCombinedTest,
 )
-from test_framework.util import append_config, assert_equal
+from test_framework.util import append_config, assert_equal, p2p_port
 
 from pqexplorer.rpc import EXPLORER_METHODS, FAUCET_METHODS, FAUCET_PQ_METHODS, whitelist  # pqx_scenario puts the repository on the path
 
@@ -31,6 +36,10 @@ from pqexplorer.rpc import EXPLORER_METHODS, FAUCET_METHODS, FAUCET_PQ_METHODS, 
 class PqxDevnet(PqxScenario):
     def set_test_params(self):
         super().set_test_params()
+
+    def add_options(self, parser):
+        super().add_options(parser)
+        parser.add_argument("--rpcbind", default="0.0.0.0", help="where the nodes' RPC listens (127.0.0.1 on the host's network)")
 
     def setup_network(self):
         self.options.scheme = "mldsa65"
@@ -50,8 +59,9 @@ class PqxDevnet(PqxScenario):
             "-llmqplatformbls24=none",
             f"-pqclactivationheight={self.pqcl_height}",
             f"-pqclparams=mldsa65:{QUORUM_SIZE}:{THRESHOLD}:{CYCLE}:-1:-1",
-            "-debug=pqcl", "-debug=chainlocks",
         ]
+        (self.control / "network.conf").write_text("".join(arg[1:] + "\n" for arg in common))
+        common += ["-debug=pqcl", "-debug=chainlocks"]
         for i, args in enumerate(self.extra_args):
             args.extend(common)
             if i != 1:
@@ -60,7 +70,7 @@ class PqxDevnet(PqxScenario):
         allowed = {"explorer": whitelist(EXPLORER_METHODS),
                    "faucet": whitelist(sorted(set(FAUCET_METHODS) | set(FAUCET_PQ_METHODS)))}
         self.creds = {user: secrets.token_urlsafe(24) for user in allowed}
-        listen = ["-rpcbind=0.0.0.0", "-rpcallowip=0.0.0.0/0", "-rpcwhitelistdefault=0"]
+        listen = [f"-rpcbind={self.options.rpcbind}", "-rpcallowip=0.0.0.0/0", "-rpcwhitelistdefault=0"]
         users = {user: [f"-rpcauth={rpcauth(user, self.creds[user])}", f"-rpcwhitelist={user}:{methods}"] for user, methods in allowed.items()}
         self.extra_args[0].extend(listen + users["explorer"] + users["faucet"])
         self.extra_args[1].extend(listen + users["explorer"])
@@ -68,40 +78,32 @@ class PqxDevnet(PqxScenario):
         creds_file.touch(mode=0o600)
         creds_file.write_text(json.dumps({"users": self.creds, "whitelist": allowed}))
         super(PqCombinedTest, self).setup_network()
+        # and the rules the framework writes into the nodes' dash.conf
+        with open(self.nodes[0].datadir_path / "dash.conf") as f:
+            framework = [line for line in f if line.split("=")[0] in ("dip3params", "testactivationheight", "tinyblk")]
+        with open(self.control / "network.conf", "a") as f:
+            f.writelines(framework)
 
     def state(self, stage):
         state = super().state(stage)
         state["heights"].update(enforce=-1, pq=self.pq_height)
+        state["p2p_port"] = p2p_port(0)
+        if self.pq_height is not None:
+            state["pqvbparams"] = self.pqvbparams()
         return state
 
+    def pqvbparams(self):
+        return f"pqvbparams=pq:0:9999999999:{self.pq_height}:10:8"
+
     def faucet_wallets(self, load):
-        """The faucet's ordinary wallet from the first hold, its post-quantum wallet once outputs are active"""
-        node = self.nodes[0]
-        if not load:
-            return super().faucet_wallets(False)
-        existing = {w["name"] for w in node.listwalletdir()["wallets"]}
-        wanted = {"faucet": lambda w: w.getnewaddress()}
-        if node.getpqinfo()["active"]:
-            # ML-DSA-44: a key that signs without a state
-            wanted["faucetpq"] = lambda w: w.pqgetnewaddress("", "mldsa")
-        for name, new_address in wanted.items():
-            if name in existing:
-                node.loadwallet(name)
-                continue
-            node.createwallet(wallet_name=name, descriptors=True)
-            address = new_address(node.get_wallet_rpc(name))
-            for _ in range(20 if name == "faucet" else 2):
-                self.wallet().sendtoaddress(address, 25 if name == "faucet" else 5)
-            self.sync_mempools()
-            self.mine_transactions()
-            self.note(name, {"address": address})
+        """The faucet's wallet is on the plain node of run_plain_node.sh, not here"""
 
     def stage_outputs(self):
         """Stage D: every node gets -pqvbparams and is restarted while nothing is mined"""
         node = self.nodes[0]
         height = node.getblockcount()
-        self.pq_height = (height + 60) // 10 * 10
-        line = f"pqvbparams=pq:0:9999999999:{self.pq_height}:10:8"
+        assert self.pq_height > height + 30, (self.pq_height, height)
+        line = self.pqvbparams()
         self.log.info(f"Stage D: {line} on every node, from height {height}")
         for mn in self.mninfo:
             append_config(mn.get_node(self).datadir_path, [line])
@@ -155,6 +157,7 @@ class PqxDevnet(PqxScenario):
         self.chainlocked_tip(SCHEME_BLS24_509)
         self.note("islock_after_switch", self.islock_check("after the switch", None))
         self.one_chain()
+        self.pq_height = (node.getblockcount() + 60) // 10 * 10
         if self.hold("switched") == "stop":
             return
 

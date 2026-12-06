@@ -6,6 +6,8 @@
 #   NET_DIR     where datadirs and the control directory go (default /dev/shm/pq-explorer/net)
 #   RPC_PORT    host port for node 0's RPC (default 39220), bound to 127.0.0.1
 #   RPC_PORT1   host port for node 1's RPC (default RPC_PORT + 1)
+#   NETWORK     "host" runs the nodes on the host's network (ports from PORTSEED, RPC on 127.0.0.1;
+#               RPC_PORT is then node 0's own port); anything else maps the RPC ports as above
 #   SCENARIO    pqx_scenario (default: every object, then enforced certificates) or pqx_devnet
 #               (the devnet's state: no attestation keys, no enforcement, outputs by a later option)
 set -euo pipefail
@@ -39,11 +41,18 @@ ENABLE_CLI=true
 ENABLE_BITCOIND=true
 INI
 
-exec docker run -d --name "$NAME" --user "$(id -u):$(id -g)" \
+if [ "${NETWORK:-}" = host ]; then
+  publish=(--network host)
+  bind=(--rpcbind 127.0.0.1)
+  echo "node 0: RPC 127.0.0.1:$NODE0_RPC, P2P 127.0.0.1:$((NODE0_RPC - 10000))" >&2
+else
+  publish=(-p "127.0.0.1:$RPC_PORT:$NODE0_RPC" -p "127.0.0.1:$RPC_PORT1:$((NODE0_RPC + 1))")
+  bind=()
+fi
+exec docker run -d --name "$NAME" --user "$(id -u):$(id -g)" "${publish[@]}" \
   -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -e DASHD=/usr/local/bin/dashd -e DASHCLI=/usr/local/bin/dash-cli \
   -v "$NET_DIR:/data" -v "$CORE_TESTS:/core:ro" -v "$here/..:/repo:ro" \
-  -p "127.0.0.1:$RPC_PORT:$NODE0_RPC" -p "127.0.0.1:$RPC_PORT1:$((NODE0_RPC + 1))" \
-  "$IMAGE" nice -n 10 python3 "/core/test/functional/$SCENARIO.py" \
+  "$IMAGE" nice -n 10 python3 "/core/test/functional/$SCENARIO.py" "${bind[@]}" \
     --tmpdir /data/run --nocleanup --portseed "$PORTSEED" --descriptors \
     --timeout-factor 6 --wallclock --configfile /data/config.ini --control /data/control
