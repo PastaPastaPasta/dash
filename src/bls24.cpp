@@ -558,6 +558,51 @@ bool IsSecretScalar(const uint8_t* scalar)
 
 void ScalarAdd(uint8_t* out, const uint8_t* a, const uint8_t* b) { fr::Native::AddBytes(out, a, b); }
 
+bool KeyGen(uint8_t* secret, std::span<const uint8_t> seed)
+{
+    if (seed.size() < SEED_MIN_SIZE) return false;
+    Enter();
+    static_assert(RLC_MD_LEN == 48, "KeyGen is HKDF over SHA-384, which is RELIC's MD_MAP here");
+    constexpr size_t LENGTH{77};
+    constexpr uint8_t INFO[]{0x00, LENGTH};
+    static constexpr char SALT[]{"BLS-SIG-KEYGEN-SALT-"};
+
+    std::vector<uint8_t> ikm(seed.size() + 1, 0);
+    std::copy(seed.begin(), seed.end(), ikm.begin());
+    std::array<uint8_t, RLC_MD_LEN> salt, prk, block;
+    std::array<uint8_t, 2 * RLC_MD_LEN> okm;
+    std::array<uint8_t, RLC_MD_LEN + sizeof(INFO) + 1> input;
+    md_map_sh384(salt.data(), reinterpret_cast<const uint8_t*>(SALT), sizeof(SALT) - 1);
+    bool zero{true};
+    while (zero) {
+        md_hmac(prk.data(), ikm.data(), ikm.size(), salt.data(), salt.size());
+        // T(1) = HMAC(PRK, info || 1), T(2) = HMAC(PRK, T(1) || info || 2)
+        std::copy(std::begin(INFO), std::end(INFO), input.begin());
+        input[sizeof(INFO)] = 1;
+        md_hmac(block.data(), input.data(), sizeof(INFO) + 1, prk.data(), prk.size());
+        std::copy(block.begin(), block.end(), okm.begin());
+        std::copy(block.begin(), block.end(), input.begin());
+        std::copy(std::begin(INFO), std::end(INFO), input.begin() + RLC_MD_LEN);
+        input[RLC_MD_LEN + sizeof(INFO)] = 2;
+        md_hmac(block.data(), input.data(), input.size(), prk.data(), prk.size());
+        std::copy(block.begin(), block.end(), okm.begin() + RLC_MD_LEN);
+        fr::Native::Store(secret, fr::Native::LoadWide(okm.data(), LENGTH));
+        uint8_t any{0};
+        for (size_t i{0}; i < SCALAR_SIZE; i++) any |= secret[i];
+        zero = any == 0;
+        // Each round hashes the salt once more, the first one included
+        md_map_sh384(salt.data(), salt.data(), salt.size());
+    }
+    Cleanse(ikm.data(), ikm.size());
+    Cleanse(prk.data(), prk.size());
+    Cleanse(block.data(), block.size());
+    Cleanse(okm.data(), okm.size());
+    Cleanse(input.data(), input.size());
+    // RELIC reported no error: its hash functions fail on no input
+    assert(Ok());
+    return true;
+}
+
 bool SecretKeyShare(uint8_t* out, std::span<const uint8_t* const> coefficients, const Bytes32& id)
 {
     // The share of id zero is the secret itself
