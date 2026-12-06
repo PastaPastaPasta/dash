@@ -175,7 +175,7 @@ void CheckQuorumShape(size_t size, size_t threshold, size_t shares_to_verify)
     CheckRecovery(quorum, {members.begin(), members.begin() + threshold - 1}, hash, false);
 }
 
-// Known answers from contrib/bls24/reference.py, an implementation of the curve, of RFC 9380's
+// Known answers from src/bls24/reference/reference.py, an implementation of the curve, of RFC 9380's
 // hash_to_curve and of the encodings that shares no code with RELIC or with src/bls24.
 struct HashToCurveVector {
     const char* message;
@@ -396,8 +396,9 @@ BOOST_AUTO_TEST_CASE(reference_vectors)
 
 BOOST_AUTO_TEST_CASE(reference_vectors_of_verification_recovery_aggregation_and_rejection)
 {
-    // src/test/data/bls24_vectors.json is written by contrib/bls24/reference.py --json, which verifies with a pairing of
-    // its own and decodes with a decoder of its own: what it accepts and rejects is what this code accepts and rejects
+    // src/bls24/vectors/bls24_vectors.json is written by src/bls24/reference/reference.py --json, which verifies
+    // with a pairing of its own and decodes with a decoder of its own: what it accepts and rejects is what this code
+    // accepts and rejects
     const UniValue all{read_json(json_tests::bls24_vectors)};
     BOOST_REQUIRE_EQUAL(all.size(), 1U);
     const UniValue& vectors{all[0]};
@@ -526,7 +527,7 @@ BOOST_AUTO_TEST_CASE(reference_vectors_of_verification_recovery_aggregation_and_
 
 BOOST_AUTO_TEST_CASE(reference_vectors_of_proofs_keys_signs_and_encrypted_shares)
 {
-    // More of what contrib/bls24/reference.py --json writes: what an implementation in another language needs to
+    // More of what src/bls24/reference/reference.py --json writes: what an implementation in another language needs to
     // get right beside signatures. Each is the script's own computation; this code produced none of it.
     const UniValue all{read_json(json_tests::bls24_vectors)};
     const UniValue& vectors{all[0]};
@@ -967,7 +968,7 @@ BOOST_AUTO_TEST_CASE(threshold_recovery_at_dash_quorum_shapes)
 
 BOOST_AUTO_TEST_CASE(derived_values_reference_vectors)
 {
-    // What is derived around keys and signatures, against contrib/bls24/reference.py, which shares
+    // What is derived around keys and signatures, against src/bls24/reference/reference.py, which shares
     // no code with what is tested here: the number a member id is, shares, the key a DKG share is
     // encrypted with and a proof of possession with its context.
     const auto id_of = [](const char* hex) {

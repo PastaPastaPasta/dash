@@ -1948,8 +1948,8 @@ BOOST_AUTO_TEST_CASE(asset_unlock_version_3)
 
 BOOST_AUTO_TEST_CASE(reference_vectors_of_messages)
 {
-    // What a quorum on BLS24-509 signs and how the signed objects are written, as contrib/bls24/reference.py builds
-    // them byte by byte (src/test/data/bls24_vectors.json, "messages"): this code's own objects serialise to those
+    // What a quorum on BLS24-509 signs and how the signed objects are written, as src/bls24/reference/reference.py builds
+    // them byte by byte (src/bls24/vectors/bls24_vectors.json, "messages"): this code's own objects serialise to those
     // bytes, hash to those hashes and verify those signatures.
     const UniValue all{read_json(json_tests::bls24_vectors)};
     const UniValue& vectors{all[0]["messages"]};
