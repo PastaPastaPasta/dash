@@ -147,7 +147,18 @@ bool GovCollateralIndex::CanSync(Chainstate& chainstate) const
     return true;
 }
 
-bool GovCollateralIndex::IsCollateralSynced() const { return GetSummary().synced; }
+bool GovCollateralIndex::IsCollateralSynced() const
+{
+    const IndexSummary summary{GetSummary()};
+    if (!summary.synced) return false;
+    // While a snapshot chainstate is in use, the index follows the background chainstate until it covers the active tip
+    LOCK(::cs_main);
+    const ChainstateManager& chainman{m_chainstate->m_chainman};
+    if (!chainman.IsSnapshotActive()) return true;
+    const CBlockIndex* tip{chainman.ActiveChain().Tip()};
+    const CBlockIndex* best{chainman.m_blockman.LookupBlockIndex(summary.best_block_hash)};
+    return tip && best && best->GetAncestor(tip->nHeight) == tip;
+}
 
 std::optional<governance::CollateralInfo> GovCollateralIndex::FindCollateral(const uint256& txid) const
 {
