@@ -58,6 +58,14 @@ static Hash Id(const char* hex)
 
 #include <vectors.inc>
 
+//! What the known answers' proofs of possession sign: SHA-256("dash bls24 test m_pop")
+static const Hash TEST_M_POP = [] {
+    static const char text[] = "dash bls24 test m_pop";
+    Hash out;
+    md_map_sh256(out.data(), reinterpret_cast<const uint8_t*>(text), sizeof(text) - 1);
+    return out;
+}();
+
 //! Bytes that are the same on every host: SHA-256 of a seed and a counter, both written byte by byte
 static void Fill(uint8_t* out, size_t size, uint32_t seed, uint32_t counter)
 {
@@ -101,14 +109,16 @@ static void Transcript()
         const auto secret = Secret(round, 1);
         Hash hash;
         Fill(hash.data(), 32, round, 2);
-        std::vector<uint8_t> context(64);
-        Fill(context.data(), context.size(), round, 9);
+        Hash m_pop;
+        Fill(m_pop.data(), m_pop.size(), round, 9);
+        Hash other_m_pop{m_pop};
+        other_m_pop[31] ^= 1;
         const bls24::G2 pk = bls24::PublicKeyOf(secret.data());
         const bls24::G1 sig = bls24::Sign(secret.data(), hash);
-        const bls24::G1 pop = bls24::ProvePossession(secret.data(), context);
+        const bls24::G1 pop = bls24::ProvePossession(secret.data(), m_pop);
         std::cout << "pk " << Encoded<bls24::G2, bls24::G2_SIZE>(pk) << "\nsig " << Encoded<bls24::G1, bls24::G1_SIZE>(sig) << "\npop "
                   << Encoded<bls24::G1, bls24::G1_SIZE>(pop) << "\nverify " << bls24::Verify(pk, hash, sig) << " "
-                  << bls24::VerifyPossession(pk, pop, context) << " " << bls24::VerifyPossession(pk, pop, {}) << "\n";
+                  << bls24::VerifyPossession(pk, pop, m_pop) << " " << bls24::VerifyPossession(pk, pop, other_m_pop) << "\n";
 
         // Bytes that are mostly no point, some a point outside the group
         for (uint32_t k = 0; k < 20; k++) {
@@ -253,7 +263,7 @@ int main(int argc, char** argv)
         std::array<uint8_t, bls24::G1_SIZE> sig_enc, pop_enc;
         pk.Encode(pk_enc.data());
         sig.Encode(sig_enc.data());
-        bls24::ProvePossession(secret.data(), {}).Encode(pop_enc.data());
+        bls24::ProvePossession(secret.data(), TEST_M_POP).Encode(pop_enc.data());
         CHECK(ToHex(pk_enc) == v.pk);
         CHECK(ToHex(sig_enc) == v.sig);
         CHECK(ToHex(pop_enc) == v.pop);
@@ -269,7 +279,7 @@ int main(int argc, char** argv)
         CHECK(!bls24::Verify(pk2, other, sig2));
         bls24::G1 pop;
         CHECK(pop.Decode(Hex(v.pop)));
-        CHECK(bls24::VerifyPossession(pk2, pop, {}));
+        CHECK(bls24::VerifyPossession(pk2, pop, TEST_M_POP));
     }
     for (const auto& v : ID_VECTORS) {
         CHECK(ToHex(bls24::ScalarFromId(Id(v.id))) == v.number);
@@ -324,12 +334,12 @@ int main(int argc, char** argv)
     }
     for (const auto& v : POSSESSION_VECTORS) {
         const auto secret = Hex(v.secret);
-        const auto context = Hex(v.context);
+        const Hash m_pop = Id(v.m_pop);
         std::array<uint8_t, bls24::G1_SIZE> enc;
-        const bls24::G1 proof = bls24::ProvePossession(secret.data(), context);
+        const bls24::G1 proof = bls24::ProvePossession(secret.data(), m_pop);
         proof.Encode(enc.data());
         CHECK(ToHex(enc) == v.proof);
-        CHECK(bls24::VerifyPossession(bls24::PublicKeyOf(secret.data()), proof, context));
+        CHECK(bls24::VerifyPossession(bls24::PublicKeyOf(secret.data()), proof, m_pop));
     }
     // Sums of secret keys at the edges: (r - 1) + 2, (2^416 - 1) + 0, (2^416 - 1) + (2^416 - 1)
     {

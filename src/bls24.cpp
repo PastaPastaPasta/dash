@@ -593,18 +593,9 @@ G1 Sign(const uint8_t* secret, const Bytes32& hash)
     return sig;
 }
 
-//! What a proof of possession signs: the encoding of the key, then the context
-static std::vector<uint8_t> PossessionMessage(const G2& pk, std::span<const uint8_t> context)
+G1 ProvePossession(const uint8_t* secret, const Bytes32& m_pop)
 {
-    std::vector<uint8_t> message(G2_SIZE + context.size());
-    pk.Encode(message.data());
-    std::copy(context.begin(), context.end(), message.begin() + G2_SIZE);
-    return message;
-}
-
-G1 ProvePossession(const uint8_t* secret, std::span<const uint8_t> context)
-{
-    G1 proof{HashToG1(PossessionMessage(PublicKeyOf(secret), context), POP_DST)};
+    G1 proof{HashToG1(std::span<const uint8_t>{m_pop.data(), m_pop.size()}, POP_DST)};
     const Number k{secret};
     ep_mul_lwreg(P(proof), P(proof), k.get());
     return proof;
@@ -633,11 +624,12 @@ bool VerifyAggregated(std::span<const G2* const> pks, std::span<const Bytes32> h
     return PairingProductIsOne(g1, g2);
 }
 
-bool VerifyPossession(const G2& pk, const G1& proof, std::span<const uint8_t> context)
+bool VerifyPossession(const G2& pk, const G1& proof, const Bytes32& m_pop)
 {
     Enter();
     if (pk.IsInfinity() || proof.IsInfinity()) return false;
-    return PairingProductIsOne({*P(proof), *P(HashToG1(PossessionMessage(pk, context), POP_DST))}, {*P(pk)});
+    return PairingProductIsOne({*P(proof), *P(HashToG1(std::span<const uint8_t>{m_pop.data(), m_pop.size()}, POP_DST))},
+                               {*P(pk)});
 }
 
 G1 WeightedSum(std::span<const G1* const> points, std::span<const Scalar> factors)

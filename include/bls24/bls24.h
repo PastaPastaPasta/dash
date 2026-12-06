@@ -161,9 +161,9 @@ void ScalarAdd(uint8_t* out, const uint8_t* a, const uint8_t* b);
 [[nodiscard]] G1 HashToG1(std::span<const uint8_t> message, std::string_view dst);
 //! The signature of a 32-byte message hash under SIG_DST
 [[nodiscard]] G1 Sign(const uint8_t* secret, const Bytes32& hash);
-//! The signature, under POP_DST, of the encoding of the secret's own public key followed by the
-//! context: what the key is registered for, so that the proof serves no other registration
-[[nodiscard]] G1 ProvePossession(const uint8_t* secret, std::span<const uint8_t> context);
+//! The proof of possession of the secret key: the signature of the 32-byte m_pop under POP_DST. m_pop names the key
+//! and what it is registered for (the masternode registration builds it); nothing else is ever hashed under POP_DST.
+[[nodiscard]] G1 ProvePossession(const uint8_t* secret, const Bytes32& m_pop);
 
 //! e(sig, g2) == e(H(hash), pk). False for a key or signature at infinity.
 [[nodiscard]] bool Verify(const G2& pk, const Bytes32& hash, const G1& sig);
@@ -177,7 +177,8 @@ template <typename Hashes>
     const std::vector<Bytes32> views(std::begin(hashes), std::end(hashes));
     return VerifyAggregated(pks, std::span<const Bytes32>{views}, sig);
 }
-[[nodiscard]] bool VerifyPossession(const G2& pk, const G1& proof, std::span<const uint8_t> context);
+//! e(proof, g2) == e(H_pop(m_pop), pk). False for a key or proof at infinity.
+[[nodiscard]] bool VerifyPossession(const G2& pk, const G1& proof, const Bytes32& m_pop);
 
 //! The sum of the points, each times its factor, in variable time
 [[nodiscard]] G1 WeightedSum(std::span<const G1* const> points, std::span<const Scalar> factors);

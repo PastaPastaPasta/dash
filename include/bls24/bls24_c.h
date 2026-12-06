@@ -126,12 +126,11 @@ bls24_status bls24_secret_key_public_key(uint8_t public_key[BLS24_PUBLIC_KEY_SIZ
 /* The signature of a 32-byte message hash. */
 bls24_status bls24_secret_key_sign(uint8_t signature[BLS24_SIGNATURE_SIZE], const uint8_t secret[BLS24_SECRET_KEY_SIZE],
                                    const uint8_t hash[BLS24_HASH_SIZE]);
-/* The proof of possession of a secret key for a context: the signature, under the tag of proofs,
- * of the encoding of the secret's own public key followed by the context. `context` may be null
- * when `context_size` is zero. */
+/* The proof of possession of a secret key: the signature, under the tag of proofs, of the 32-byte
+ * m_pop, which names the key and what it is registered for. */
 bls24_status bls24_secret_key_prove_possession(uint8_t proof[BLS24_SIGNATURE_SIZE],
-                                               const uint8_t secret[BLS24_SECRET_KEY_SIZE], const uint8_t* context,
-                                               size_t context_size);
+                                               const uint8_t secret[BLS24_SECRET_KEY_SIZE],
+                                               const uint8_t m_pop[BLS24_HASH_SIZE]);
 /* out = a + b modulo the group order. The inputs need not be below the group order and the sum
  * is not checked: it is zero when the two cancel. `out` may be `a` or `b`. */
 bls24_status bls24_secret_key_add(uint8_t out[BLS24_SECRET_KEY_SIZE], const uint8_t a[BLS24_SECRET_KEY_SIZE],
@@ -155,10 +154,9 @@ bls24_status bls24_verify(const uint8_t public_key[BLS24_PUBLIC_KEY_SIZE], const
  * must all be different. */
 bls24_status bls24_verify_aggregated(const uint8_t* public_keys, const uint8_t* hashes, size_t count,
                                      const uint8_t signature[BLS24_SIGNATURE_SIZE]);
-/* Whether `proof` is the proof of possession of the key for the context. */
+/* Whether `proof` is the proof of possession of the key over the 32-byte m_pop. */
 bls24_status bls24_verify_possession(const uint8_t public_key[BLS24_PUBLIC_KEY_SIZE],
-                                     const uint8_t proof[BLS24_SIGNATURE_SIZE], const uint8_t* context,
-                                     size_t context_size);
+                                     const uint8_t proof[BLS24_SIGNATURE_SIZE], const uint8_t m_pop[BLS24_HASH_SIZE]);
 
 /* ---- Aggregation ---- */
 

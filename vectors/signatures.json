@@ -242,196 +242,323 @@
     {
       "name": "prove_possession",
       "operation": "secret_key_prove_possession",
-      "description": "The proof of possession of a secret key for a context: the signature, under the tag of proofs, of the 256-byte encoding of the secret's own public key followed by the context",
+      "description": "The proof of possession of a secret key: the signature, under the tag of proofs, of the 32-byte m_pop. reference_only has how this m_pop was made (wire-format freeze 4.3): key_id = SHA256d(05 fd 00 01 || key); m_pop = SHA256d(0f 'DashPQMN/pop/v1' || chain_id || 04 || anchor_type || anchor || key_id); the anchor of type 1 is the proTxHash, of type 2 SHA256d(key_id_owner || pub_key_operator || key_id_voting)",
       "cases": [
         {
           "id": "signatures/prove_possession/00",
-          "description": "the test secret 0, empty context",
+          "description": "the test secret 1, anchor type 1",
           "input": {
-            "secret": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000001",
-            "context": ""
+            "secret": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
+            "m_pop": "c0e1d2f4c85be2832d8d39557485fbb17d690362440327fb9c4ed2e6f210b5c6"
           },
           "output": {
-            "proof": "94aae23cb635aecf6a21a2730fa9be2296d6fa3c2edb57fcdbbc4efcd00e4d4c1a8b336026ef0ee566d8715b11b9d507f664a56020a504ab25e5a628b1d109c4"
+            "proof": "9023e1f380366efbc9b91f08a1d5e344ab4bf38c690d4e1c838e5817e679aa042db83dabba9bcca1b4c94ff6071821116291fb28bbb0f0fead28e7b41e92b062"
+          },
+          "reference_only": {
+            "public_key": "801e22ffbc2a0b8ff2730c9fb270478a10fb72d318b902dff000d15180e9dbc225c335fe765cd2c30d2f030a8830750787caf9b5803c943dc15a617dc9b0cd7005d4610c38570afdac7021b49efe298271ab7d6b990241aa7145c3bcee27395fe35d59cf156df880fbf59f171b203bc1c6a319891e8204a24553e1bb8d35ac3400b6a4af688ba0f47b91a562d840a649a986e64d510373cfc574a31615607cd25564b3fe8cbc89fe2c2ff3eb2c3113e1a6931d4d5866fc6fc3a396ae7e26607c03460e5d16846ca302ac2c5f6d144aafebea2ec1d31d2b2c1f6f1cba510374ee3c0d0c4c3fedfa96a8653292c577c414ca6d01c494424bdc28a177d619ed4921",
+            "key_id": "909074d94b39d8639c9c127a55ea4812c76c3a3f155be4fd48f8ea2f02c8d9b4",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
           }
         },
         {
           "id": "signatures/prove_possession/01",
-          "description": "the test secret 1, empty context",
+          "description": "the test secret 1, anchor type 2",
           "input": {
             "secret": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
-            "context": ""
+            "m_pop": "3b83094a444f3278dc9cb043ec63b6089e2432eb5f4ee133389b5d23bacadccb"
           },
           "output": {
-            "proof": "8e7b7fab2dd6bc6390e03832884a1106fa63792e5b97536ef8fd25406ab64e01c0156f8f229da10c21742ff6d54dcb61f14cc7428440be5878148c7533984b52"
+            "proof": "a0cd4f995210ef990c27fc5fd95280da07ed14439ee99c0aa2f485973bb91951bf7ffd0e297ce4a8729c88c7a5bb8f06199d2737821721600d1cc244929fce28"
+          },
+          "reference_only": {
+            "public_key": "801e22ffbc2a0b8ff2730c9fb270478a10fb72d318b902dff000d15180e9dbc225c335fe765cd2c30d2f030a8830750787caf9b5803c943dc15a617dc9b0cd7005d4610c38570afdac7021b49efe298271ab7d6b990241aa7145c3bcee27395fe35d59cf156df880fbf59f171b203bc1c6a319891e8204a24553e1bb8d35ac3400b6a4af688ba0f47b91a562d840a649a986e64d510373cfc574a31615607cd25564b3fe8cbc89fe2c2ff3eb2c3113e1a6931d4d5866fc6fc3a396ae7e26607c03460e5d16846ca302ac2c5f6d144aafebea2ec1d31d2b2c1f6f1cba510374ee3c0d0c4c3fedfa96a8653292c577c414ca6d01c494424bdc28a177d619ed4921",
+            "key_id": "909074d94b39d8639c9c127a55ea4812c76c3a3f155be4fd48f8ea2f02c8d9b4",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 2,
+            "anchor": "7f99a7bda671d6622c26689b7676cbfa1318426574f7b2191135d9f753a05d23",
+            "key_id_owner": "101112131415161718191a1b1c1d1e1f20212223",
+            "pub_key_operator": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+            "key_id_voting": "303132333435363738393a3b3c3d3e3f40414243"
           }
         },
         {
           "id": "signatures/prove_possession/02",
-          "description": "the test secret 2, empty context",
+          "description": "the test secret 3, anchor type 1",
           "input": {
-            "secret": "0100000ffff870ff91ce195db5b6f3ebd1e08c94c9e193b724ed58b907ff7c311a80d7cabc647746ae3ecb627c943998457fe000",
-            "context": ""
+            "secret": "00d4ddd14bee191aecceab6ad208a8fcb31bea4b0b71925a15c7de5d448fc9d22f35c51843171825ca4fa88b88f04328f7a9e613",
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6"
           },
           "output": {
-            "proof": "a002ca6160e3fb791b69d81a2d32aa236a70d0dee4e63c012e5b9a542f613a8ffa99f8326e94c9b536606909d7b04ce74cfc2dd450a483f517ff2f00a16067e7"
+            "proof": "adcd62761a6cc6749f1ac97a8b4cd665b841b413470b41b628f7c466e269cd5da50e9922d075593e718626f83207cb00afa3438aa829984edf88c72e56dda5d8"
+          },
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
           }
         },
         {
           "id": "signatures/prove_possession/03",
-          "description": "the test secret 3, empty context",
+          "description": "the test secret 3, anchor type 2",
           "input": {
             "secret": "00d4ddd14bee191aecceab6ad208a8fcb31bea4b0b71925a15c7de5d448fc9d22f35c51843171825ca4fa88b88f04328f7a9e613",
-            "context": ""
+            "m_pop": "71b2d6e41ef5444f5d0fdf651eed9cca8c02b0db56970dc8f9d5d3ea12ccbbe9"
           },
           "output": {
-            "proof": "a67dff394e30be3a4419e47a410e3775e8c7ada9babf4a9b129216de29f92a513cc8790ad4de6719600f4f5d58455b29932f4924d814e6d034a647c552f98b62"
+            "proof": "8fe9a01e2397ab75ba50178c82ace37bf9a122fcab143a023e15c75345a93c9031eb20a65f6cfc99f52554b9a0a910421d5c1c29ee236d6e8640bf4028066778"
+          },
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 2,
+            "anchor": "7f99a7bda671d6622c26689b7676cbfa1318426574f7b2191135d9f753a05d23",
+            "key_id_owner": "101112131415161718191a1b1c1d1e1f20212223",
+            "pub_key_operator": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+            "key_id_voting": "303132333435363738393a3b3c3d3e3f40414243"
           }
         },
         {
           "id": "signatures/prove_possession/04",
-          "description": "the test secret 1, a context of 64 bytes",
+          "description": "an m_pop of 31 bytes",
           "input": {
             "secret": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+            "m_pop": "c0e1d2f4c85be2832d8d39557485fbb17d690362440327fb9c4ed2e6f210b5"
           },
-          "output": {
-            "proof": "a2977c213eab4ebe7e44ccf3724da5742d1e4a21f1c967771e59bfada0b580af6b5265c1c3b22b6d739f376aae0f7175231718ad64aa0aa3a95a3cf9e0a82091"
-          }
+          "valid": false,
+          "reason": "wrong_size"
         },
         {
           "id": "signatures/prove_possession/05",
-          "description": "the test secret 3, a context of 64 bytes",
+          "description": "zero is no secret key",
           "input": {
-            "secret": "00d4ddd14bee191aecceab6ad208a8fcb31bea4b0b71925a15c7de5d448fc9d22f35c51843171825ca4fa88b88f04328f7a9e613",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f"
+            "secret": "00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+            "m_pop": "c0e1d2f4c85be2832d8d39557485fbb17d690362440327fb9c4ed2e6f210b5c6"
           },
-          "output": {
-            "proof": "b1bd2b9d7ec6b65a989a90b083cc7288e9f925245b23863ad8570057c95374078c3172bc4d7df9388bbcc01e5c334e577fe951c9eabf9ce74468d1bfd510bb68"
-          }
+          "valid": false,
+          "reason": "secret_zero"
         }
       ]
     },
     {
       "name": "verify_possession",
       "operation": "verify_possession",
-      "description": "A public key, a context and a proof, and whether a verifier accepts",
+      "description": "A public key, an m_pop and a proof, and whether a verifier accepts",
       "cases": [
         {
           "id": "signatures/verify_possession/00",
-          "description": "the proof of the key for the context",
+          "description": "the proof of the key for its m_pop, anchor type 1",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-            "proof": "b1bd2b9d7ec6b65a989a90b083cc7288e9f925245b23863ad8570057c95374078c3172bc4d7df9388bbcc01e5c334e577fe951c9eabf9ce74468d1bfd510bb68"
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "proof": "adcd62761a6cc6749f1ac97a8b4cd665b841b413470b41b628f7c466e269cd5da50e9922d075593e718626f83207cb00afa3438aa829984edf88c72e56dda5d8"
           },
           "output": {
             "verified": true
+          },
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
           }
         },
         {
           "id": "signatures/verify_possession/01",
-          "description": "the proof of the key for the empty context",
+          "description": "the proof of the key for its m_pop, anchor type 2",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "",
-            "proof": "a67dff394e30be3a4419e47a410e3775e8c7ada9babf4a9b129216de29f92a513cc8790ad4de6719600f4f5d58455b29932f4924d814e6d034a647c552f98b62"
+            "m_pop": "71b2d6e41ef5444f5d0fdf651eed9cca8c02b0db56970dc8f9d5d3ea12ccbbe9",
+            "proof": "8fe9a01e2397ab75ba50178c82ace37bf9a122fcab143a023e15c75345a93c9031eb20a65f6cfc99f52554b9a0a910421d5c1c29ee236d6e8640bf4028066778"
           },
           "output": {
             "verified": true
+          },
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 2,
+            "anchor": "7f99a7bda671d6622c26689b7676cbfa1318426574f7b2191135d9f753a05d23",
+            "key_id_owner": "101112131415161718191a1b1c1d1e1f20212223",
+            "pub_key_operator": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+            "key_id_voting": "303132333435363738393a3b3c3d3e3f40414243"
           }
         },
         {
           "id": "signatures/verify_possession/02",
-          "description": "a context that differs in the first byte",
+          "description": "the proof for the m_pop of another chain",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-            "proof": "b1bd2b9d7ec6b65a989a90b083cc7288e9f925245b23863ad8570057c95374078c3172bc4d7df9388bbcc01e5c334e577fe951c9eabf9ce74468d1bfd510bb68"
+            "m_pop": "44cfe4a3bad2b661c271825a8ee9c64f344e09b0179458b9235148eb3e1c9571",
+            "proof": "adcd62761a6cc6749f1ac97a8b4cd665b841b413470b41b628f7c466e269cd5da50e9922d075593e718626f83207cb00afa3438aa829984edf88c72e56dda5d8"
           },
           "valid": false,
-          "reason": "not_verified"
+          "reason": "not_verified",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "c9561d8e6ca8a8a17944c8f656ee7745896f14a20f8fd14d061f19b87b3c0b12",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+          }
         },
         {
           "id": "signatures/verify_possession/03",
-          "description": "the proof of another secret for the context, offered for the key",
+          "description": "the proof for the m_pop of another anchor",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-            "proof": "a2977c213eab4ebe7e44ccf3724da5742d1e4a21f1c967771e59bfada0b580af6b5265c1c3b22b6d739f376aae0f7175231718ad64aa0aa3a95a3cf9e0a82091"
+            "m_pop": "13b0a8668df7526fa5bce572ef5ec5dda509eca30acb89b034d278f1ab2c9ffb",
+            "proof": "adcd62761a6cc6749f1ac97a8b4cd665b841b413470b41b628f7c466e269cd5da50e9922d075593e718626f83207cb00afa3438aa829984edf88c72e56dda5d8"
           },
           "valid": false,
-          "reason": "not_verified"
+          "reason": "not_verified",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
+          }
         },
         {
           "id": "signatures/verify_possession/04",
-          "description": "the proof for the empty context, offered for the context",
+          "description": "the proof of another key over this key's m_pop",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-            "proof": "a67dff394e30be3a4419e47a410e3775e8c7ada9babf4a9b129216de29f92a513cc8790ad4de6719600f4f5d58455b29932f4924d814e6d034a647c552f98b62"
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "proof": "b36480a186dd34a79545548089cfc1f7825b65698e0c844d0cbcc8987ebc205bfd22b4197e5d640c6f0956c5b73fbcd19107eaa16bb1bb027f9f8e33669842c9"
           },
           "valid": false,
-          "reason": "not_verified"
+          "reason": "not_verified",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+          }
         },
         {
           "id": "signatures/verify_possession/05",
-          "description": "a signature of the key over SHA-256 of what a proof signs, under the tag of signatures",
+          "description": "the other key's proof for its own m_pop, offered for this key",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-            "proof": "abf47a715659d36e21282613c9315902f148b937998b8e3c2e0af192b5b614964ef1d8bd0374abac2e2465c3590345b1b7bbe564070c0bb5789a06344f0cea27"
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "proof": "9023e1f380366efbc9b91f08a1d5e344ab4bf38c690d4e1c838e5817e679aa042db83dabba9bcca1b4c94ff6071821116291fb28bbb0f0fead28e7b41e92b062"
           },
           "valid": false,
-          "reason": "not_verified"
+          "reason": "not_verified",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+          }
         },
         {
           "id": "signatures/verify_possession/06",
-          "description": "the proof with the other ordinate",
+          "description": "a signature of the key over m_pop under the tag of signatures",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-            "proof": "91bd2b9d7ec6b65a989a90b083cc7288e9f925245b23863ad8570057c95374078c3172bc4d7df9388bbcc01e5c334e577fe951c9eabf9ce74468d1bfd510bb68"
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "proof": "843589b4bf2b3a999f9700bd61f282358cb161416744af684bb142d2cb880559ed369f6ea2b15d773c64cb318d3ba1923617713b5983f2d76158fbae2ac9a18f"
           },
           "valid": false,
-          "reason": "not_verified"
+          "reason": "not_verified",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+          }
         },
         {
           "id": "signatures/verify_possession/07",
+          "description": "a proof of the form before the freeze: the key's encoding and a 64-byte context",
+          "input": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "proof": "b1bd2b9d7ec6b65a989a90b083cc7288e9f925245b23863ad8570057c95374078c3172bc4d7df9388bbcc01e5c334e577fe951c9eabf9ce74468d1bfd510bb68"
+          },
+          "valid": false,
+          "reason": "not_verified",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+          }
+        },
+        {
+          "id": "signatures/verify_possession/08",
+          "description": "the proof with the other ordinate",
+          "input": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "proof": "8dcd62761a6cc6749f1ac97a8b4cd665b841b413470b41b628f7c466e269cd5da50e9922d075593e718626f83207cb00afa3438aa829984edf88c72e56dda5d8"
+          },
+          "valid": false,
+          "reason": "not_verified",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+          }
+        },
+        {
+          "id": "signatures/verify_possession/09",
           "description": "the point at infinity as the key",
           "input": {
             "public_key": "c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
-            "proof": "b1bd2b9d7ec6b65a989a90b083cc7288e9f925245b23863ad8570057c95374078c3172bc4d7df9388bbcc01e5c334e577fe951c9eabf9ce74468d1bfd510bb68"
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "proof": "adcd62761a6cc6749f1ac97a8b4cd665b841b413470b41b628f7c466e269cd5da50e9922d075593e718626f83207cb00afa3438aa829984edf88c72e56dda5d8"
           },
           "valid": false,
           "reason": "is_infinity"
         },
         {
-          "id": "signatures/verify_possession/08",
+          "id": "signatures/verify_possession/10",
           "description": "the point at infinity as the proof",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "context": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "m_pop": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
             "proof": "c0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
           },
           "valid": false,
-          "reason": "is_infinity"
+          "reason": "is_infinity",
+          "reference_only": {
+            "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
+            "key_id": "84344b578ec351f2be7a9afcf31c4ea3955389831c1b00f80d6f979cd0237a63",
+            "chain_id": "808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9f",
+            "anchor_type": 1,
+            "anchor": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f"
+          }
         }
       ]
     },
     {
       "name": "proof_is_no_signature",
       "operation": "verify",
-      "description": "A proof of possession offered as a signature of the hash of what it signs",
+      "description": "A proof of possession offered as a signature of its own m_pop",
       "cases": [
         {
           "id": "signatures/proof_is_no_signature/00",
-          "description": "the proof for the context as a signature over SHA-256(encoding of the key, context)",
+          "description": "the proof over m_pop as a signature over m_pop",
           "input": {
             "public_key": "ad6702972dbb60a941fda39b9e22b26da648c748501e8ac6860ace5bc6ceb97bd8eb8a1f898eb87cc638e62d92d8af40f37f05724c2d2d8d0b21f70d07cb35ef06ed184b5af9057ae4d09911ad07e60b6a0af8db046643e2698cb9c4ac15662e12540f40d25f1872b94632684649f4c938eddaad3ac341fded8b61637de3a6c513b767779b46a874a0c01c64d4762575dbdb0c2e8b8149cb8d3b0b1b8605d1f2645271a75a130b565cd5ef05c51807702b3f07a2042a149c61add5fc6c3ebe3f1294b105be9bc19c2cfefc76552a1b6edde50a0ce111f0aa70a1608516a8a63933e4e6aca988bde5ff93c14a88bbb1a008231ddc1077fdf85e89e7b0115e1d84",
-            "message": "ab1ae04124550f6eaae027bcc4f6664d9505e77b8ea4485a7b7549cda057ee6a",
-            "signature": "b1bd2b9d7ec6b65a989a90b083cc7288e9f925245b23863ad8570057c95374078c3172bc4d7df9388bbcc01e5c334e577fe951c9eabf9ce74468d1bfd510bb68"
+            "message": "ed5054714505a8b3b5e294b371854804cee36ac7c153fb986eab942eeb5bc7c6",
+            "signature": "adcd62761a6cc6749f1ac97a8b4cd665b841b413470b41b628f7c466e269cd5da50e9922d075593e718626f83207cb00afa3438aa829984edf88c72e56dda5d8"
           },
           "valid": false,
           "reason": "not_verified"

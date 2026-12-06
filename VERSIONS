@@ -14,8 +14,8 @@ relic_trim_commit 30e4b2013a8f5688eedd1aaac5fcecc3bcd68846
 relic_patch 63e357276c9f4cdcfe08b5f22ca2330e6ea35693 core: no default context when DASH_RELIC_NO_DEFAULT_CTX is defined
 
 vectors_suite bls24-509 format 1
-vectors_manifest_sha256 43b55e8ab039392c30714a9d2fca3834752e3ea7f84720dc0f766b90d45664d2
+vectors_manifest_sha256 1befe5a4d1528f3ada281f5a3a5bdd9328a940febd214b6399fd155073f0d754
 # SHA-256 of vectors/MANIFEST.json, which has the SHA-256 of every vector file.
 
-kat_transcript_sha256 56e24408181ed62a2023c038e76fbc340819a3a01f8b6d29fef8092710be0af6
+kat_transcript_sha256 3293e9cdb4dcaaaf9420cba1cea1edbc7cf55e42cb9f71a731dfecf7a327dd19
 # SHA-256 of what `kat --transcript` prints, the same on every host (kat/transcript.sha256).
