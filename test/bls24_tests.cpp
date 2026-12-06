@@ -11,6 +11,7 @@
 #include <array>
 #include <numeric>
 #include <set>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -931,6 +932,28 @@ BOOST_AUTO_TEST_CASE(recovery_rejects_bad_shares)
     BOOST_CHECK(!bls24::Verify(quorum.PublicKey(), hash, recovered));
     BOOST_REQUIRE(bls24::Recover(recovered, pointers, std::vector{quorum.ids[0], quorum.ids[1], quorum.ids[2]}));
     BOOST_CHECK(bls24::Verify(quorum.PublicKey(), hash, recovered));
+}
+
+BOOST_AUTO_TEST_CASE(threads_have_their_own_contexts)
+{
+    // Points made in one thread are used in others, which come and go: each gets a context on
+    // its first call and frees it when it ends, which the leak checker of the sanitizer job sees
+    FastRandomContext rng{uint256{9}};
+    const Secret secret{RandomSecret(rng)};
+    const uint256 hash{rng.rand256()};
+    const bls24::G2 pk{bls24::PublicKeyOf(secret.data())};
+    const bls24::G1 sig{bls24::Sign(secret.data(), hash)};
+    for (int round{0}; round < 3; round++) {
+        std::vector<std::thread> threads;
+        std::vector<char> verified(4, 0);
+        for (size_t i{0}; i < verified.size(); i++) {
+            threads.emplace_back([&, i] {
+                verified[i] = bls24::Verify(pk, hash, sig) && bls24::Sign(secret.data(), hash) == sig;
+            });
+        }
+        for (std::thread& thread : threads) thread.join();
+        BOOST_CHECK(std::all_of(verified.begin(), verified.end(), [](char v) { return v == 1; }));
+    }
 }
 
 BOOST_AUTO_TEST_CASE(proof_of_possession)

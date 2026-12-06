@@ -96,7 +96,10 @@ the chance of guessing a weight.
 
 **Threads.** Every function may be called from any thread. RELIC keeps its
 state in a context per thread of about 258 kB; the library allocates it at a
-thread's first call and releases it when the thread ends.
+thread's first call and keeps it as the value of a POSIX thread key, whose
+destructor wipes and frees it when the thread ends. No object with a destructor
+is `thread_local`. The library needs POSIX threads, which a MinGW-w64 build has
+through winpthreads.
 
 ## Building
 
