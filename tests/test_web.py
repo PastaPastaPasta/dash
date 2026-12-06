@@ -223,7 +223,8 @@ class FaucetFormTest(WebCase):
         self.assertNotIn("Sent.", self.page("/faucet?sent=%3Cb%3E"))
 
         status, body, headers = self.post(address, "198.51.100.2")
-        self.assertEqual((status, headers["Retry-After"]), (429, "3600"))
+        self.assertEqual(status, 429)
+        self.assertIn(int(headers["Retry-After"]), (3599, 3600))  # a second may pass between the payment and this request
         self.assertIn("paid recently", fold(body))
         # the limit is by the address the proxy reports, and a visitor's own header in front of it changes nothing
         status, body, _ = self.post(self.objects["legacy"], "10.9.9.9, 198.51.100.1")

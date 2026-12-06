@@ -15,6 +15,11 @@ from pqexplorer.__main__ import node_config
 from pqexplorer.rpc import EXPLORER_METHODS, FAUCET_METHODS, FAUCET_PQ_METHODS, whitelist
 
 
+def read(path):
+    with open(path) as f:
+        return f.read()
+
+
 def run(directory, pq=False):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -36,18 +41,17 @@ class NodeConfigTest(unittest.TestCase):
                 salt, digest = salted.split("$")
                 path = os.path.join(directory, user)
                 self.assertEqual(stat.S_IMODE(os.stat(path).st_mode), 0o400)
-                with open(path) as f:
-                    password = f.read().strip()
+                password = read(path).strip()
                 self.assertGreaterEqual(len(password), 40)
                 self.assertEqual(hmac.new(salt.encode(), password.encode(), hashlib.sha256).hexdigest(), digest)
-            self.assertNotIn(open(os.path.join(directory, "faucet")).read().strip(), text)
+            self.assertNotIn(read(os.path.join(directory, "faucet")).strip(), text)
 
     def test_run_again_keeps_the_passwords_and_the_switch_adds_the_post_quantum_methods(self):
         with tempfile.TemporaryDirectory() as directory:
             run(directory)
-            before = {user: open(os.path.join(directory, user)).read() for user in ("explorer", "faucet")}
+            before = {user: read(os.path.join(directory, user)) for user in ("explorer", "faucet")}
             text = run(directory, pq=True)
-            self.assertEqual(before, {user: open(os.path.join(directory, user)).read() for user in ("explorer", "faucet")})
+            self.assertEqual(before, {user: read(os.path.join(directory, user)) for user in ("explorer", "faucet")})
             self.assertIn(f"rpcwhitelist=faucet:{whitelist(sorted(set(FAUCET_METHODS) | set(FAUCET_PQ_METHODS)))}", text)
 
 
