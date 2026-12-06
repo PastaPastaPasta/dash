@@ -42,6 +42,7 @@ Run it to print the known answers that kat/kat.cpp and test/bls24_tests.cpp chec
 
 import hashlib
 import sys
+from math import isqrt
 
 # The seed of the curve. Everything else follows from it.
 X = -(2**51) - 2**28 + 2**11 - 1
@@ -264,6 +265,31 @@ E2 = Curve(FP4, TWIST_B)
 
 assert E1.on_curve(G1_GENERATOR) and E1.mul(G1_GENERATOR, R) is None
 assert E2.on_curve(G2_GENERATOR) and E2.mul(G2_GENERATOR, R) is None
+
+
+def twist_cofactor():
+    """h2 = #E'(F_p4) / r. The trace of Frobenius over F_p is x + 1, over F_p4 it is t4 by t_(k+1) = t1*t_k - p*t_(k-1).
+    The sextic twists of E over F_p4 have the orders p^4 + 1 - T for T in {+-t4, (+-t4 +- 3f) / 2}, with
+    t4^2 - 4p^4 = -3f^2. Of those r divides two; the one that is E''s is the one that kills a point of E'."""
+    t = [2, X + 1]
+    for k in range(2, 5):
+        t.append(t[1] * t[k - 1] - P * t[k - 2])
+    q = P**4
+    f2, rem = divmod(4 * q - t[4] * t[4], 3)
+    f = isqrt(f2)
+    assert rem == 0 and f * f == f2
+    traces = {t[4], -t[4]} | {(a + b) // 2 for a in (t[4], -t[4]) for b in (3 * f, -3 * f) if (a + b) % 2 == 0}
+    orders = sorted({q + 1 - T for T in traces if (q + 1 - T) % R == 0})
+    k = 2
+    while True:
+        y = ((k, 1), (0, 0))
+        x = fp4_cube_root(FP4.sub(FP4.mul(y, y), TWIST_B))
+        if x is not None:
+            break
+        k += 1
+    right = [n for n in orders if E2.mul((x, y), n) is None]
+    assert len(right) == 1 and E2.mul((x, y), R) is not None
+    return right[0] // R, (x, y)
 
 
 def hash_to_g1(msg, dst):
@@ -1591,6 +1617,10 @@ def vector_suite():
     add("the field modulus p = (x - 1)^2 * r / 3 + x", {"name": "p"}, output={"value": fp(P)})
     add("the group order r = x^8 - x^4 + 1", {"name": "r"}, output={"value": scalar(R)})
     add("the cofactor of G1 in E(F_p), (x - 1)^2 / 3", {"name": "h"}, output={"value": f"{(X - 1)**2 // 3:026x}"})
+    h2, outside = twist_cofactor()
+    assert h2.bit_length() == 1626
+    add("the cofactor of G2 in E'(F_p4), #E'(F_p4) / r: 1,626 bits, 204 bytes. The point is one of E' outside G2: times "
+        "h2 * r it is the point at infinity, times r it is not", {"name": "h2", "point": g2(outside)}, output={"value": f"{h2:0408x}"})
     add("the factor 1 - x that the message mapping clears the cofactor with", {"name": "h_eff"}, output={"value": f"{H_EFF:016x}"})
     add("b' of the twist", {"name": "twist_b"}, output={"value": fp4(TWIST_B)})
     add("the generator of G1: its coordinates and its encoding", {"name": "g1_generator"},

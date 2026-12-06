@@ -12,6 +12,7 @@
 #include <cstring>
 #include <memory>
 #include <new>
+#include <string_view>
 #include <type_traits>
 #include <utility>
 #include <vector>
@@ -39,6 +40,60 @@ constexpr uint8_t FLAG_MASK{FLAG_COMPRESSED | FLAG_INFINITY | FLAG_SIGN};
 //! multiplication or pairing, so both are run on a bounded number of points at a time.
 constexpr size_t SIM_CHUNK{8};
 
+//! The generators of both groups by value. They are part of the specification: no standard fixes generators for this
+//! curve, a public key is the generator of G2 times the secret key, and RELIC changed both of them once (in
+//! February 2026). A RELIC that has others is refused before any point is computed.
+//! Affine x and y of the generator of G1, big-endian
+constexpr std::string_view G1_GENERATOR_XY[]{
+    "118f08cec4c82dcaa9c240b50ec60aaff53da181abb24f4f1bb96c09c696da1ffb1794746cf9a0582e5ed2ecb5689c3d57a6140ee29d099619c455279c82e2d3",
+    "086b48a4539e514dbd0754cfe03ddd7a76f9b894af4f84f523d34d14880e62b69e0bf48700be85cf53e15ba009df292e06f4512eb44eb6d3c8be9388e23bed96",
+};
+//! Affine x and y of the generator of G2, each as c0, c1, c2, c3 of (c0 + c1*u) + (c2 + c3*u)*v
+constexpr std::string_view G2_GENERATOR_XY[]{
+    "0927879267500f31e123685dfe56521992d6d0eede96f7efa385466503c9ac6bb88ba1fa43b53e8b98e9e7834feb83e1854ef3dc869fc9d41939ff7a1a3b90bb",
+    "11382fdd19d128c8c8c5cee368ef3897d40035d21bc430b57262479dc3ea06277c7680ace462dc3780e9140845d431e550106f15748785d7796a1063cff2ca7f",
+    "122dbc587bbf831b166c137a1d87a5b3236f3a14022bbf90ca7ed890d3fd516e5b5196c7cbb4d77f10ceb26e17a6c9b6bb259bdb5dccf3a5c4bd8cda65154e75",
+    "0eff036115647bc93867f07af4b118021e1a6f14b13133571643b1066e1528811644e97e22cc6b9da44b6bba7d573230e4744d30aa22dd5c826606f4770590b2",
+    "083eec575faaca96314a20b6f0304968ddb92c3e2547797b366a74c633c9d35bc52ca825cb1f026e5ea2f022db7d391cf0eeebde10be091bb957691d86fcf59c",
+    "0e2d3654331c73f199d85b944aba15483c7af9777aa75eb71883281ccb50b06c87cdb93717be728509dbc323191747996d4373e80c9a86e84bd094d3f07a6222",
+    "02524e0f4325868a6ddca6ad2bbab86de591215578610d034c30474ed2ef75c8a24b6c1fa06796bff421ffbb99039ac007977b29c657836fe0560a5377ffbf9f",
+    "0ea98163611e033550f5221eecc454cb6ad046bd547c25d4b75ada44137c794b8a9b2f2d908c573ea3568fc3467c28960fab660e49df297363f3dca0c7e1d77b",
+};
+
+std::string_view::size_type HexDigits(const fp_t a, char* out)
+{
+    static constexpr char DIGITS[]{"0123456789abcdef"};
+    std::array<uint8_t, RLC_FP_BYTES> bytes;
+    fp_write_bin(bytes.data(), bytes.size(), a);
+    for (size_t i{0}; i < bytes.size(); i++) {
+        out[2 * i] = DIGITS[bytes[i] >> 4];
+        out[2 * i + 1] = DIGITS[bytes[i] & 15];
+    }
+    return 2 * bytes.size();
+}
+
+bool Is(const fp_t a, std::string_view hex)
+{
+    std::array<char, 2 * RLC_FP_BYTES> digits;
+    return std::string_view{digits.data(), HexDigits(a, digits.data())} == hex;
+}
+
+//! Whether RELIC's generators are those of the specification
+bool GeneratorsAreSpecified()
+{
+    ep_st g1;
+    ep_curve_get_gen(&g1);
+    ep_norm(&g1, &g1);
+    ep4_st g2;
+    ep4_curve_get_gen(&g2);
+    ep4_norm(&g2, &g2);
+    return Is(g1.x, G1_GENERATOR_XY[0]) && Is(g1.y, G1_GENERATOR_XY[1]) &&
+           Is(g2.x[0][0], G2_GENERATOR_XY[0]) && Is(g2.x[0][1], G2_GENERATOR_XY[1]) &&
+           Is(g2.x[1][0], G2_GENERATOR_XY[2]) && Is(g2.x[1][1], G2_GENERATOR_XY[3]) &&
+           Is(g2.y[0][0], G2_GENERATOR_XY[4]) && Is(g2.y[0][1], G2_GENERATOR_XY[5]) &&
+           Is(g2.y[1][0], G2_GENERATOR_XY[6]) && Is(g2.y[1][1], G2_GENERATOR_XY[7]);
+}
+
 //! The context of one thread, released when the thread ends
 struct ThreadContext {
     std::unique_ptr<ctx_t> ctx;
@@ -60,7 +115,7 @@ void Enter()
         auto ctx{std::make_unique<ctx_t>()};
         core_set(ctx.get());
         const bool ok{core_init() == RLC_OK && ep_param_set_any_pairf() == RLC_OK && ep_param_get() == B24_P509 &&
-                      ep_curve_embed() == 24};
+                      ep_curve_embed() == 24 && GeneratorsAreSpecified()};
         // Without the curve nothing below is defined
         assert(ok);
         context.ctx = std::move(ctx);

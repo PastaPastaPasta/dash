@@ -50,6 +50,17 @@
         },
         {
           "id": "curve/constants/04",
+          "description": "the cofactor of G2 in E'(F_p4), #E'(F_p4) / r: 1,626 bits, 204 bytes. The point is one of E' outside G2: times h2 * r it is the point at infinity, times r it is not",
+          "input": {
+            "name": "h2",
+            "point": "88c4783ea34d6d073dd91bea47f8e77bfc202df4a35244f6e027ba87f8f12909b5b251d292258242fa127de2442a9cb9fda7c78914df3a7dc5ae0b75373ef35802521bed272640e48cdef7855724f86b73eb00ad070fdfc6518bf6148e3f61c66a25d886a73e49ccb1c9cc8af4af8c459450f431c931ff44250f49882fc3335c1016d5b032c6bc504b401f63b896154e910a417aaf855f683dc173e41d224494991b6eb7e534eb241721142b4fc3d6908381447dbfbffc00d04a4c1b7cb38b2708c6a249634099999d8ab7eda58fa3d298da55c683c66953a0cb068b6d9909b6d11843c3ce906f1389f4426399e185ddfa4303f6fe3b81cfab0caa815685d136"
+          },
+          "output": {
+            "value": "032916e9e0188e2252da44f42f6dc0e90a66e8c7afa49d50688a07f362ba18a01f6d9317009d55daf8cfa9159e35e2736da6417b31c8550dfc6cd766340d92ab85d629676e78e12d5e76ab9fac536661eea6615242264e5f6b46eba0f95191cd226b0cb144cec686a846de323cbe0244a3b6e5ffe49bd01599f13ad869ff3da2e5551fd9c2d885ef8fb95eb7ffd5460ec84fa36a569bcb5bbbc5a21b025ceceead08540c0accb87d9136ecb9c2cedc2d465831d76ac3551ee87bca06b751c18699a1424ff71e791eb953fa79"
+          }
+        },
+        {
+          "id": "curve/constants/05",
           "description": "the factor 1 - x that the message mapping clears the cofactor with",
           "input": {
             "name": "h_eff"
@@ -59,7 +70,7 @@
           }
         },
         {
-          "id": "curve/constants/05",
+          "id": "curve/constants/06",
           "description": "b' of the twist",
           "input": {
             "name": "twist_b"
@@ -74,7 +85,7 @@
           }
         },
         {
-          "id": "curve/constants/06",
+          "id": "curve/constants/07",
           "description": "the generator of G1: its coordinates and its encoding",
           "input": {
             "name": "g1_generator"
@@ -86,7 +97,7 @@
           }
         },
         {
-          "id": "curve/constants/07",
+          "id": "curve/constants/08",
           "description": "the generator of G2, a point of the twist: its coordinates and its encoding",
           "input": {
             "name": "g2_generator"

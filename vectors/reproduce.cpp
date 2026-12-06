@@ -405,6 +405,29 @@ Result Constant(const Json& input)
         bn_new(h);
         ep_curve_get_cof(h);
         result.output.Set("value", NumberHex(h, 13));
+    } else if (name == "h2") {
+        // RELIC's own constant, and the check that it and r give the order of the twist: a point of E' that is
+        // not in G2, times h2 * r, is the point at infinity, and times r alone it is not
+        bn_t h2, order, n;
+        bn_null(h2);
+        bn_null(order);
+        bn_null(n);
+        bn_new(h2);
+        bn_new(order);
+        bn_new(n);
+        ep4_curve_get_cof(h2);
+        ep4_curve_get_ord(order);
+        bn_mul(n, h2, order);
+        const Bytes encoding{Fixed(input, "point", BLS24_G2_SIZE)};
+        bls24::G2 outside;
+        if (!bls24::DecodeAnyCurvePoint(outside, encoding)) throw std::runtime_error("the point is not on the twist");
+        ep4_t point, product;
+        ep4_copy(point, Relic(outside));
+        ep4_mul_basic(product, point, n);
+        const bool killed{static_cast<bool>(ep4_is_infty(product))};
+        ep4_mul_basic(product, point, order);
+        if (!killed || ep4_is_infty(product)) throw std::runtime_error("h2 * r is not the order of the twist");
+        result.output.Set("value", NumberHex(h2, 204));
     } else if (name == "h_eff") {
         bn_neg(x, x);
         bn_add_dig(x, x, 1);
