@@ -49,6 +49,10 @@ EvoChainState& EnsureActiveEvo(const node::NodeContext& node);
 //! validation completes, this node has no Evo history at or below the base.
 void EnsureEvoHistoryAvailable(const ChainstateManager& chainman, std::string_view what,
                                std::optional<int> height = std::nullopt);
+//! Refuse a query on `index` while an unvalidated snapshot chainstate is
+//! active: until background validation completes, the index follows the
+//! background chainstate and does not cover the active chain.
+void EnsureIndexCoversActiveChain(const ChainstateManager& chainman, std::string_view index);
 LLMQContext& EnsureAnyLLMQContext(const CoreContext& context);
 llmq::CInstantSendManager& EnsureInstantSendManager(const node::NodeContext& node);
 CConnman& EnsureConnman(const node::NodeContext& node);

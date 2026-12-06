@@ -555,6 +555,7 @@ static RPCHelpMan getblockhashes()
     if (!node.timestamp_index) {
         throw JSONRPCError(RPC_MISC_ERROR, "Timestamp index is not enabled. Start with -timestampindex to enable.");
     }
+    EnsureIndexCoversActiveChain(EnsureChainman(node), "Timestamp index");
 
     if (!node.timestamp_index->BlockUntilSyncedToCurrentChain()) {
         throw JSONRPCError(RPC_MISC_ERROR, strprintf("Timestamp index is syncing. Current height: %d", node.timestamp_index->GetSummary().best_block_height));

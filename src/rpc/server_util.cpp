@@ -140,6 +140,13 @@ void EnsureEvoHistoryAvailable(const ChainstateManager& chainman, std::string_vi
                        strprintf("%s is unavailable until assumeutxo background validation completes", what));
 }
 
+void EnsureIndexCoversActiveChain(const ChainstateManager& chainman, std::string_view index)
+{
+    if (!chainman.IsSnapshotActiveAndUnvalidated()) return;
+    throw JSONRPCError(RPC_MISC_ERROR,
+                       strprintf("%s is unavailable until assumeutxo background validation completes", index));
+}
+
 LLMQContext& EnsureAnyLLMQContext(const CoreContext& context)
 {
     return EnsureLLMQContext(EnsureAnyNodeContext(context));

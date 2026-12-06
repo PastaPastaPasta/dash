@@ -509,6 +509,7 @@ static RPCHelpMan getaddressutxos()
     if (!node.address_index) {
         throw JSONRPCError(RPC_MISC_ERROR, "Address index is not enabled. Start with -addressindex to enable.");
     }
+    EnsureIndexCoversActiveChain(EnsureChainman(node), "Address index");
 
     if (!node.address_index->BlockUntilSyncedToCurrentChain()) {
         throw JSONRPCError(RPC_MISC_ERROR, strprintf("Address index is syncing. Current height: %d", node.address_index->GetSummary().best_block_height));
@@ -603,6 +604,7 @@ static RPCHelpMan getaddressdeltas()
     if (!node.address_index) {
         throw JSONRPCError(RPC_MISC_ERROR, "Address index is not enabled. Start with -addressindex to enable.");
     }
+    EnsureIndexCoversActiveChain(EnsureChainman(node), "Address index");
 
     if (!node.address_index->BlockUntilSyncedToCurrentChain()) {
         throw JSONRPCError(RPC_MISC_ERROR, strprintf("Address index is syncing. Current height: %d", node.address_index->GetSummary().best_block_height));
@@ -676,6 +678,7 @@ static RPCHelpMan getaddressbalance()
     if (!node.address_index) {
         throw JSONRPCError(RPC_MISC_ERROR, "Address index is not enabled. Start with -addressindex to enable.");
     }
+    EnsureIndexCoversActiveChain(EnsureChainman(node), "Address index");
 
     if (!node.address_index->BlockUntilSyncedToCurrentChain()) {
         throw JSONRPCError(RPC_MISC_ERROR, strprintf("Address index is syncing. Current height: %d", node.address_index->GetSummary().best_block_height));
@@ -767,6 +770,7 @@ static RPCHelpMan getaddresstxids()
     if (!node.address_index) {
         throw JSONRPCError(RPC_MISC_ERROR, "Address index is not enabled. Start with -addressindex to enable.");
     }
+    EnsureIndexCoversActiveChain(EnsureChainman(node), "Address index");
 
     if (!node.address_index->BlockUntilSyncedToCurrentChain()) {
         throw JSONRPCError(RPC_MISC_ERROR, strprintf("Address index is syncing. Current height: %d", node.address_index->GetSummary().best_block_height));
@@ -851,6 +855,7 @@ static RPCHelpMan getspentinfo()
     if (!node.spent_index) {
         throw JSONRPCError(RPC_MISC_ERROR, "Spent index is not enabled. Start with -spentindex to enable.");
     }
+    EnsureIndexCoversActiveChain(EnsureChainman(node), "Spent index");
 
     CSpentIndexKey key(txid, outputIndex);
     CSpentIndexValue value;
