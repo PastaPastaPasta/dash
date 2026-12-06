@@ -1,7 +1,7 @@
 # Explorer and faucet for the experimental post-quantum Dash devnet.
 # Python's standard library only: nothing is installed or downloaded when the image is built
 # (beyond this base image) or when the container starts.
-FROM python:3.13-alpine
+FROM python:3.13-alpine@sha256:9ef1a599f863231c3d91e941389bfdc4a2d6070557243d54df1a4e57015b960e
 
 RUN adduser -D -H -u 10001 pqx && mkdir /data && chown pqx:pqx /data
 WORKDIR /app

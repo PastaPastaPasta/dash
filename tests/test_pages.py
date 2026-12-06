@@ -5,6 +5,10 @@ quorums on BLS24-509, certificates). e2e/test_e2e.py --tape writes the two fixtu
   network-shadow.json.gz  what it asked about masternodes, quorums and finality one stage earlier,
                           when certificates formed beside the ChainLocks of the quorums
 
+e2e/test_devnet.py --tape writes two more, from a network in the devnet's state (no attestation key,
+certificates never enforced): devnet-preswitch.json.gz before the switch to BLS24-509 and
+devnet-switched.json.gz after it.
+
 Every value these pages show is checked against the recorded answer it came from."""
 
 import json
@@ -174,6 +178,47 @@ class ActivationByOptionsTest(TapeCase):
         self.has(page, f"pq Post-quantum outputs, witness section and Bech32m addresses Active {answer['deployments']['pq']['height']:,}",
                  "Post-quantum outputs active", "ECDSA retired no", "Largest witness 100.0 kB standard up to 25,000 B")
 
+
+class DevnetTapes:
+    """A network in the devnet's state: certificates active, no masternode with an attestation key, no enforcement"""
+    index = False
+
+    def no_certificates(self, best, curve):
+        status = self.rpc.call("pqcl", "status")
+        self.assertEqual((status["active"], status["registeredKeys"], status["enforced"], status["stages"]["enforcementHeight"]), (True, 0, False, None))
+        page = self.page("/network")
+        self.has(page, "Active, no certificates: no masternode has registered an attestation key", "Enforced from not scheduled",
+                 "Registered attestation keys 0", f"Best ChainLock block {best['height']:,} {curve} quorum")
+        self.assertNotIn("Shadow", page)
+        self.assertNotIn("Best certificate", page)
+        self.has(self.page("/"), f"Best ChainLock {best['height']:,} {curve} quorum")
+        return page
+
+    def test_zz_every_answer_came_from_the_tape(self):
+        for path in ("/", "/network"):
+            self.page(path)
+        self.assertEqual(self.rpc.missing, [])
+
+
+class DevnetBeforeTheSwitchTest(DevnetTapes, TapeCase):
+    fixture = "devnet-preswitch.json.gz"
+
+    def test_no_certificates_and_the_switch_to_come(self):
+        best = self.rpc.call("getbestchainlock")
+        self.assertEqual(best["scheme"], 0)
+        switch = self.rpc.call("getdeploymentinfo")["deployments"]["bls24"]["bls24_switch"]
+        self.has(self.no_certificates(best, "BLS12-381"), "Signing on BLS24-509 not decided yet",
+                 f"Masternodes with a key {switch['masternodes_registered']} of {switch['masternodes_valid']}", "Conditions met not yet")
+
+
+class DevnetAfterTheSwitchTest(DevnetTapes, TapeCase):
+    fixture = "devnet-switched.json.gz"
+
+    def test_no_certificates_after_the_switch(self):
+        best = self.rpc.call("getbestchainlock")
+        self.assertEqual(best["scheme"], 1)
+        signing = self.rpc.call("getdeploymentinfo")["deployments"]["bls24"]["signing_height"]
+        self.has(self.no_certificates(best, "BLS24-509"), f"Signing on BLS24-509 from block {signing:,}", "Conditions met yes")
 
 if __name__ == "__main__":
     unittest.main()

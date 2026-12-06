@@ -26,64 +26,73 @@ mainnet, and its coins have no value.
 ## Run it next to a `dashd`
 
 The node must be the build that runs the devnet (developed against
-`dashpay/dashd:24.1.0-devpr8310.6e96d22a-nonguix`) with `-txindex=1`, and it must keep every
-witness (no `-prunewitness`: the key type of a spend is read from its witness). It does not
-need `-addressindex`, `-spentindex` or `-rpcserialversion`.
+`dashpay/dashd:24.1.0-devpr8310.6e96d22a-nonguix`), and it must keep every witness (no
+`-prunewitness`: the key type of a spend is read from its witness). It does not need
+`-addressindex`, `-spentindex` or `-rpcserialversion`. `-txindex=1` is optional: without it every
+page works from the explorer's own index, except that while the first indexing runs, a
+transaction in a block not yet indexed is "not found" until the index reaches it.
 
 ### 1. Two RPC users on the node, each limited to what it needs
 
 ```sh
-python3 -m pqexplorer rpc-methods      # prints the lists below
+install -d -m 700 -o 10001 -g 10001 /etc/pq-explorer
+docker run --rm -v /etc/pq-explorer:/out pq-explorer node-config /out
 ```
 
-In `dash.conf` (make the `rpcauth` lines with `share/rpcauth/rpcauth.py <user>` of Dash Core):
+(or `python3 -m pqexplorer node-config /etc/pq-explorer` from the source). It writes the two
+passwords to `/etc/pq-explorer/explorer` and `/etc/pq-explorer/faucet` (mode 0400; it keeps
+files that are already there) and prints the lines for the node's `dash.conf`:
 
 ```ini
 rpcauth=explorer:<salt>$<hash>
 rpcwhitelist=explorer:getblockchaininfo,getblockhash,getblock,getrawtransaction,getrawmempool,getbestchainlock,getdeploymentinfo,getpqinfo,validateaddress,decodescript,protxlist,protxinfo,protxpq_status,quorumlistextended,masternodecount,pqclstatus,pqclgetcert
-
 rpcauth=faucet:<salt>$<hash>
 rpcwhitelist=faucet:sendtoaddress,getbalances
-
-# other users (your own) keep every method
 rpcwhitelistdefault=0
 ```
 
-The explorer's list changes nothing on the node: it reads the chain, the mempool, the
-masternode list, quorums and certificates. `protxlist` is how `dashd` writes `protx list` in a
-whitelist. The faucet's user can pay from a wallet and read its balance, nothing else. The
-explorer refuses by itself to call a method that is not on these lists.
+`rpcwhitelistdefault=0` lets every other user (your own `rpcuser`, scripts) keep every method.
+The node reads these lines when it starts. The explorer's list changes nothing on the node: it
+reads the chain, the mempool, the masternode list, quorums and certificates. `protxlist` is how
+`dashd` writes `protx list` in a whitelist. The faucet's user can pay and read balances, nothing
+else, but **`dashd` limits users by method, not by wallet**: the faucet's password can pay from
+every wallet loaded on the node, not only the faucet's. The explorer itself calls only the
+methods on these lists and only the wallet named in `PQX_FAUCET_WALLET`; keep its password files
+readable by uid 10001 alone.
 
 ### 2. The faucet's wallet
 
 ```sh
-dash-cli createwallet faucet
+dash-cli -named createwallet wallet_name=faucet load_on_startup=true
 dash-cli -rpcwallet=faucet getnewaddress        # send the faucet's coins here
 ```
 
-Keep only what the faucet may give away in this wallet. To run without a faucet, leave
-`PQX_FAUCET_RPC_URL` unset: the page and the menu entry are gone.
+Keep only what the faucet may give away in this wallet. With a second wallet loaded, a wallet
+call that names no wallet (`dash-cli getnewaddress` without `-rpcwallet`) fails on the node:
+check that nothing on that node relies on that before you create it. To run without a faucet,
+leave `PQX_FAUCET_RPC_URL` unset: the page and the menu entry are gone.
 
 ### 3. The container
 
 ```sh
 docker build -t pq-explorer .
 docker run -d --name pq-explorer --restart unless-stopped \
-  -p 127.0.0.1:8080:8080 -v pq-explorer-data:/data \
-  -v /etc/pq-explorer:/run/secrets:ro \
-  -e PQX_RPC_URL=http://dashd:19998 \
+  --network host --read-only --cap-drop ALL --security-opt no-new-privileges \
+  -v pq-explorer-data:/data -v /etc/pq-explorer:/run/secrets:ro \
+  -e PQX_LISTEN_HOST=127.0.0.1 -e PQX_LISTEN_PORT=8080 \
+  -e PQX_RPC_URL=http://127.0.0.1:19998 \
   -e PQX_RPC_USER=explorer -e PQX_RPC_PASSWORD_FILE=/run/secrets/explorer \
-  -e PQX_FAUCET_RPC_URL=http://dashd:19998 \
+  -e PQX_FAUCET_RPC_URL=http://127.0.0.1:19998 \
   -e PQX_FAUCET_RPC_USER=faucet -e PQX_FAUCET_RPC_PASSWORD_FILE=/run/secrets/faucet \
   -e PQX_FAUCET_WALLET=faucet \
-  -e PQX_NETWORK_NAME=devnet-pasta \
+  -e PQX_NETWORK_NAME=pq-devnet \
   -e PQX_PROXY_HOPS=1 \
   pq-explorer
 ```
 
-`/etc/pq-explorer/explorer` and `/etc/pq-explorer/faucet` hold the two passwords, readable by
-uid 10001. No secret is in the repository or the image. The container runs as that user and
-writes only to `/data` (`--read-only` works).
+With `--network host` the container reaches the node's RPC where the host does and listens on
+the host's `127.0.0.1:8080` only. No secret is in the repository or the image. The container
+runs as uid 10001 and writes only to `/data`.
 
 Without Docker: unpack the source and run `python3 -m pqexplorer` with the same environment
 (Python 3.10 or later, nothing else).
@@ -130,7 +139,8 @@ location /explorer/ {
 address of the connection, which behind a proxy is the proxy: every visitor shares one limit.
 With `1` it is the last entry of `X-Forwarded-For`, the one your proxy wrote. Set it to the
 number of proxies of your own in front, and never above: a visitor can write the earlier
-entries himself.
+entries themselves. Keep the listening port on `127.0.0.1`, so that the proxy is the only
+way in: whoever reaches the port directly can write the entry the proxy would.
 
 ### Health
 
@@ -206,7 +216,7 @@ ChainLock a later block carries, and its scheme) and from `pqcl getcert <height>
 ## Development and tests
 
 ```sh
-cd tests && python3 -m unittest            # 53 tests, well under a minute, no node needed
+cd tests && python3 -m unittest            # 59 tests, about a minute, no node needed
 ```
 
 - `tests/test_indexer.py`: the indexer over answers recorded from a regtest node, through a
@@ -217,7 +227,9 @@ cd tests && python3 -m unittest            # 53 tests, well under a minute, no n
   of unknown outcome, the post-quantum path, and that a payment is never sent twice.
 - `tests/test_web.py`: pages, the sub-path, headers, the faucet form.
 - `tests/test_pages.py`: the pages over answers recorded from a regtest network with five
-  masternodes holding every key, quorums on BLS24-509 and certificates.
+  masternodes holding every key, quorums on BLS24-509 and certificates, and from one in the
+  devnet's state (no attestation key, certificates never enforced), before and after the switch.
+- `tests/test_node_config.py`: the passwords and the `dash.conf` lines of `node-config`.
 
 End to end, against a regtest network that makes every object the pages show (needs Docker,
 the node image with Python added, and the functional tests of Dash Core at the image's commit):
@@ -228,6 +240,19 @@ git -C <dash checkout> archive 6e96d22a04f test/functional | tar -x -C /tmp/core
 CORE_TESTS=/tmp/core-tests e2e/run_network.sh           # 7 nodes in one container, a few minutes
 python3 e2e/ctl.py wait stage=shadow
 python3 e2e/test_e2e.py                                  # or --url <explorer> for a running one
+```
+
+The devnet's own state, with the explorer run as the operator runs it (the image, passwords from
+files, behind one nginx) and a second explorer on a node without `-txindex`: no attestation key,
+certificates active and never enforced, the switch to BLS24-509, then post-quantum outputs
+scheduled by `-pqvbparams` and every node restarted (stage D):
+
+```sh
+SCENARIO=pqx_devnet CORE_TESTS=/tmp/core-tests e2e/run_network.sh
+python3 e2e/ctl.py wait stage=preswitch
+docker run … pq-explorer                                 # as in "The container", RPC at 127.0.0.1:39220, port 39262
+e2e/run_proxy.sh                                         # nginx on 127.0.0.1:39263 in front of it
+python3 e2e/test_devnet.py --url http://127.0.0.1:39263 [--noindex <explorer on node 1, port 39221>] [--tape tests/fixtures]
 ```
 
 `e2e/ctl.py` drives the network while it holds (`mine`, `send`, `islock`, `chainlock`, …).

@@ -5,20 +5,25 @@
 #               (git archive <commit> test/functional | tar -x -C $CORE_TESTS)
 #   NET_DIR     where datadirs and the control directory go (default /dev/shm/pq-explorer/net)
 #   RPC_PORT    host port for node 0's RPC (default 39220), bound to 127.0.0.1
+#   RPC_PORT1   host port for node 1's RPC (default RPC_PORT + 1)
+#   SCENARIO    pqx_scenario (default: every object, then enforced certificates) or pqx_devnet
+#               (the devnet's state: no attestation keys, no enforcement, outputs by a later option)
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 CORE_TESTS="${CORE_TESTS:?directory with test/functional of Dash Core}"
 NET_DIR="${NET_DIR:-/dev/shm/pq-explorer/net}"
 RPC_PORT="${RPC_PORT:-39220}"
+RPC_PORT1="${RPC_PORT1:-$((RPC_PORT + 1))}"
+SCENARIO="${SCENARIO:-pqx_scenario}"
 NAME="${NAME:-pqx-net}"
 IMAGE="${IMAGE:-pqx-regtest:local}"
-PORTSEED=7
+PORTSEED="${PORTSEED:-7}"
 NODE0_RPC=$((21000 + (20 * PORTSEED) % 9979))
 
 mkdir -p -m 700 "$NET_DIR"
 rm -rf "$NET_DIR/run"
 mkdir -p "$NET_DIR/control"
-cp "$here/scenario/pqx_scenario.py" "$CORE_TESTS/test/functional/pqx_scenario.py"
+cp "$here/scenario/"pqx_*.py "$CORE_TESTS/test/functional/"
 cat > "$NET_DIR/config.ini" <<INI
 [environment]
 PACKAGE_NAME=Dash Core
@@ -38,7 +43,7 @@ exec docker run -d --name "$NAME" --user "$(id -u):$(id -g)" \
   -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
   -e DASHD=/usr/local/bin/dashd -e DASHCLI=/usr/local/bin/dash-cli \
   -v "$NET_DIR:/data" -v "$CORE_TESTS:/core:ro" -v "$here/..:/repo:ro" \
-  -p "127.0.0.1:$RPC_PORT:$NODE0_RPC" \
-  "$IMAGE" nice -n 10 python3 /core/test/functional/pqx_scenario.py \
+  -p "127.0.0.1:$RPC_PORT:$NODE0_RPC" -p "127.0.0.1:$RPC_PORT1:$((NODE0_RPC + 1))" \
+  "$IMAGE" nice -n 10 python3 "/core/test/functional/$SCENARIO.py" \
     --tmpdir /data/run --nocleanup --portseed "$PORTSEED" --descriptors \
     --timeout-factor 6 --wallclock --configfile /data/config.ini --control /data/control

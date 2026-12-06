@@ -77,6 +77,12 @@ def certificates_active(ctx, height):
     return activation is None or height >= activation
 
 
+def without_attesters(ctx):
+    """Certificates are active but no masternode has an attestation key, so none can form"""
+    status = ctx.node.pqcl_status() or {}
+    return bool(status.get("active")) and status.get("registeredKeys") == 0 and not status.get("bestCertificate")
+
+
 def certificate(ctx, height, block_hash):
     if not certificates_active(ctx, height):
         return None
@@ -291,7 +297,8 @@ def block(ctx, ref):
             ("Certificate size", ui.size(cert["size"])),
         ]
     elif certificates_active(ctx, height):
-        lock_rows.append(("Certificate", H.span("The node holds no certificate for this block.", cls="muted")))
+        lock_rows.append(("Certificate", H.span("None: no masternode has registered an attestation key." if without_attesters(ctx)
+                                                else "The node holds no certificate for this block.", cls="muted")))
     if lock_rows:
         cards.append(ui.card("Finality", ui.kv(lock_rows)))
 
@@ -861,10 +868,12 @@ def network(ctx):
         tip_quorum = status.get("tipQuorum") or {}
         cert_rows = [
             ("Stage", ui.chip("Enforced: certificates are the ChainLock", "ok") if status.get("enforced")
+             else ui.chip("Active, no certificates: no masternode has registered an attestation key", "plain") if without_attesters(ctx)
              else ui.chip("Shadow: certificates form beside quorum ChainLocks", "wait") if status.get("active") else ui.chip("Not active", "plain")),
             ("Scheme", ui.chip(ui.SCHEMES.get(status.get("scheme"), status.get("scheme")), "lattice")) if status.get("scheme") else None,
             ("Active from", H.span(ui.number(stages["activationHeight"]), cls="num")) if stages.get("activationHeight") is not None else None,
-            ("Enforced from", H.span(ui.number(stages["enforcementHeight"]), cls="num")) if stages.get("enforcementHeight") is not None else None,
+            ("Enforced from", H.span(ui.number(stages["enforcementHeight"]), cls="num")) if stages.get("enforcementHeight") is not None
+            else ("Enforced from", H.span("not scheduled", cls="muted")) if status.get("active") else None,
             ("Committee", H.span(f"{committee['size']} members, {committee['threshold']} signatures needed, new every {committee['cycleLength']} blocks"))
             if committee else None,
             ("Registered attestation keys", H.span(status["registeredKeys"], cls="num")) if "registeredKeys" in status else None,
