@@ -1805,6 +1805,7 @@ static RPCHelpMan getcreditpoolinfo()
     if (!pindex) {
         throw JSONRPCError(RPC_INVALID_PARAMETER, "Block height out of range");
     }
+    EnsureEvoHistoryAvailable(chainman, "Credit pool information at or below the snapshot base", pindex->nHeight);
 
     const int window_blocks{chainman.GetParams().CreditPoolPeriodBlocks()};
     // nullptr when the chain is shorter than the window
@@ -1812,8 +1813,9 @@ static RPCHelpMan getcreditpoolinfo()
 
     const CCreditPool pool{cpoolman.GetCreditPool(pindex)};
     // The same read the consensus rule makes for the window start
-    const CAmount window_start_balance{
-        pindex_window_start ? CCreditPoolManager::GetBalanceAt(pindex_window_start, chainman.m_blockman, chainman.GetConsensus()) : CAmount{0}};
+    const std::optional<CreditHistoryEntry> window_start{
+        pindex_window_start ? cpoolman.GetDistantEntry(pindex_window_start) : std::nullopt};
+    const CAmount window_start_balance{window_start ? window_start->credit_pool : CAmount{0}};
 
     UniValue result(UniValue::VOBJ);
     result.pushKV("height", pindex->nHeight);
