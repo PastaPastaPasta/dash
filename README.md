@@ -94,6 +94,12 @@ the seven highest bits cleared, drawn again until the number is in `[1, r - 1]`.
 property is that a batch is accepted exactly when each of its members is, up to
 the chance of guessing a weight.
 
+**Symbols.** Every external symbol the library defines is `bls24_` or in the
+namespace `bls24`: RELIC is built with the label `bls24_relic`
+(`RLC_LABEL` in `config/relic_conf.h`), so that it can share a process with
+another copy of RELIC or of the hash code it carries. `contrib/check-symbols.sh`
+checks a built library.
+
 **Threads.** Every function may be called from any thread. RELIC keeps its
 state in a context per thread of about 258 kB; the library allocates it at a
 thread's first call and keeps it as the value of a POSIX thread key, whose

@@ -18,7 +18,7 @@
 #include <vector>
 
 // SHA-256 as RELIC has it, which the library links anyway
-extern "C" void md_map_sh256(uint8_t* hash, const uint8_t* msg, size_t len);
+#include <relic.h>
 
 //! A message hash or a member id
 using Hash = std::array<uint8_t, 32>;
