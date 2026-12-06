@@ -12,6 +12,8 @@
 #include <iterator>
 #include <span>
 #include <string_view>
+#include <tuple>
+#include <utility>
 #include <vector>
 
 /**
@@ -41,19 +43,28 @@ using Scalar = std::array<uint8_t, SCALAR_SIZE>;
 
 /**
  * 32 bytes that the caller holds: a message hash, or the id of a member, which is the number these bytes are
- * when read big-endian. The bytes are in the order they are hashed and sent. This is a view: it is made from any
- * object of 32 bytes that gives them with data(), such as an array or a hash type of the caller's, and it is
- * for the length of a call only.
+ * when read big-endian. The bytes are in the order they are hashed and sent. This is a view: it is made from an
+ * object whose size is 32 bytes by its type, not by its value (std::array, or a type with a static constexpr
+ * size(), as a hash type of the caller's has), and which gives them with data(). It is for the length of a call
+ * only.
  */
+class Bytes32;
+
+//! A type that holds exactly 32 bytes whatever its value: not a container that happens to be 32 bytes long
+template <typename T>
+concept HoldsBytes32 = (requires { requires std::tuple_size<T>::value == 32; } ||
+                        requires { requires T::size() == 32; }) &&
+                       requires(const T& bytes) {
+                           { bytes.data() } -> std::convertible_to<const uint8_t*>;
+                       };
+
 class Bytes32
 {
 public:
     static constexpr size_t SIZE{32};
 
     template <typename T>
-        requires(sizeof(T) == SIZE && requires(const T& bytes) {
-            { bytes.data() } -> std::convertible_to<const uint8_t*>;
-        })
+        requires(!std::same_as<T, Bytes32> && HoldsBytes32<T>)
     Bytes32(const T& bytes) : m_data{bytes.data()} {} // NOLINT(google-explicit-constructor)
     //! The 32 bytes at an address
     explicit Bytes32(const uint8_t* bytes) : m_data{bytes} {}
