@@ -115,10 +115,11 @@ private:
 /**
  * A point of G2 or the point at infinity.
  *
- * The encoding is 256 bytes: the four coordinates c0..c3 of the abscissa
- * (c0 + c1*u) + (c2 + c3*u)*v, each as 64 bytes big-endian, in this order. The three high bits
- * of the first byte are the flags of G1, with the sign of the ordinate as the IETF
- * pairing-friendly curves draft defines it for an extension field.
+ * The encoding is 256 bytes: the four coordinates of the abscissa (c0 + c1*u) + (c2 + c3*u)*v,
+ * each as 64 bytes big-endian, highest first: c3, c2, c1, c0. The three high bits of the first
+ * byte are the flags of G1, with the sign of the ordinate as the IETF pairing-friendly curves
+ * draft defines it for an extension field: the first coordinate of the ordinate from c3 down
+ * that is not zero decides.
  */
 class G2
 {

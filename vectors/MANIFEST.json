@@ -2,7 +2,7 @@
   "suite": "bls24-509",
   "format": 1,
   "generator": "reference/reference.py --vectors",
-  "generator_sha256": "7ee21748170df4f314e98498da23bdb5933aba75908396fb8c83d15bbe475bbf",
+  "generator_sha256": "14e819534cf0cab0fb8195e1228b879047dbd9fd4f803ba894d068c7fd1f5a51",
   "reasons": [
     "wrong_size",
     "not_compressed",
@@ -21,37 +21,37 @@
   ],
   "files": {
     "curve.json": {
-      "sha256": "f90b25615ba14af696a11248df62ab3dff4247f88459d136670889697d4f7d1e",
+      "sha256": "4ab5f9071b5d9c9e09ab34c7499c203e9c2a49fab3ce86126647e63297a86fcd",
       "cases": 12
     },
     "encoding.json": {
-      "sha256": "766a78bfdf3adf88466a1efdae48cec0f7cfd52d458014cfb01a7b6c2f139ee3",
-      "cases": 89
+      "sha256": "d4df362cb80c9c89e8a650c6111c67f9bd1812a930b10024d601ed5425c4b7af",
+      "cases": 90
     },
     "hash_to_curve.json": {
       "sha256": "5736d41d5299ac95a04b21b1c07204b6b3d9efe4370a092f47829709dbb315dd",
       "cases": 10
     },
     "keys.json": {
-      "sha256": "3ec402e35f5146da9b6f46c8ffa2ea8fa94a40ac894bccc0afe21660c38795f5",
+      "sha256": "c59be7066b6024af1072af30c53e39578ece1c649505055161395fafa9cbf550",
       "cases": 11
     },
     "signatures.json": {
-      "sha256": "01e5d87f311491ff79fc10915c5615c2f9a2db9d584f7561f88bacd76edf1aa6",
+      "sha256": "f3d4532eb41aa53312d2542dc5bd22e41e8b2b5f0d66a7212be873b95c74dd35",
       "cases": 36
     },
     "aggregation.json": {
-      "sha256": "272d000000ee11afbce837a78daab5f11c514f74dd4697960f4dcf6f8b396e5e",
+      "sha256": "b18dbffc748f4b6d50afa4bc7307b5f6fb9e94ac8c084d4fcaf7d46b0c50c8f9",
       "cases": 28
     },
     "threshold.json": {
-      "sha256": "91e980a28a80648a9446fc8cd383c85ef3b343a0b6745a84ce36cf1a902fe885",
+      "sha256": "2ef1d10f8cee133fc3f195096423ad648f85db9b3f3fca3c016f36fd324c6683",
       "cases": 75
     }
   },
   "other_files": {
     "bls24_vectors.json": {
-      "sha256": "9c5fdbcc1e144177e6a9766c49ac97685f9f5e8ec6176784559a771e55e82358"
+      "sha256": "cbf1feb3a79ddbd88f6f353c9465e6fd775ce8888ac7ee22d9d96f7dcb96b55e"
     }
   }
 }

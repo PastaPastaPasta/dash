@@ -166,13 +166,27 @@ bool DecodeCurvePoint(G1& out, std::span<const uint8_t> bytes, bool& infinity)
     return true;
 }
 
+//! The four coordinates of an element of F_p4, 64 bytes each: highest first on the wire, lowest first in RELIC
+template <typename In, typename Out>
+void ReverseCoordinates(In in, Out out)
+{
+    for (size_t i{0}; i < 4; i++) {
+        std::copy_n(in + 64 * i, 64, out + 64 * (3 - i));
+    }
+}
+
 bool DecodeCurvePoint(G2& out, std::span<const uint8_t> bytes, bool& infinity)
 {
     out = G2{};
     bool sign;
     if (bytes.size() != G2_SIZE || !ReadFlags(bytes, infinity, sign)) return false;
     if (infinity) return true;
-    const auto relic{ToRelic<G2_SIZE>(bytes, sign)};
+    // RELIC's compressed form: a byte that is 2 or 3 with the sign, then the coordinates lowest first. Only the
+    // first byte on the wire carries flags; the top bits of every other coordinate are bits of the number.
+    std::array<uint8_t, G2_SIZE + 1> relic;
+    relic[0] = sign ? 3 : 2;
+    ReverseCoordinates(bytes.begin(), relic.begin() + 1);
+    relic[1 + 3 * 64] &= static_cast<uint8_t>(~FLAG_MASK);
     if (ep4_read_bin(P(out), relic.data(), relic.size()) != RLC_OK || !Ok() || ep4_is_infty(P(out))) {
         out = G2{};
         return false;
@@ -454,7 +468,7 @@ void G2::Encode(uint8_t* out) const
     }
     std::array<uint8_t, G2_SIZE + 1> relic;
     ep4_write_bin(relic.data(), relic.size(), P(*this), 1);
-    std::memcpy(out, relic.data() + 1, G2_SIZE);
+    ReverseCoordinates(relic.begin() + 1, out);
     out[0] |= FLAG_COMPRESSED | (relic[0] == 3 ? FLAG_SIGN : 0);
 }
 

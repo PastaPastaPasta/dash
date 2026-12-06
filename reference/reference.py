@@ -291,9 +291,10 @@ def sign_of(y):
 
 
 def encode(point, size):
+    """The abscissa's coordinates, highest first (c3, c2, c1, c0 for G2), with the flags in the first byte"""
     if point is None:
         return bytes([0xc0]) + bytes(size - 1)
-    out = bytearray(b"".join(c.to_bytes(64, "big") for c in flatten(point[0])))
+    out = bytearray(b"".join(c.to_bytes(64, "big") for c in reversed(flatten(point[0]))))
     assert len(out) == size
     out[0] |= 0x80 | (0x20 if sign_of(point[1]) else 0)
     return bytes(out)
@@ -543,7 +544,8 @@ def decode(data, size):
         if flags & 0x20 or any(body):
             raise ValueError("the point at infinity with another bit set")
         return None
-    coordinates = [int.from_bytes(body[i:i + 64], "big") for i in range(0, size, 64)]
+    # Highest coordinate first: c3, c2, c1, c0
+    coordinates = [int.from_bytes(body[i:i + 64], "big") for i in range(0, size, 64)][::-1]
     if any(c >= P for c in coordinates):
         raise ValueError("a coordinate is not below p")
     curve, x = (E1, coordinates[0]) if size == 64 else (E2, ((coordinates[0], coordinates[1]), (coordinates[2], coordinates[3])))
@@ -965,7 +967,7 @@ def further_vectors():
             x = k if size == 64 else ((k, 0), (0, 0))
             y = field_sqrt(f, f.add(f.mul(f.mul(x, x), x), curve.b))
             if y is None and wanted == "no point":
-                return bytes([0x80]) + bytes(62) + bytes([k]) + bytes(size - 64)
+                return bytes([0x80]) + bytes(size - 2) + bytes([k])
             if y is not None and wanted == "outside" and curve.mul((x, y), R) is not None:
                 return encode((x, y), size)
         raise AssertionError
@@ -987,10 +989,10 @@ def further_vectors():
         ("G2", "all bytes zero, which is \"not set\"", bytes(256)),
         ("G2", "the point at infinity with the sign bit", bytes([0xe0]) + bytes(255)),
         ("G2", "the point at infinity with a bit of x", bytes([0xc0]) + bytes(254) + bytes([1])),
-        ("G2", "c0 = p", flagged(p_bytes, set_=0x80) + g2_valid[64:]),
-        ("G2", "c1 = p", g2_valid[:64] + p_bytes + g2_valid[128:]),
-        ("G2", "c2 = p", g2_valid[:128] + p_bytes + g2_valid[192:]),
-        ("G2", "c3 = p", g2_valid[:192] + p_bytes),
+        ("G2", "c3 = p", flagged(p_bytes, set_=0x80) + g2_valid[64:]),
+        ("G2", "c2 = p", g2_valid[:64] + p_bytes + g2_valid[128:]),
+        ("G2", "c1 = p", g2_valid[:128] + p_bytes + g2_valid[192:]),
+        ("G2", "c0 = p", g2_valid[:192] + p_bytes),
         ("G2", "no point has this x", first_x(E2, 256, "no point")),
         ("G2", "a point of the twist outside the group", first_x(E2, 256, "outside")),
     ]
@@ -1470,7 +1472,7 @@ def refusal(data, size):
         if flags & 0x20:
             return "infinity_with_sign"
         return "infinity_not_zero" if any(body) else None
-    coordinates = [int.from_bytes(body[i:i + 64], "big") for i in range(0, size, 64)]
+    coordinates = [int.from_bytes(body[i:i + 64], "big") for i in range(0, size, 64)][::-1]
     if any(c >= P for c in coordinates):
         return "coordinate_not_below_p"
     curve, x = (E1, coordinates[0]) if size == 64 else (E2, ((coordinates[0], coordinates[1]), (coordinates[2], coordinates[3])))
@@ -1623,7 +1625,7 @@ def vector_suite():
             x = k if size == 64 else ((k, 0), (0, 0))
             y = field_sqrt(f, f.add(f.mul(f.mul(x, x), x), curve.b))
             if y is None and wanted == "no point":
-                return bytes([0x80]) + bytes(62) + bytes([k]) + bytes(size - 64)
+                return bytes([0x80]) + bytes(size - 2) + bytes([k])
             if y is not None and wanted == "outside" and curve.mul((x, y), R) is not None:
                 return encode((x, y), size)
         raise AssertionError
@@ -1658,7 +1660,7 @@ def vector_suite():
         for position in range(size // 64):
             def with_coordinate(coordinate, position=position):
                 return flagged(valid[:64 * position] + coordinate + valid[64 * (position + 1):], valid[0] & 0xe0)
-            label = "the abscissa" if size == 64 else f"the coordinate c{position}"
+            label = "the abscissa" if size == 64 else f"the coordinate c{3 - position}"
             assert decode_case(add, size, f"{label} is p", with_coordinate(p_bytes)) == "coordinate_not_below_p"
             assert decode_case(add, size, f"{label} is p + 1", with_coordinate((P + 1).to_bytes(64, "big"))) == "coordinate_not_below_p"
             assert decode_case(add, size, f"{label} is 2^509 - 1", with_coordinate(((1 << 509) - 1).to_bytes(64, "big"))) == "coordinate_not_below_p"
@@ -1671,10 +1673,17 @@ def vector_suite():
             order_two = (P - 1).to_bytes(64, "big")
         else:
             root = fp4_cube_root(FP4.neg(TWIST_B))
-            order_two = None if root is None else b"".join(c.to_bytes(64, "big") for c in flatten(root))
+            # E': y^2 = x^3 + b' has a point of order two only if -b' is a cube in F_p4, which it is not
+            assert root is None
+            order_two = None
         if order_two is not None:
             assert decode_case(add, size, "a point with the ordinate zero, which has order two", flagged(order_two, 0x80)) == "not_in_subgroup"
             assert decode_case(add, size, "the same with the sign bit", flagged(order_two, 0xa0)) == "not_in_subgroup"
+        if size == 256:
+            # The generator in the order of the encoding before the freeze (c0 first): other bytes, refused
+            old = b"".join(c.to_bytes(64, "big") for c in flatten(G2_GENERATOR[0]))
+            old = bytes([old[0] | 0x80 | (0x20 if sign_of(G2_GENERATOR[1]) else 0)]) + old[1:]
+            assert decode_case(add, size, "the generator in the coordinate order before the freeze, lowest first", old) is not None
 
         add = suite.group(name, f"{group}_flags", f"{group}_check",
                           "Every combination of the three flag bits, on the abscissa of a point of the group and on an abscissa of zero")
