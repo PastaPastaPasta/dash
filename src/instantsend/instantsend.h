@@ -176,6 +176,8 @@ public:
     /** Removes the lock by itself if the rules forget it (one may be forgotten from a view made after it was checked) */
     [[nodiscard]] bool RemoveIfForgotten(const uint256& hash, const instantsend::InstantSendLock& islock)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
+    //! Forget a lock that waits for its transaction.
+    void RemovePendingNoTxLock(const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 
     bool PreVerifyIsLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from) const;
 

@@ -1725,6 +1725,9 @@ static RPCHelpMan protx_list()
         if (height < 1 || height > chainman.ActiveChain().Height()) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid height specified");
         }
+        if (!request.params[2].isNull()) {
+            EnsureEvoHistoryAvailable(chainman, "A masternode list at or below the snapshot base", height);
+        }
 
         std::set<COutPoint> setOutpts;
         for (const auto& outpt : wallet->ListProTxCoins()) {
@@ -1758,6 +1761,9 @@ static RPCHelpMan protx_list()
         int height = !request.params[2].isNull() ? request.params[2].getInt<int>() : chainman.ActiveChain().Height();
         if (height < 1 || height > chainman.ActiveChain().Height()) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "invalid height specified");
+        }
+        if (!request.params[2].isNull()) {
+            EnsureEvoHistoryAvailable(chainman, "A masternode list at or below the snapshot base", height);
         }
 
         CDeterministicMNList mnList = dmnman.GetListForBlock(chainman.ActiveChain()[height]);
@@ -1832,6 +1838,7 @@ static RPCHelpMan protx_info()
         if (!chainman.ActiveChain().Contains(pindex)) {
             throw JSONRPCError(RPC_INVALID_PARAMETER, "Block is not in main chain");
         }
+        EnsureEvoHistoryAvailable(chainman, "Masternode state at or below the snapshot base", pindex->nHeight);
     }
 
     auto mnList = dmnman.GetListForBlock(pindex);
