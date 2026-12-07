@@ -4067,6 +4067,20 @@ MessageProcessingResult PeerManagerImpl::ProcessPlatformBanMessage(NodeId node, 
         return ret;
     }
 
+    const auto recent = m_chainman.ActiveEvo().qman->IsQuorumRecentAtTipOrHeight(llmq_type,
+                                                                                 quorum->m_quorum_base_block_index,
+                                                                                 ban_msg.m_requested_height);
+    if (!recent.value_or(false)) {
+        // Not scored: peers that predate this check accept and relay such bans.
+        LogPrint(BCLog::NET, "PLATFORMBAN -- hash: %s protx_hash: %s quorum_hash: %s %s\n", hash.ToString(),
+                 ban_msg.m_protx_hash.ToString(), ban_msg.m_quorum_hash.ToString(),
+                 recent.has_value() ? "is not recent" : "cannot be judged with the local quorum data");
+        if (recent.has_value()) {
+            m_mn_metaman.AddRefusedPlatformBan(hash);
+        }
+        return ret;
+    }
+
     // At this point, the outgoing message serialization version can't change.
     if (m_mn_metaman.SetPlatformBan(hash, std::move(ban_msg))) {
         LogPrintf("PLATFORMBAN -- hash: %s forward message to other nodes\n", hash.ToString());

@@ -199,6 +199,8 @@ private:
     static constexpr size_t SeenBanInventorySize = 900;
     mutable unordered_lru_cache<uint256, PlatformBanMessage, StaticSaltedHasher> m_seen_platform_bans GUARDED_BY(cs){
         SeenBanInventorySize};
+    static constexpr size_t RefusedBanInventorySize = 1000;
+    mutable Uint256LruHashMap<bool> m_refused_platform_bans GUARDED_BY(cs){RefusedBanInventorySize};
 
     CMasternodeMetaInfo& GetMetaInfo(const uint256& proTxHash) EXCLUSIVE_LOCKS_REQUIRED(cs);
     const CMasternodeMetaInfo& GetMetaInfoOrDefault(const uint256& proTxHash) const EXCLUSIVE_LOCKS_REQUIRED(cs);
@@ -237,6 +239,7 @@ public:
     bool IsPlatformBanned(const uint256& protx_hash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
     bool ResetPlatformBan(const uint256& protx_hash, int height) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     bool SetPlatformBan(const uint256& inv_hash, PlatformBanMessage&& msg) EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    void AddRefusedPlatformBan(const uint256& inv_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     bool AlreadyHavePlatformBan(const uint256& inv_hash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
     std::optional<PlatformBanMessage> GetPlatformBan(const uint256& inv_hash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 

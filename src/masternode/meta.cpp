@@ -200,10 +200,16 @@ bool CMasternodeMetaMan::SetPlatformBan(const uint256& inv_hash, PlatformBanMess
     return changed;
 }
 
+void CMasternodeMetaMan::AddRefusedPlatformBan(const uint256& inv_hash)
+{
+    LOCK(cs);
+    m_refused_platform_bans.insert(inv_hash, true);
+}
+
 bool CMasternodeMetaMan::AlreadyHavePlatformBan(const uint256& inv_hash) const
 {
     LOCK(cs);
-    return m_seen_platform_bans.exists(inv_hash);
+    return m_seen_platform_bans.exists(inv_hash) || m_refused_platform_bans.exists(inv_hash);
 }
 
 std::optional<PlatformBanMessage> CMasternodeMetaMan::GetPlatformBan(const uint256& inv_hash) const

@@ -22,6 +22,7 @@
 #include <deque>
 #include <map>
 #include <memory>
+#include <optional>
 #include <thread>
 
 class CBLSSignature;
@@ -166,6 +167,11 @@ public:
      *  when the prefix is not covered. */
     std::vector<const CBlockIndex*> ProveScan(Consensus::LLMQType llmqType, gsl::not_null<const CBlockIndex*> start,
                                               size_t count) const;
+
+    /** Whether `quorum_base` is among the `keepOldConnections` newest quorums of `llmqType` at the tip or at `height`;
+     *  std::nullopt when the chain does not reach `height` or local quorum state cannot prove the result. */
+    std::optional<bool> IsQuorumRecentAtTipOrHeight(Consensus::LLMQType llmqType, const CBlockIndex* quorum_base,
+                                                    int height) const;
 
     //! The chain of the chainstate this manager's state belongs to.
     void SetChain(const CChain* chain) { m_chain = chain; }

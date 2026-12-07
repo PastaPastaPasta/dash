@@ -228,6 +228,35 @@ std::vector<const CBlockIndex*> CQuorumManager::ProveScanFromCutoff(Consensus::L
     return std::move(*proven);
 }
 
+std::optional<bool> CQuorumManager::IsQuorumRecentAtTipOrHeight(Consensus::LLMQType llmqType,
+                                                                const CBlockIndex* quorum_base, int height) const
+{
+    LOCK(::cs_main);
+    const CChain* own_chain = m_chain.load();
+    const CChain& chain = own_chain ? *own_chain : m_chainman.ActiveChain();
+    const auto llmq_params = m_chainman.GetParams().GetLLMQ(llmqType);
+    if (!llmq_params) return false;
+    // The height may have been checked against an earlier tip; a rollback can put it above the active tip.
+    const CBlockIndex* at_height = chain[height];
+    if (at_height == nullptr) return std::nullopt;
+
+    const auto count = static_cast<size_t>(llmq_params->keepOldConnections);
+    bool conclusive{true};
+    const auto check = [&](gsl::not_null<const CBlockIndex*> start) {
+        try {
+            // ProveScan reads only the mined commitment index and throws when that cannot prove the newest quorums.
+            return std23::ranges::contains(ProveScan(llmqType, start, count), quorum_base);
+        } catch (const evo::LocalStateError&) {
+            conclusive = false;
+            return false;
+        }
+    };
+    const CBlockIndex* tip = chain.Tip();
+    if (check(tip)) return true;
+    if (at_height != tip && check(at_height)) return true;
+    return conclusive ? std::optional<bool>{false} : std::nullopt;
+}
+
 std::vector<CQuorumCPtr> CQuorumManager::ScanQuorums(Consensus::LLMQType llmqType, size_t nCountRequested) const
 {
     const CBlockIndex* pindex = WITH_LOCK(::cs_main, return m_chainman.ActiveTip());
