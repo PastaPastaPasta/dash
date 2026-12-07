@@ -169,9 +169,10 @@ public:
                                               size_t count) const;
 
     /** Whether `quorum_base` is among the `keepOldConnections` newest quorums of `llmqType` at the tip or at `height`;
-     *  std::nullopt when the chain does not reach `height` or local quorum state cannot prove the result. */
+     *  std::nullopt when the chain does not reach `height` or local quorum state cannot prove the result. The tip it
+     *  judged against is returned in `judged_tip` if given. */
     std::optional<bool> IsQuorumRecentAtTipOrHeight(Consensus::LLMQType llmqType, const CBlockIndex* quorum_base,
-                                                    int height) const;
+                                                    int height, const CBlockIndex** judged_tip = nullptr) const;
 
     //! The chain of the chainstate this manager's state belongs to.
     void SetChain(const CChain* chain) { m_chain = chain; }

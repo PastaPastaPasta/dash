@@ -4,6 +4,7 @@
 
 #include <masternode/meta.h>
 
+#include <chain.h>
 #include <flat-database.h>
 #include <logging.h>
 #include <univalue.h>
@@ -200,16 +201,21 @@ bool CMasternodeMetaMan::SetPlatformBan(const uint256& inv_hash, PlatformBanMess
     return changed;
 }
 
-void CMasternodeMetaMan::AddRefusedPlatformBan(const uint256& inv_hash)
+void CMasternodeMetaMan::AddRefusedPlatformBan(const uint256& inv_hash, const CBlockIndex* judged_tip)
 {
     LOCK(cs);
-    m_refused_platform_bans.insert(inv_hash, true);
+    m_refused_platform_bans.insert(inv_hash, judged_tip);
 }
 
-bool CMasternodeMetaMan::AlreadyHavePlatformBan(const uint256& inv_hash) const
+bool CMasternodeMetaMan::AlreadyHavePlatformBan(const uint256& inv_hash, const CBlockIndex* tip) const
 {
     LOCK(cs);
-    return m_seen_platform_bans.exists(inv_hash) || m_refused_platform_bans.exists(inv_hash);
+    if (m_seen_platform_bans.exists(inv_hash)) return true;
+    // A refusal holds on the branch it was judged on, which more blocks only extend; a ban seen again after a
+    // reorganisation away from that tip is judged again, since its quorum may be recent on the new branch.
+    const CBlockIndex* judged_tip{nullptr};
+    return m_refused_platform_bans.get(inv_hash, judged_tip) && judged_tip != nullptr && tip != nullptr &&
+           tip->GetAncestor(judged_tip->nHeight) == judged_tip;
 }
 
 std::optional<PlatformBanMessage> CMasternodeMetaMan::GetPlatformBan(const uint256& inv_hash) const

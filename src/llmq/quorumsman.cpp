@@ -229,11 +229,13 @@ std::vector<const CBlockIndex*> CQuorumManager::ProveScanFromCutoff(Consensus::L
 }
 
 std::optional<bool> CQuorumManager::IsQuorumRecentAtTipOrHeight(Consensus::LLMQType llmqType,
-                                                                const CBlockIndex* quorum_base, int height) const
+                                                                const CBlockIndex* quorum_base, int height,
+                                                                const CBlockIndex** judged_tip) const
 {
     LOCK(::cs_main);
     const CChain* own_chain = m_chain.load();
     const CChain& chain = own_chain ? *own_chain : m_chainman.ActiveChain();
+    if (judged_tip) *judged_tip = chain.Tip();
     const auto llmq_params = m_chainman.GetParams().GetLLMQ(llmqType);
     if (!llmq_params) return false;
     // The height may have been checked against an earlier tip; a rollback can put it above the active tip.

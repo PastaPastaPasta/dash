@@ -89,6 +89,7 @@ class PlatformBanMessagesTest(DashTestFramework):
         late = self.create_ban(self.mninfo[1])
         # Signed now for a height the chain reaches only after newer quorums replaced the signer
         stale = self.create_ban(self.mninfo[2], requested_height=node.getblockcount() + 110)
+        fork_height = node.getblockcount()
         for _ in range(4):
             self.mine_quorum(llmq_type_name='llmq_test_platform', llmq_type=106)
         assert node.getblockcount() <= stale.requested_height
@@ -132,6 +133,22 @@ class PlatformBanMessagesTest(DashTestFramework):
         self.generate(node, 1, sync_fun=self.no_op)
         with node.assert_debug_log([], unexpected_msgs=[f"PLATFORMBAN -- hash: {stale_hash}"]):
             node.add_p2p_connection(P2PInterface()).send_and_ping(stale)
+
+        self.log.info("A refused ban is taken after a reorganisation to a branch on which its quorum is recent")
+        # The replacement branch forks right after the ban was signed and mines no newer Platform quorum
+        node.sporkupdate("SPORK_17_QUORUM_DKG_ENABLED", 4070908800)
+        node.sporkupdate("SPORK_19_CHAINLOCKS_ENABLED", 4070908800)
+        self.wait_for_sporks_same()
+        old_tip_height = node.getblockcount()
+        node.invalidateblock(node.getblockhash(fork_height + 1))
+        self.generate(node, old_tip_height + 1 - node.getblockcount(), sync_fun=self.no_op)
+        assert node.getblockcount() - stale.requested_height < 576
+        assert f"{stale.quorum_hash:064x}" in node.quorum("list", 4)["llmq_test_platform"]
+        with node.assert_debug_log([f"PLATFORMBAN -- hash: {stale_hash} forward message to other nodes"]):
+            node.add_p2p_connection(P2PInterface()).send_and_ping(stale)
+        refused.send_and_ping(msg_getdata([stale_inv]))
+        with p2p_lock:
+            assert_equal(refused.last_message["platformban"].sig, stale.sig)
 
     def create_ban(self, mn, requested_height=None):
         node = self.nodes[0]

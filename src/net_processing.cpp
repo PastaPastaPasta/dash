@@ -2636,7 +2636,7 @@ bool PeerManagerImpl::AlreadyHave(const CInv& inv)
     case MSG_ISDLOCK:
         return m_isman.AlreadyHave(inv);
     case MSG_PLATFORM_BAN:
-        return m_mn_metaman.AlreadyHavePlatformBan(inv.hash);
+        return m_mn_metaman.AlreadyHavePlatformBan(inv.hash, m_chainman.ActiveChain().Tip());
 
     case MSG_QUORUM_CONTRIB:
     case MSG_QUORUM_COMPLAINT:
@@ -4012,7 +4012,7 @@ MessageProcessingResult PeerManagerImpl::ProcessPlatformBanMessage(NodeId node, 
     // first hop is always unsolicited by design. See p2p_platform_ban.py.
     MessageProcessingResult ret{};
     ret.m_to_erase = CInv{MSG_PLATFORM_BAN, hash};
-    if (m_mn_metaman.AlreadyHavePlatformBan(hash)) {
+    if (m_mn_metaman.AlreadyHavePlatformBan(hash, WITH_LOCK(::cs_main, return m_chainman.ActiveChain().Tip()))) {
         return ret;
     }
 
@@ -4067,16 +4067,16 @@ MessageProcessingResult PeerManagerImpl::ProcessPlatformBanMessage(NodeId node, 
         return ret;
     }
 
-    const auto recent = m_chainman.ActiveEvo().qman->IsQuorumRecentAtTipOrHeight(llmq_type,
-                                                                                 quorum->m_quorum_base_block_index,
-                                                                                 ban_msg.m_requested_height);
+    const CBlockIndex* judged_tip{nullptr};
+    const auto recent = m_chainman.ActiveEvo().qman->IsQuorumRecentAtTipOrHeight(
+        llmq_type, quorum->m_quorum_base_block_index, ban_msg.m_requested_height, &judged_tip);
     if (!recent.value_or(false)) {
         // Not scored: peers that predate this check accept and relay such bans.
         LogPrint(BCLog::NET, "PLATFORMBAN -- hash: %s protx_hash: %s quorum_hash: %s %s\n", hash.ToString(),
                  ban_msg.m_protx_hash.ToString(), ban_msg.m_quorum_hash.ToString(),
                  recent.has_value() ? "is not recent" : "cannot be judged with the local quorum data");
         if (recent.has_value()) {
-            m_mn_metaman.AddRefusedPlatformBan(hash);
+            m_mn_metaman.AddRefusedPlatformBan(hash, judged_tip);
         }
         return ret;
     }
