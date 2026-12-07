@@ -2432,8 +2432,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
     node.scheduler->scheduleEvery(std::bind(&CMasternodeUtils::DoMaintenance, std::ref(*node.connman), std::ref(*chainman.ActiveEvo().dmnman), std::ref(*node.mn_sync), node.cj_walletman.get()), std::chrono::minutes{1});
     if (chainparams.GetConsensus().PqmnCanActivate()) {
         node.scheduler->scheduleEvery(
-            [&connman = *node.connman, &dmnman = *chainman.ActiveEvo().dmnman, &mn_sync = *node.mn_sync] {
-                if (mn_sync.IsBlockchainSynced()) CMNAuth::DropBlsOnlyPeers(connman, dmnman.GetListAtChainTip());
+            [&connman = *node.connman, &dmnman = *chainman.ActiveEvo().dmnman, &mn_sync = *node.mn_sync, &chainman] {
+                if (mn_sync.IsBlockchainSynced()) {
+                    CMNAuth::DropBlsOnlyPeers(connman, dmnman, dmnman.GetListAtChainTip(), chainman.OperatorKeyRulesAtTip());
+                }
             },
             std::chrono::seconds{5});
     }
