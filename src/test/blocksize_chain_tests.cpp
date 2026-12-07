@@ -281,7 +281,6 @@ BOOST_FIXTURE_TEST_SUITE(blocksize_chain_tests, AdaptiveBlockSizeSetup)
 BOOST_AUTO_TEST_CASE(activation)
 {
     BOOST_CHECK_EQUAL(Chainman().GetConsensus().MaxBlockSizeCeiling(), 8'000'000U);
-    BOOST_CHECK_EQUAL(MaxProtocolMessageLength(Chainman().GetConsensus().MaxBlockSizeCeiling()), 9'048'576U);
 
     MineTo(ACTIVATION_HEIGHT - 2);
     BOOST_CHECK(!StateAfter(Tip()).has_value());
@@ -585,6 +584,35 @@ BOOST_AUTO_TEST_CASE(reorganisations)
     m_coins = full_coins;
     BOOST_CHECK(Process(BlockOfSize(m_coins, BlockSizeLimit(full_state))));
     BOOST_CHECK(Recomputed(Tip()) == *StateAfter(Tip()));
+}
+
+//! A chainstate keeps what the coinbase of a block it connected commits to, so it can connect
+//! another block on a parent whose body is gone, as on a pruned node: here after a reorganisation
+//! back to such a block
+BOOST_AUTO_TEST_CASE(parent_without_block_data)
+{
+    MineTo(ACTIVATION_HEIGHT - 1);
+    for (int i{0}; i < 3; ++i) BOOST_REQUIRE(Process(BlockOfSize(m_coins, LimitAfter(Tip()))));
+    const CBlockIndex* const fork_point{Tip()};
+    const BlockSizeState state{*StateAfter(fork_point)};
+    BOOST_CHECK_GT(BlockSizeLimit(state), 2'600'000U);
+    const std::vector<std::pair<COutPoint, CAmount>> fork_coins{m_coins};
+
+    MineTo(fork_point->nHeight + 3);
+    const CBlockIndex* const old_branch{Tip()->GetAncestor(fork_point->nHeight + 1)};
+    {
+        // As pruning leaves the block
+        LOCK(::cs_main);
+        Chainman().m_blockman.m_have_pruned = true;
+        const_cast<CBlockIndex*>(fork_point)->nStatus &= ~(BLOCK_HAVE_DATA | BLOCK_HAVE_UNDO);
+    }
+    BOOST_CHECK(*StateAfter(fork_point) == state);
+
+    Invalidate(old_branch);
+    BOOST_REQUIRE(Tip() == fork_point);
+    m_coins = fork_coins;
+    BOOST_CHECK(Process(BlockOfSize(m_coins, BlockSizeLimit(state))));
+    BOOST_CHECK_GT(LimitAfter(Tip()), BlockSizeLimit(state));
 }
 
 //! Whether pqai is active after a block follows from the masternode signals up to it, which a node

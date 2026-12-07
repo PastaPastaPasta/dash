@@ -25,7 +25,6 @@
 #include <coins.h>
 #include <common/system.h>
 #include <consensus/amount.h>
-#include <consensus/merkle.h>
 #include <consensus/validation.h>
 #include <deploymentstatus.h>
 #include <hash.h>
@@ -62,6 +61,29 @@ CSpecialTxProcessor::~CSpecialTxProcessor() = default;
 // EvoDB.
 static const std::string DB_BASE_COINBASE{"cb_S"};
 
+// What the coinbase of a block commits to for the adaptive block size limit, for every block with
+// such a coinbase that this chainstate connected and for the base of a snapshot. The state of the
+// next block follows from it.
+static const std::string DB_BLOCK_SIZE_COMMITMENT{"bsz_c"};
+
+namespace {
+struct BlockSizeCommitment {
+    uint64_t control{0};
+    uint64_t buffer{0};
+    uint32_t counted{0};
+
+    SERIALIZE_METHODS(BlockSizeCommitment, obj) { READWRITE(obj.control, obj.buffer, obj.counted); }
+};
+
+void WriteBlockSizeCommitment(CEvoDB& evodb, const uint256& block_hash, const CTransaction& coinbase)
+{
+    if (const auto cbtx{DecodeCbTxPayload(coinbase)}; cbtx && cbtx->HasBlockSizeState()) {
+        evodb.Write(std::make_pair(DB_BLOCK_SIZE_COMMITMENT, block_hash),
+                    BlockSizeCommitment{cbtx->blockSizeControl, cbtx->blockSizeBuffer, cbtx->blockSizeCounted});
+    }
+}
+} // namespace
+
 CoinbaseChainlock CSpecialTxProcessor::GetCoinbaseChainlock(const CBlockIndex* pindex) const
 {
     CoinbaseChainlock result;
@@ -95,66 +117,24 @@ CoinbaseChainlock CSpecialTxProcessor::GetCoinbaseChainlock(const CBlockIndex* p
     return from_coinbase(*block.vtx[0]);
 }
 
-std::optional<CSpecialTxProcessor::BlockSizeCommitment> CSpecialTxProcessor::GetBlockSizeCommitment(gsl::not_null<const CBlockIndex*> pindex) const
-{
-    std::optional<BlockSizeCommitment> commitment;
-    if (LOCK(m_block_size_commitments_mutex); m_block_size_commitments.get(pindex->GetBlockHash(), commitment)) {
-        return commitment;
-    }
-    const auto from_coinbase = [&](const CTransaction& coinbase) {
-        const auto cbtx{DecodeCbTxPayload(coinbase)};
-        // A connected block has a payload that can be read. One that cannot is of another layout
-        // (a chain made by another build) or damage: not a block without a state.
-        if (!cbtx && coinbase.IsSpecialTxVersion() && coinbase.nType == TRANSACTION_COINBASE) {
-            throw BlockDataReadError(
-                strprintf("coinbase payload of block %s cannot be read", pindex->GetBlockHash().ToString()));
-        }
-        if (cbtx && cbtx->HasBlockSizeState()) {
-            commitment = BlockSizeCommitment{{cbtx->blockSizeControl, cbtx->blockSizeBuffer}, cbtx->blockSizeCounted};
-            // No block is connected with such a state, so the stored coinbase is not the block's
-            if (!Consensus::IsBlockSizeStateInRange(m_consensus_params.adaptive_blocksize, commitment->state)) {
-                throw BlockDataReadError(
-                    strprintf("block size state of block %s is out of range", pindex->GetBlockHash().ToString()));
-            }
-        }
-        LOCK(m_block_size_commitments_mutex);
-        m_block_size_commitments.insert(pindex->GetBlockHash(), commitment);
-        return commitment;
-    };
-    if (pindex->nHeight == m_origin.SnapshotBaseHeight()) {
-        CMutableTransaction carried;
-        if (m_evodb.Read(std::make_pair(DB_BASE_COINBASE, pindex->GetBlockHash()), carried)) {
-            return from_coinbase(CTransaction{carried});
-        }
-    }
-    const auto [have_data, block_pos]{WITH_LOCK(::cs_main, return std::make_pair(
-        (pindex->nStatus & BLOCK_HAVE_DATA) != 0, pindex->GetBlockPos()))};
-    if (!have_data) {
-        throw BlockDataUnavailableError(
-            strprintf("block size state of block %s is not available", pindex->GetBlockHash().ToString()));
-    }
-    CBlock block;
-    // The state decides the validity of the next block, so the coinbase read back has to be the
-    // one the header commits to
-    if (m_blockman.ReadBlockFromDisk(block, block_pos) != pindex->GetBlockHash() || block.vtx.empty() ||
-        BlockMerkleRoot(block) != block.hashMerkleRoot) {
-        throw BlockDataReadError(strprintf("coinbase of block %s cannot be read", pindex->GetBlockHash().ToString()));
-    }
-    return from_coinbase(*block.vtx[0]);
-}
-
-Consensus::BlockSizeState CSpecialTxProcessor::GetBlockSizeState(const CBlockIndex* pindexPrev) const
+Consensus::BlockSizeState CSpecialTxProcessor::GetBlockSizeState(const CBlockIndex* pindexPrev, bool parent_commits) const
 {
     const Consensus::AdaptiveBlockSizeParams& params{m_consensus_params.adaptive_blocksize};
-    const std::optional<BlockSizeCommitment> parent{pindexPrev == nullptr ? std::nullopt : GetBlockSizeCommitment(pindexPrev)};
-    if (!parent) return Consensus::InitialBlockSizeState(params);
-    return Consensus::NextBlockSizeState(params, parent->state, parent->counted);
+    BlockSizeCommitment parent;
+    if (pindexPrev != nullptr && m_evodb.Read(std::make_pair(DB_BLOCK_SIZE_COMMITMENT, pindexPrev->GetBlockHash()), parent)) {
+        return Consensus::NextBlockSizeState(params, {parent.control, parent.buffer}, parent.counted);
+    }
+    if (parent_commits) {
+        throw EvoDbMissingStateError(
+            strprintf("block size commitment of block %s is missing", pindexPrev->GetBlockHash().ToString()));
+    }
+    return Consensus::InitialBlockSizeState(params);
 }
 
 std::optional<uint64_t> CSpecialTxProcessor::CheckBlockSize(const CBlock& block, gsl::not_null<const CBlockIndex*> pindex,
-                                                            bool fJustCheck, BlockValidationState& state) const
+                                                            bool parent_commits, BlockValidationState& state) const
 {
-    const Consensus::BlockSizeState expected{GetBlockSizeState(pindex->pprev)};
+    const Consensus::BlockSizeState expected{GetBlockSizeState(pindex->pprev, parent_commits)};
 
     const auto cbtx{block.vtx.empty() ? std::nullopt : DecodeCbTxPayload(*block.vtx[0])};
     if (!cbtx) {
@@ -183,10 +163,6 @@ std::optional<uint64_t> CSpecialTxProcessor::CheckBlockSize(const CBlock& block,
                       strprintf("size limits failed: limit %d", size_limit));
         return std::nullopt;
     }
-    if (!fJustCheck) {
-        LOCK(m_block_size_commitments_mutex);
-        m_block_size_commitments.insert(pindex->GetBlockHash(), BlockSizeCommitment{expected, cbtx->blockSizeCounted});
-    }
     return size_limit;
 }
 
@@ -194,6 +170,7 @@ bool CSpecialTxProcessor::SeedBaseCoinbase(const CBlockIndex* base, const CTrans
 {
     if (!Assume(base != nullptr) || !Assume(m_evodb.HasActiveTransaction())) return false;
     m_evodb.Write(std::make_pair(DB_BASE_COINBASE, base->GetBlockHash()), CMutableTransaction{coinbase});
+    WriteBlockSizeCommitment(m_evodb, base->GetBlockHash(), coinbase);
     return true;
 }
 
@@ -1228,6 +1205,10 @@ bool CSpecialTxProcessor::ProcessSpecialTxsInBlock(Chainstate& chainstate, const
         nTimeMnehf += nTime8 - nTime7;
         LogPrint(BCLog::BENCHMARK, "      - m_mnhfman->ProcessBlock: %.2fms [%.2fs]\n", Ticks<MillisecondsDouble>(nTime8 - nTime7),
                  Ticks<SecondsDouble>(nTimeMnehf));
+
+        if (!fJustCheck && rules.adaptive_blocksize && !block.vtx.empty()) {
+            WriteBlockSizeCommitment(m_evodb, pindex->GetBlockHash(), *block.vtx[0]);
+        }
     } catch (const EvoDbInconsistencyError& e) {
         // Local EvoDB inconsistency detected below (missing or mismatched
         // state): fail with M_ERROR so the block is not marked invalid.
@@ -1256,6 +1237,8 @@ bool CSpecialTxProcessor::UndoSpecialTxsInBlock(const Chainstate& chainstate, co
         if (!m_qblockman.UndoBlock(chainstate, block, pindex)) {
             return false;
         }
+
+        m_evodb.Erase(std::make_pair(DB_BLOCK_SIZE_COMMITMENT, pindex->GetBlockHash()));
     } catch (const std::exception& e) {
         LogError("CSpecialTxProcessor::%s -- FAILURE! %s\n", __func__, e.what());
         return false;

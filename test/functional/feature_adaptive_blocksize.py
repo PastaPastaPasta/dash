@@ -20,18 +20,18 @@ import re
 from test_framework.blocksize import AdaptiveBlockSize, block_from_template, pad_tx_to, split_sizes
 from test_framework.messages import (
     CBlockHeader,
+    CCbTx,
     CInv,
     COIN,
     CTxOut,
     MSG_BLOCK,
     from_hex,
-    hash256,
     msg_block,
     msg_getdata,
     msg_headers,
     msg_sendcmpct,
 )
-from test_framework.p2p import MAGIC_BYTES, P2PDataStore, P2PInterface
+from test_framework.p2p import P2PDataStore, P2PInterface
 from test_framework.script import CScript, OP_CHECKSIG
 from test_framework.test_framework import BitcoinTestFramework
 from test_framework.test_node import ErrorMatch
@@ -77,13 +77,6 @@ class CompactBlockPeer(P2PInterface):
         self.compact_blocks.add(message.header_and_shortids.header.rehash())
 
 
-class NoVerackPeer(P2PInterface):
-    """A peer that sends its version and never completes the handshake."""
-
-    def on_version(self, message):
-        pass
-
-
 class AdaptiveBlockSizeTest(BitcoinTestFramework):
     def add_options(self, parser):
         parser.add_argument("--previousdashd", dest="previous_dashd", default=os.getenv("PREVIOUS_DASHD"),
@@ -94,12 +87,14 @@ class AdaptiveBlockSizeTest(BitcoinTestFramework):
         self.num_nodes = 4
         self.extra_args = [ADAPTIVE_ARGS, ADAPTIVE_ARGS, ADAPTIVE_ARGS, COMMON_ARGS]
         self.rpc_timeout = 480
+        # Blocks and transactions of this size do not fit a command line
+        self.supports_cli = False
 
     def setup_network(self):
         binary = None
         self.have_previous = bool(self.options.previous_dashd)
         if self.have_previous:
-            binary = [self.options.bitcoind] * 3 + [self.options.previous_dashd]
+            binary = [self.options.bitcoind] * 3 + [os.path.abspath(self.options.previous_dashd)]
         self.add_nodes(self.num_nodes, self.extra_args, binary=binary)
         # Node 0 mines, node 1 follows it, node 2 joins late and node 3 is the previous build's
         self.start_node(0)
@@ -169,8 +164,11 @@ class AdaptiveBlockSizeTest(BitcoinTestFramework):
         return True
 
     def arrival_peers(self, node):
-        """A peer that sends node blocks, and one node announces blocks to as compact blocks."""
-        sender = node.add_p2p_connection(P2PInterface())
+        """A peer that sends node blocks, and one node announces blocks to as compact blocks.
+
+        A peer of the test that carries blocks of megabytes speaks the version 1 transport whatever
+        the nodes speak among themselves: the framework's version 2 transport is too slow for them."""
+        sender = node.add_p2p_connection(P2PInterface(), supports_v2_p2p=False)
         announced = node.add_p2p_connection(CompactBlockPeer())
         announced.send_and_ping(msg_sendcmpct(announce=True, version=1))
         return sender, announced
@@ -200,24 +198,20 @@ class AdaptiveBlockSizeTest(BitcoinTestFramework):
 
     def check_state(self, node, *, active=True):
         """node's view of the next block's limit equals the Python implementation's."""
-        info = node.getblocksizeinfo()
-        assert_equal(info["active"], active)
-        assert_equal(info["floor"], FLOOR)
-        assert_equal(info["ceiling"], CEILING)
-        assert_equal(info["maxmessagelength"], CEILING + 1024 * 1024)
-        if active:
-            assert_equal((info["control"], info["buffer"]), self.state)
-            assert_equal(info["sizelimit"], self.model.limit(self.state))
-            assert_equal(info["sigoplimit"], self.model.sigops_limit(self.state))
-            assert_equal(info["neutralsize"], (self.state[0] * 128 // 192) >> 8)
-        else:
-            assert "control" not in info
-            assert_equal(info["sizelimit"], FLOOR)
-            assert_equal(info["sigoplimit"], FLOOR // 50)
+        limit = node.getblockchaininfo()["blocksizelimit"]
         tmpl = node.getblocktemplate()
-        assert_equal(tmpl["sizelimit"], info["sizelimit"])
-        assert_equal(tmpl["sigoplimit"], info["sigoplimit"])
-        return info["sizelimit"]
+        assert_equal(tmpl["sizelimit"], limit)
+        cbtx = from_hex(CCbTx(), tmpl["coinbase_payload"])
+        if active:
+            assert_equal(cbtx.nVersion, 5)
+            assert_equal((cbtx.blockSizeControl, cbtx.blockSizeBuffer), self.state)
+            assert_equal(limit, self.model.limit(self.state))
+            assert_equal(tmpl["sigoplimit"], self.model.sigops_limit(self.state))
+        else:
+            assert_greater_than(5, cbtx.nVersion)
+            assert_equal(limit, FLOOR)
+            assert_equal(tmpl["sigoplimit"], FLOOR // 50)
+        return limit
 
     def advance(self, node, blockhash, *, own_counted=None):
         """Check the coinbase of an accepted block against the model and step the model.
@@ -293,23 +287,6 @@ class AdaptiveBlockSizeTest(BitcoinTestFramework):
                 p.peer_disconnect()
                 p.wait_for_disconnect()
 
-        self.log.info("Before the handshake a peer is held to the message limit of today; after it, to the chain's")
-        # A message of 3 MiB + 1 byte of a type the node does not know, which it reads and ignores.
-        # Sent as plain version 1 messages, whatever transport the test runs with.
-        payload = bytes(3 * 1024 * 1024 + 1)
-        oversized = MAGIC_BYTES[self.chain] + b"oversized".ljust(12, b"\x00") + len(payload).to_bytes(4, "little") + hash256(payload)[:4] + payload
-        early = node.add_p2p_connection(NoVerackPeer(), wait_for_verack=False, supports_v2_p2p=False)
-        early.wait_until(lambda: "version" in early.last_message)
-        with node.assert_debug_log(["Header error: Size too large (oversized, 3145729 bytes)"]):
-            early.send_raw_message(oversized[:24])
-            early.wait_for_disconnect()
-        late = node.add_p2p_connection(P2PInterface(), supports_v2_p2p=False)
-        late.send_raw_message(oversized)
-        late.sync_with_ping(timeout=120)
-        late.peer_disconnect()
-        late.wait_for_disconnect()
-        assert_equal(node.getblocksizeinfo()["maxmessagelength"], CEILING + 1024 * 1024)
-
         self.log.info("Before activation: a block that carries the state is refused")
         block, txs, _ = self.block_of_size(node, FLOOR + 1)
         assert_equal(node.submitblock(block.serialize().hex()), "bad-blk-length")
@@ -360,8 +337,8 @@ class AdaptiveBlockSizeTest(BitcoinTestFramework):
         self.advance(node, blockhash, own_counted=50000)
 
         self.log.info("Demand drives the limit to the ceiling; each block is relayed as a compact block")
-        fetcher = peer.add_p2p_connection(P2PInterface())
-        submitter = node.add_p2p_connection(P2PDataStore())
+        fetcher = peer.add_p2p_connection(P2PInterface(), supports_v2_p2p=False)
+        submitter = node.add_p2p_connection(P2PDataStore(), supports_v2_p2p=False)
         checked_rules = False
         while self.model.limit(self.state) < CEILING:
             limit = self.check_state(node)
@@ -517,8 +494,7 @@ class AdaptiveBlockSizeTest(BitcoinTestFramework):
 
     def check_whole_block_relay(self, node, peer, submitter, fetcher):
         limit = self.check_state(node)
-        self.log.info(f"A block of {limit} bytes, larger than the P2P message limit of today, arrives whole over P2P and is served whole")
-        assert_greater_than(limit, 3 * 1024 * 1024)
+        self.log.info(f"A block of {limit} bytes arrives whole over P2P and is served whole")
         block, txs, change = self.block_of_size(node, limit)
         submitter.send_blocks_and_test([block], node, success=True, timeout=120)
         self.pool.extend(change)

@@ -596,9 +596,7 @@ class AssetLocksTest(AssetLocksMixin, DashTestFramework):
         # The masternodes signal pqai as they signal v24, so the adaptive block size rules are in
         # force for the next block too
         assert softfork_active(node_wallet, 'pqai')
-        block_size_info = node.getblocksizeinfo()
-        assert_equal(block_size_info["active"], True)
-        assert_equal(block_size_info["sizelimit"], 2000000)
+        assert_equal(node.getblockchaininfo()["blocksizelimit"], 2000000)
         self.mempool_size = node_wallet.getmempoolinfo()['size']
         self.log.info(f'post-v24 height: {node.getblockcount()} credit: {self.get_credit_pool_balance()}')
 

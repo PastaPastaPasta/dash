@@ -4,8 +4,6 @@
 
 #include <consensus/blocksize.h>
 
-#include <serialize.h>
-
 #include <algorithm>
 #include <cassert>
 #include <limits>
@@ -15,8 +13,6 @@
 #endif
 
 namespace Consensus {
-
-static_assert(AdaptiveBlockSizeParams::MAX_CEILING_BYTES + 4'000'000 + 1'048'576 <= MAX_SIZE);
 
 namespace {
 

@@ -2219,8 +2219,6 @@ PeerManagerImpl::PeerManagerImpl(CConnman& connman, AddrMan& addrman, BanMan* ba
       m_clhandler{clhandler},
       m_opts{opts}
 {
-    m_connman.SetBlockSizeLimit(m_chainman.m_next_block_size_limit);
-
     // While Erlay support is incomplete, it must be enabled explicitly via -txreconciliation.
     // This argument can go away after Erlay support is complete.
     if (opts.reconcile_txs) {
@@ -2321,10 +2319,9 @@ void PeerManagerImpl::BlockDisconnected(const std::shared_ptr<const CBlock> &blo
  * to compatible peers.
  */
 void PeerManagerImpl::NewPoWValidBlock(const CBlockIndex *pindex, const std::shared_ptr<const CBlock>& pblock) {
-    // Such a block is announced by header and served whole
-    if (!FitsCompactBlock(pblock->vtx.size())) return;
-
-    auto pcmpctblock = std::make_shared<const CBlockHeaderAndShortTxIDs>(*pblock);
+    // A block that compact blocks cannot index is announced by header and served whole
+    const std::shared_ptr<const CBlockHeaderAndShortTxIDs> pcmpctblock{
+        FitsCompactBlock(pblock->vtx.size()) ? std::make_shared<const CBlockHeaderAndShortTxIDs>(*pblock) : nullptr};
 
     LOCK(cs_main);
 
@@ -2353,6 +2350,8 @@ void PeerManagerImpl::NewPoWValidBlock(const CBlockIndex *pindex, const std::sha
         m_most_recent_block_txs = std::move(most_recent_block_txs);
     }
 
+    if (!pcmpctblock) return;
+
     m_connman.ForEachNode([this, pindex, &lazy_ser, &hashBlock](CNode* pnode) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) {
         AssertLockHeld(::cs_main);
         // TODO: Avoid the repeated-serialization here
@@ -2380,7 +2379,6 @@ void PeerManagerImpl::NewPoWValidBlock(const CBlockIndex *pindex, const std::sha
 void PeerManagerImpl::UpdatedBlockTip(const CBlockIndex *pindexNew, const CBlockIndex *pindexFork, bool fInitialDownload)
 {
     SetBestBlock(pindexNew->nHeight, std::chrono::seconds{pindexNew->GetBlockTime()});
-    m_connman.SetBlockSizeLimit(m_chainman.m_next_block_size_limit);
 
     // Don't relay inventory during initial block download.
     if (fInitialDownload) return;
@@ -4331,9 +4329,6 @@ void PeerManagerImpl::ProcessMessage(CNode& pfrom, const std::string& msg_type, 
                        tx_relay->m_next_inv_send_time == 0s));
         }
 
-        // No block is asked of a peer before this point, so nothing it sends before needs more
-        // room than any message of today
-        pfrom.m_transport->SetMaxMessageLength(MaxProtocolMessageLength(m_chainparams.GetConsensus().MaxBlockSizeCeiling()));
         pfrom.fSuccessfullyConnected = true;
         return;
     }
@@ -6675,7 +6670,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
         {
             LOCK(peer->m_block_inv_mutex);
 
-            size_t reserve = INVENTORY_BROADCAST_MAX_PER_1MB_BLOCK * m_chainman.m_next_block_size_limit / 1000000;
+            size_t reserve = INVENTORY_BROADCAST_MAX_PER_1MB_BLOCK * MaxBlockSize() / 1000000;
             if (auto tx_relay = peer->GetTxRelay(); tx_relay != nullptr) {
                 LOCK(tx_relay->m_tx_inventory_mutex);
                 reserve = std::min<size_t>(tx_relay->m_tx_inventory_to_send.size(), reserve);
@@ -6789,7 +6784,7 @@ bool PeerManagerImpl::SendMessages(CNode* pto)
                 // No reason to drain out at many times the network's capacity,
                 // especially since we have many peers and some will draw much shorter delays.
                 unsigned int nRelayedTransactions = 0;
-                size_t broadcast_max{INVENTORY_BROADCAST_MAX_PER_1MB_BLOCK * m_chainman.m_next_block_size_limit / 1000000 + (tx_relay->m_tx_inventory_to_send.size()/1000)*5};
+                size_t broadcast_max{INVENTORY_BROADCAST_MAX_PER_1MB_BLOCK * MaxBlockSize() / 1000000 + (tx_relay->m_tx_inventory_to_send.size()/1000)*5};
                 broadcast_max = std::min<size_t>(INVENTORY_BROADCAST_MAX, broadcast_max);
 
                 while (!vInvTx.empty() && nRelayedTransactions < broadcast_max) {

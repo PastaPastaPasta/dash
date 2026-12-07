@@ -1205,10 +1205,6 @@ public:
      *  blocks, which a snapshot chainstate takes from the record it carries:
      *  kept apart, background validation never reuses a state derived from it. */
     mutable VersionBitsCache m_background_versionbitscache;
-    //! Size limit of the active chain's next block, for pacing without cs_main: at least
-    //! MAX_DIP0001_BLOCK_SIZE, its value from start-up until a block is connected. Not consensus.
-    std::atomic<uint64_t> m_next_block_size_limit{MAX_DIP0001_BLOCK_SIZE};
-
     VersionBitsCache& VersionBitsCacheFor(const CBlockIndex* pindexPrev) const
     {
         return m_ehf_router.BackgroundHolds(pindexPrev) ? m_background_versionbitscache : m_versionbitscache;
@@ -1399,9 +1395,12 @@ SpecialTxRules GetSpecialTxRules(const CBlockIndex* pindexPrev, const Chainstate
 
 /** Whether the adaptive block size rules are in force for the block after pindexPrev */
 bool AdaptiveBlockSizeInForce(const CBlockIndex* pindexPrev, const ChainstateManager& chainman);
+/** Whether the rules were in force for the block itself, whose coinbase then commits to its block
+ *  size state. False where this node cannot tell, which is below the base of a snapshot. */
+bool CommitsToBlockSize(const CBlockIndex* pindex, const ChainstateManager& chainman);
 /** The block size state the block after pindexPrev is mined under, or nullopt where the adaptive
- *  rules are not in force for it. Raises an evo::LocalStateError if pindexPrev's coinbase is
- *  needed and this node does not have it. */
+ *  rules are not in force for it. pindexPrev has to be a block on the chainstate's chain: the
+ *  commitment of one under the rules missing from its EvoDB is an EvoDbMissingStateError. */
 std::optional<Consensus::BlockSizeState> GetBlockSizeState(const CBlockIndex* pindexPrev, const Chainstate& chainstate);
 /** The largest serialized size the block after pindexPrev may have */
 uint64_t GetBlockSizeLimit(const CBlockIndex* pindexPrev, const Chainstate& chainstate);

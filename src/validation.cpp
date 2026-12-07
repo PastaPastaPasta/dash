@@ -2843,7 +2843,7 @@ bool Chainstate::ConnectBlock(const CBlock& block, BlockValidationState& state, 
 
     uint64_t max_block_sigops{MaxBlockSigOps(fDIP0001Active_context)};
     if (special_tx_rules.adaptive_blocksize) {
-        const auto size_limit{m_special_tx.CheckBlockSize(block, pindex, fJustCheck, state)};
+        const auto size_limit{m_special_tx.CheckBlockSize(block, pindex, CommitsToBlockSize(pindex->pprev, m_chainman), state)};
         if (!size_limit) {
             LogError("ConnectBlock(DASH): CheckBlockSize for block %s failed with %s\n",
                      pindex->GetBlockHash().ToString(), state.ToString());
@@ -3369,12 +3369,6 @@ void Chainstate::UpdateTip(const CBlockIndex* pindexNew)
             UpdateTipLog(coins_tip, pindexNew, params, m_evoDb, __func__, "[background validation] ", "");
         }
         return;
-    }
-
-    try {
-        m_chainman.m_next_block_size_limit = std::max<uint64_t>(GetBlockSizeLimit(pindexNew, *this), MAX_DIP0001_BLOCK_SIZE);
-    } catch (const evo::LocalStateError& e) {
-        LogPrintf("%s: block size limit after %s not updated: %s\n", __func__, pindexNew->GetBlockHash().ToString(), e.what());
     }
 
     // New best block
@@ -7300,10 +7294,21 @@ SpecialTxRules GetSpecialTxRules(const CBlockIndex* pindexPrev, const Chainstate
     };
 }
 
+bool CommitsToBlockSize(const CBlockIndex* pindex, const ChainstateManager& chainman)
+{
+    if (pindex == nullptr || pindex->pprev == nullptr) return false;
+    try {
+        return AdaptiveBlockSizeInForce(pindex->pprev, chainman);
+    } catch (const evo::LocalStateError&) {
+        // Below the base of a snapshot chainstate, which has the base's commitment from its snapshot
+        return false;
+    }
+}
+
 std::optional<Consensus::BlockSizeState> GetBlockSizeState(const CBlockIndex* pindexPrev, const Chainstate& chainstate)
 {
     if (!AdaptiveBlockSizeInForce(pindexPrev, chainstate.m_chainman)) return std::nullopt;
-    return chainstate.m_special_tx.GetBlockSizeState(pindexPrev);
+    return chainstate.m_special_tx.GetBlockSizeState(pindexPrev, CommitsToBlockSize(pindexPrev, chainstate.m_chainman));
 }
 
 uint64_t GetBlockSizeLimit(const CBlockIndex* pindexPrev, const Chainstate& chainstate)

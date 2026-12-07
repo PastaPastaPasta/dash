@@ -1334,7 +1334,7 @@ static uint32_t ReadRecordSizeField(AutoFile& filein)
     return size_field;
 }
 
-util::ZstdFileReader OpenRecordPayload(AutoFile& filein, uint64_t max_block_size)
+util::ZstdFileReader OpenRecordPayload(AutoFile& filein, size_t max_block_size)
 {
     const uint32_t size_field{ReadRecordSizeField(filein)};
     return {filein, size_field & BLOCK_RECORD_SIZE_MASK, (size_field & BLOCK_RECORD_COMPRESSED) != 0, max_block_size};
