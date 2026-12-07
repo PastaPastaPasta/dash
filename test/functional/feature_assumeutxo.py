@@ -105,9 +105,8 @@ class AssumeutxoTest(BitcoinTestFramework):
         self.log.info("  - snapshot file with mismatching network magic")
         invalid_magics = [
             # magic, name, real
-            [0xf9beb4d9, "main", True],
-            [0x0b110907, "test", True],
-            [0x0a03cf40, "signet", True],
+            [0xbf0c6bbd, "main", True],
+            [0xcee2caff, "test", True],
             [0x00000000, "", False],
             [0xffffffff, "", False],
         ]
@@ -138,14 +137,15 @@ class AssumeutxoTest(BitcoinTestFramework):
                 f.write(valid_snapshot_contents[:47])
                 f.write((valid_num_coins + off).to_bytes(8, "little"))
                 f.write(valid_snapshot_contents[47 + 8:])
-            # The evo section follows the coins, so one coin too many is read from it.
-            expected_error(log_msg=f"bad snapshot - coins left over after deserializing 298 coins" if off == -1 else f"after deserializing 299 coins")
+            # The evo section follows the coins, so one coin too many is read from it as a
+            # group of coins whose count exceeds the coins left.
+            expected_error(log_msg=f"bad snapshot - coins left over after deserializing 298 coins" if off == -1 else "[snapshot] mismatch in coins count in snapshot metadata and actual snapshot data")
 
         self.log.info("  - snapshot file with alternated but parsable UTXO data results in different hash")
         cases = [
             # (content, offset, wrong_hash, custom_message)
             [b"\xff" * 32, 0, "91dbd69333f61346aa0d711f37f4d1801a9932572c8671d1f2367ba3e62688d0", None],  # wrong outpoint hash
-            [(2).to_bytes(1, "little"), 32, None, "[snapshot] bad snapshot data after deserializing 1 coins"],  # wrong outpoint hash
+            [(2).to_bytes(1, "little"), 32, None, "[snapshot] bad snapshot format or truncated snapshot after deserializing 2 coins"],  # wrong outpoint hash
             [b"\x01", 33, "fd2cfc6c6acecf6f3e8d2cc22ed853defcc369dea35f02a3472beffa2a5945a9", None],  # wrong outpoint index
             [b"\x80", 34, "54fd967417d8142a618d0fb357f89d22d884275d6a8eebd686cf13c4fbefeaa0", None],  # wrong coin code VARINT
             [b"\x83", 34, "6f0c228f8ceae88a7bac7c1384897d67f8b6f9d55b12f9f2da50f0446c549986", None],  # another wrong coin code
