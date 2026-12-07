@@ -188,7 +188,6 @@ target_json_data_sources(test_bitcoin
   data/bip39_vectors.json
   data/pqattest_mldsa65_acvp.json
   data/pqmn_mldsa44_acvp.json
-  data/pqmn_mldsa87_acvp.json
   data/proposals_invalid.json
   data/proposals_valid.json
   data/trivially_invalid.json
