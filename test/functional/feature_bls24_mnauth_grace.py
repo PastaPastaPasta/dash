@@ -88,7 +88,9 @@ class Bls24MnauthGraceTest(NoClockJumpInFlight, DashTestFramework):
             return all(self.verified_by(mn) == everyone - {mn.proTxHash} for mn in self.mninfo)
         self.wait_until(meshed, timeout=60, sleep=1)
         self.wait_until(lambda: reconnected.proTxHash in self.verified_at(node))
-        self.bump_mocktime(1)
+        # The registrations are not locked: a block is signed once they are ten minutes old, which the restarted nodes
+        # count from the block's time
+        self.bump_mocktime(10 * 60 + 1)
         self.wait_for_chainlocked_block_all_nodes(self.generate(node, 1)[0], timeout=30)
 
         self.log.info("A payment is locked inside the grace")
