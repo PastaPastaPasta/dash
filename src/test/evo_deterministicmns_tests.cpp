@@ -5488,13 +5488,19 @@ BOOST_AUTO_TEST_CASE(platform_ban_reset_requires_successful_connection)
     setup.ProcessBlock({tx_reg});
     BOOST_REQUIRE(dmnman.GetListAtChainTip().HasMN(protx_hash));
 
+    const int ban_height = setup.Tip()->nHeight;
     PlatformBanMessage ban;
     ban.m_protx_hash = protx_hash;
-    ban.m_requested_height = setup.Tip()->nHeight;
+    ban.m_requested_height = ban_height;
     const auto ban_hash = ban.GetHash();
     const bool ban_set{metaman.SetPlatformBan(ban_hash, std::move(ban))};
     BOOST_REQUIRE(ban_set);
     const auto metadata_before = metaman.GetInfo(protx_hash);
+    const int expiry_height = ban_height + CMasternodeMetaInfo::PLATFORM_BAN_EXPIRY_BLOCKS;
+    BOOST_CHECK(metaman.IsPlatformBanned(protx_hash, expiry_height - 1));
+    BOOST_CHECK(metadata_before.ToJson(expiry_height - 1)["is_platform_banned"].get_bool());
+    BOOST_CHECK(!metaman.IsPlatformBanned(protx_hash, expiry_height));
+    BOOST_CHECK(!metadata_before.ToJson(expiry_height)["is_platform_banned"].get_bool());
 
     CProUpServTx pro_serv;
     pro_serv.nVersion = pro_reg.nVersion;
@@ -5529,7 +5535,7 @@ BOOST_AUTO_TEST_CASE(platform_ban_reset_requires_successful_connection)
     const auto tip_before = setup.Tip();
     chainman.ProcessNewBlock(std::make_shared<CBlock>(rejected), /*force_processing=*/true, nullptr);
     BOOST_CHECK(setup.Tip() == tip_before);
-    BOOST_CHECK(metaman.IsPlatformBanned(protx_hash));
+    BOOST_CHECK(metaman.IsPlatformBanned(protx_hash, setup.Tip()->nHeight));
     BOOST_CHECK_EQUAL(metaman.GetInfo(protx_hash).m_platform_ban_updated, metadata_before.m_platform_ban_updated);
     const auto rejected_index = WITH_LOCK(cs_main, return chainman.m_blockman.LookupBlockIndex(rejected.GetHash()));
     BOOST_REQUIRE(rejected_index);
@@ -5542,7 +5548,7 @@ BOOST_AUTO_TEST_CASE(platform_ban_reset_requires_successful_connection)
 
     BOOST_REQUIRE(chainman.ProcessNewBlock(std::make_shared<CBlock>(good), /*force_processing=*/true, nullptr));
     BOOST_CHECK(setup.Tip()->GetBlockHash() == good.GetHash());
-    BOOST_CHECK(!metaman.IsPlatformBanned(protx_hash));
+    BOOST_CHECK(!metaman.IsPlatformBanned(protx_hash, setup.Tip()->nHeight));
     BOOST_CHECK_EQUAL(metaman.GetInfo(protx_hash).m_platform_ban_updated, setup.Tip()->nHeight);
 }
 

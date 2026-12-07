@@ -366,7 +366,7 @@ void ActiveDKGSession::VerifyConnectionAndMinProtoVersions(CConnman& connman) co
             m->badConnection = true;
             logger.Batch("%s failed to connect to it too many times", m->dmn->proTxHash.ToString());
         }
-        if (m_mn_metaman.IsPlatformBanned(m->dmn->proTxHash)) {
+        if (m_mn_metaman.IsPlatformBanned(m->dmn->proTxHash, base_height)) {
             m->badConnection = true;
             logger.Batch("%s is Platform PoSe banned", m->dmn->proTxHash.ToString());
         }

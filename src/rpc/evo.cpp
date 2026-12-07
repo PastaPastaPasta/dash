@@ -1640,7 +1640,8 @@ static UniValue BuildDMNListEntry(const CWallet* const pwallet, const CDetermini
     }
 #endif
 
-    o.pushKV("metaInfo", mn_metaman.GetInfo(dmn.proTxHash).ToJson());
+    const int tip_height = WITH_LOCK(::cs_main, return chainman.ActiveChain().Height());
+    o.pushKV("metaInfo", mn_metaman.GetInfo(dmn.proTxHash).ToJson(tip_height));
 
     return o;
 }

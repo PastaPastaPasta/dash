@@ -42,6 +42,10 @@ public:
     int64_t lastOutboundAttempt{0};
     int64_t lastOutboundSuccess{0};
 
+    //! Number of blocks after m_platform_ban_updated until a Platform ban expires (~2 weeks at 576 blocks/day,
+    //! ~13-14 days after the signing Platform quorum retires on mainnet/testnet).
+    static constexpr int PLATFORM_BAN_EXPIRY_BLOCKS{14 * 576};
+
     //! bool flag is node currently under platform ban by p2p message
     bool m_platform_ban{false};
     //! height at which platform ban has been applied or removed
@@ -62,7 +66,7 @@ public:
                   obj.m_platform_ban_updated);
     }
 
-    UniValue ToJson() const;
+    UniValue ToJson(int height) const;
 
     // KEEP TRACK OF EACH GOVERNANCE ITEM IN CASE THIS NODE GOES OFFLINE, SO WE CAN RECALCULATE THEIR STATUS
     void AddGovernanceVote(const uint256& nGovernanceObjectHash);
@@ -70,6 +74,11 @@ public:
 
     void SetLastOutboundAttempt(int64_t t) { lastOutboundAttempt = t; ++outboundAttemptCount; }
     void SetLastOutboundSuccess(int64_t t) { lastOutboundSuccess = t; outboundAttemptCount = 0; }
+
+    bool IsPlatformBanned(int height) const
+    {
+        return m_platform_ban && int64_t{height} < int64_t{m_platform_ban_updated} + PLATFORM_BAN_EXPIRY_BLOCKS;
+    }
 
     bool SetPlatformBan(bool is_banned, int height)
     {
@@ -236,7 +245,7 @@ public:
     int64_t GetLastOutboundSuccess(const uint256& protx_hash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
     bool OutboundFailedTooManyTimes(const uint256& protx_hash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
 
-    bool IsPlatformBanned(const uint256& protx_hash) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
+    bool IsPlatformBanned(const uint256& protx_hash, int height) const EXCLUSIVE_LOCKS_REQUIRED(!cs);
     bool ResetPlatformBan(const uint256& protx_hash, int height) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     bool SetPlatformBan(const uint256& inv_hash, PlatformBanMessage&& msg) EXCLUSIVE_LOCKS_REQUIRED(!cs);
     void AddRefusedPlatformBan(const uint256& inv_hash) EXCLUSIVE_LOCKS_REQUIRED(!cs);

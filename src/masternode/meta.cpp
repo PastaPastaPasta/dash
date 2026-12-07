@@ -36,7 +36,7 @@ bool CMasternodeMetaMan::LoadCache(bool load_cache)
     return is_valid;
 }
 
-UniValue CMasternodeMetaInfo::ToJson() const
+UniValue CMasternodeMetaInfo::ToJson(int height) const
 {
     int64_t now = GetTime<std::chrono::seconds>().count();
 
@@ -48,7 +48,7 @@ UniValue CMasternodeMetaInfo::ToJson() const
     ret.pushKV("lastOutboundAttemptElapsed", now - lastOutboundAttempt);
     ret.pushKV("lastOutboundSuccess", lastOutboundSuccess);
     ret.pushKV("lastOutboundSuccessElapsed", now - lastOutboundSuccess);
-    ret.pushKV("is_platform_banned", m_platform_ban);
+    ret.pushKV("is_platform_banned", IsPlatformBanned(height));
     ret.pushKV("platform_ban_height_updated", m_platform_ban_updated);
 
     return ret;
@@ -172,10 +172,10 @@ bool CMasternodeMetaMan::OutboundFailedTooManyTimes(const uint256& protx_hash) c
     return GetMetaInfoOrDefault(protx_hash).outboundAttemptCount > MASTERNODE_MAX_FAILED_OUTBOUND_ATTEMPTS;
 }
 
-bool CMasternodeMetaMan::IsPlatformBanned(const uint256& protx_hash) const
+bool CMasternodeMetaMan::IsPlatformBanned(const uint256& protx_hash, int height) const
 {
     LOCK(cs);
-    return GetMetaInfoOrDefault(protx_hash).m_platform_ban;
+    return GetMetaInfoOrDefault(protx_hash).IsPlatformBanned(height);
 }
 
 bool CMasternodeMetaMan::ResetPlatformBan(const uint256& protx_hash, int height)
