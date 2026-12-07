@@ -66,6 +66,7 @@ class PQSigningProvider final : public SigningProvider
 {
     const PQScriptPubKeyMan& m_man;
     const bool m_with_secrets;
+    mutable std::map<pqsig::TypedPubKey, PQScriptPubKeyMan::SigningKey> m_signing_keys;
 
 public:
     PQSigningProvider(const PQScriptPubKeyMan& man, bool with_secrets) : m_man{man}, m_with_secrets{with_secrets} {}
@@ -80,7 +81,17 @@ public:
     }
     bool SignPQ(Span<const unsigned char> typed_pubkey, const uint256& sighash, std::vector<unsigned char>& sig) const override
     {
-        return m_with_secrets && m_man.SignPQ(typed_pubkey, sighash, sig);
+        if (!m_with_secrets) return false;
+        const pqsig::TypedPubKey typed{typed_pubkey.begin(), typed_pubkey.end()};
+        auto it = m_signing_keys.find(typed);
+        if (it == m_signing_keys.end()) {
+            auto key = m_man.DeriveSigningKey(typed);
+            if (!key) return false;
+            it = m_signing_keys.emplace(typed, std::move(*key)).first;
+        }
+        unsigned char random[16];
+        GetStrongRandBytes(random);
+        return pqsig::SignTyped(typed[0], it->second, /*shrincs_state=*/std::nullopt, random, sighash, sig);
     }
     size_t GetPQSignatureSize(Span<const unsigned char> typed_pubkey) const override { return m_man.SignatureSize(typed_pubkey); }
     bool GetPubKey(const CKeyID& keyid, CPubKey& pubkey) const override { return m_man.GetEcdsaPubKey(keyid, pubkey); }
@@ -643,18 +654,17 @@ size_t PQScriptPubKeyMan::SignatureSize(Span<const unsigned char> typed_pubkey) 
     return shrincs::SignatureSize(shrincs::SHAPE_UNBALANCED, PQ_WALLET_SHRINCS_DEPTH, /*state_ctr=*/std::nullopt);
 }
 
-bool PQScriptPubKeyMan::SignPQ(Span<const unsigned char> typed_pubkey, const uint256& sighash, std::vector<unsigned char>& sig) const
+std::optional<PQScriptPubKeyMan::SigningKey> PQScriptPubKeyMan::DeriveSigningKey(const pqsig::TypedPubKey& typed) const
 {
     LOCK(m_wallet_mutex);
-    const pqsig::TypedPubKey typed{typed_pubkey.begin(), typed_pubkey.end()};
     const auto it = m_typed_keys.find(typed);
-    if (it == m_typed_keys.end()) return false;
+    if (it == m_typed_keys.end()) return std::nullopt;
     const KeyId id{it->second};
     const uint8_t key_type{typed[0]};
 
     auto secret = DeriveSecret(id.first, id.second, key_type == pqsig::KEY_TYPE_SHRINCS ? ROLE_SHRINCS : ROLE_SLHDSA);
-    if (!secret) return false;
-    std::vector<unsigned char, secure_allocator<unsigned char>> seckey;
+    if (!secret) return std::nullopt;
+    SigningKey seckey;
     bool matches{false};
     if (key_type == pqsig::KEY_TYPE_SHRINCS) {
         shrincs::SecKey sk;
@@ -673,12 +683,9 @@ bool PQScriptPubKeyMan::SignPQ(Span<const unsigned char> typed_pubkey, const uin
     memory_cleanse(secret->data(), secret->size());
     if (!matches) {
         LogPrintf("PQScriptPubKeyMan: the wallet seed does not derive the key of %s address %u\n", FormatPQAddressType(id.first), id.second);
-        return false;
+        return std::nullopt;
     }
-
-    unsigned char random[16];
-    GetStrongRandBytes(random);
-    return pqsig::SignTyped(key_type, seckey, /*shrincs_state=*/std::nullopt, random, sighash, sig);
+    return seckey;
 }
 
 bool PQScriptPubKeyMan::GetEcdsaPubKey(const CKeyID& keyid, CPubKey& pubkey) const
