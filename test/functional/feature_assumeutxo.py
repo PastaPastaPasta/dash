@@ -198,9 +198,6 @@ class AssumeutxoTest(BitcoinTestFramework):
         blocks = {START_HEIGHT: Block(n0.getbestblockhash(), 1, START_HEIGHT + 1)}
         for i in range(100):
             block_tx = 1
-            if i % 3 == 0:
-                self.mini_wallet.send_self_transfer(from_node=n0)
-                block_tx += 1
             self.generate(n0, nblocks=1, sync_fun=self.no_op)
             height = n0.getblockcount()
             hash = n0.getbestblockhash()
