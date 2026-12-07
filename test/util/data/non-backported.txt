@@ -99,6 +99,7 @@ src/test/dip0020opcodes_tests.cpp
 src/test/dip14_tests.cpp
 src/test/dynamic_activation*.cpp
 src/test/evo*.cpp
+src/test/fuzz/blocksize.cpp
 src/test/fuzz/dkg_message_framing.cpp
 src/test/fuzz/mldsa.cpp
 src/test/fuzz/pqmn.cpp
