@@ -19,10 +19,12 @@ struct AdaptiveBlockSizeParams {
     static constexpr uint64_t ZETA_DENOMINATOR{128};
     //! A block may hold limit / SIGOPS_DIVISOR signature operations, as MaxBlockSigOps() has it
     static constexpr uint64_t SIGOPS_DIVISOR{50};
-    //! Largest ceiling a chain may configure, in bytes: a block at it, with the most witness data a
-    //! block may carry (4 MB) and the framing of its message, must fit one serialized object
+    //! Largest ceiling a chain may configure, in bytes: a block at it, with 4 MB of room for data a
+    //! later rule may carry outside the limit and the framing of its message, must fit one
+    //! serialized object
     static constexpr uint64_t MAX_CEILING_BYTES{16'000'000};
-    //! What a full block does not count: the miner stops this far short of the limit
+    //! Room a full block leaves below the limit in IsValid(): what block assembly keeps for the
+    //! header and the coinbase, and its margin below the limit
     static constexpr uint64_t FULL_BLOCK_MARGIN{2'000};
 
     //! Initial and lowest value of the control state
@@ -60,8 +62,8 @@ BlockSizeState InitialBlockSizeState(const AdaptiveBlockSizeParams& params);
 BlockSizeState NextBlockSizeState(const AdaptiveBlockSizeParams& params, const BlockSizeState& state,
                                   uint64_t counted_size);
 
-/** Whether a block can be mined under `state`: every state NextBlockSizeState() returns is, and it
- *  takes no other. */
+/** Whether `state` lies within the floors and the ceiling, as every state NextBlockSizeState()
+ *  returns does */
 constexpr bool IsBlockSizeStateInRange(const AdaptiveBlockSizeParams& params, const BlockSizeState& state)
 {
     return state.control >= params.control_floor && state.control <= params.ceiling - params.buffer_floor &&

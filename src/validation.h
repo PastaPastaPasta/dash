@@ -1205,8 +1205,8 @@ public:
      *  blocks, which a snapshot chainstate takes from the record it carries:
      *  kept apart, background validation never reuses a state derived from it. */
     mutable VersionBitsCache m_background_versionbitscache;
-    //! The size limit of the next block of the active chain, for those who scale by it without
-    //! holding cs_main. MAX_DIP0001_BLOCK_SIZE until the adaptive block size rules are in force.
+    //! Size limit of the active chain's next block, for pacing without cs_main: at least
+    //! MAX_DIP0001_BLOCK_SIZE, its value from start-up until a block is connected. Not consensus.
     std::atomic<uint64_t> m_next_block_size_limit{MAX_DIP0001_BLOCK_SIZE};
 
     VersionBitsCache& VersionBitsCacheFor(const CBlockIndex* pindexPrev) const

@@ -164,20 +164,18 @@ public:
      *  chainstate, inside its open EvoDB transaction. */
     bool SeedBaseCoinbase(const CBlockIndex* base, const CTransaction& coinbase);
 
-    /** The block size state the block after pindexPrev is mined under, or nullopt where the
-     *  adaptive rules are not in force for it. `rules` are those of that block. It follows
-     *  from pindexPrev's coinbase alone (the carried one at the base of a snapshot chainstate):
-     *  the initial state if that coinbase has none, which makes the block the first of the
-     *  rules. Raises BlockDataUnavailableError or BlockDataReadError if this node cannot read it. */
-    std::optional<Consensus::BlockSizeState> GetBlockSizeState(const CBlockIndex* pindexPrev,
-                                                               const SpecialTxRules& rules) const
+    /** The block size state the block after pindexPrev is mined under, for a block the adaptive
+     *  rules are in force for. It follows from pindexPrev's coinbase alone (the carried one at
+     *  the base of a snapshot chainstate): the initial state if that coinbase has none, which
+     *  makes the block the first of the rules. Raises BlockDataUnavailableError or
+     *  BlockDataReadError if this node cannot read it. */
+    Consensus::BlockSizeState GetBlockSizeState(const CBlockIndex* pindexPrev) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_block_size_commitments_mutex);
-    /** Check a block against the adaptive block size rules: the state and the counted size its
-     *  coinbase commits to, and its size. Returns the block's size limit, or nullopt where the
-     *  rules are not in force for it; on failure `state` is invalid. */
+    /** Check a block the adaptive rules are in force for against them: the state and the counted
+     *  size its coinbase commits to, and its size. Returns the block's size limit, or nullopt
+     *  with `state` invalid. */
     std::optional<uint64_t> CheckBlockSize(const CBlock& block, gsl::not_null<const CBlockIndex*> pindex,
-                                           const SpecialTxRules& rules, bool fJustCheck,
-                                           BlockValidationState& state) const
+                                           bool fJustCheck, BlockValidationState& state) const
         EXCLUSIVE_LOCKS_REQUIRED(!m_block_size_commitments_mutex);
 
     const Consensus::Params& ConsensusParams() const { return m_consensus_params; }

@@ -86,10 +86,8 @@ static const unsigned int MAX_PROTOCOL_MESSAGE_LENGTH = 3 * 1024 * 1024;
  *  block sent after a compact block carry. */
 static const unsigned int PROTOCOL_MESSAGE_MARGIN = 1024 * 1024;
 /** Maximum length of incoming protocol messages from a peer the handshake is complete with, on a
- *  chain whose blocks can be as large as max_block_total_size bytes, all of a block counted:
- *  MAX_PROTOCOL_MESSAGE_LENGTH unless a block of that size needs more room. It follows the largest
- *  size any rule of the chain allows and not the limit of the moment: a node whose message limit
- *  trails a valid block cannot receive the block that would raise it. */
+ *  chain whose blocks can be as large as max_block_total_size bytes. It follows the chain's ceiling
+ *  and not the limit of the moment, so that a node can always receive the block that raises it. */
 constexpr unsigned int MaxProtocolMessageLength(uint64_t max_block_total_size)
 {
     return std::max<uint64_t>(MAX_PROTOCOL_MESSAGE_LENGTH, std::min<uint64_t>(MAX_SIZE, max_block_total_size + PROTOCOL_MESSAGE_MARGIN));

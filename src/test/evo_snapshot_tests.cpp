@@ -2794,21 +2794,20 @@ BOOST_FIXTURE_TEST_CASE(base_coinbase_serves_the_block_size_state, BlockSizeSnap
                                                      Consensus::BlockSizeState{params.ceiling, params.buffer_floor},
                                                      Consensus::BlockSizeState{0, std::numeric_limits<uint64_t>::max()}}) {
         BOOST_CHECK(!Consensus::IsBlockSizeStateInRange(params, damaged));
-        BOOST_CHECK_THROW(seed(damaged)->special_tx->GetBlockSizeState(base, rules), BlockDataReadError);
+        BOOST_CHECK_THROW(seed(damaged)->special_tx->GetBlockSizeState(base), BlockDataReadError);
     }
     BOOST_CHECK(Consensus::IsBlockSizeStateInRange(params, carried));
     // So is a payload that cannot be read: it is not the payload of a block without a state.
-    BOOST_CHECK_THROW(seed(carried, /*readable=*/false)->special_tx->GetBlockSizeState(base, rules), BlockDataReadError);
+    BOOST_CHECK_THROW(seed(carried, /*readable=*/false)->special_tx->GetBlockSizeState(base), BlockDataReadError);
     // The limit of B + 1 follows from the carried coinbase alone.
-    const auto state{seeded->special_tx->GetBlockSizeState(base, rules)};
-    BOOST_REQUIRE(state.has_value());
-    BOOST_CHECK(*state == Consensus::NextBlockSizeState(params, carried, COUNTED));
-    BOOST_CHECK(*state != Consensus::InitialBlockSizeState(params));
+    const auto state{seeded->special_tx->GetBlockSizeState(base)};
+    BOOST_CHECK(state == Consensus::NextBlockSizeState(params, carried, COUNTED));
+    BOOST_CHECK(state != Consensus::InitialBlockSizeState(params));
     // Below the base nothing is carried, and without the body there is no state to be had:
     // unavailable, never the initial state.
-    BOOST_CHECK_THROW(seeded->special_tx->GetBlockSizeState(base->pprev, rules), BlockDataUnavailableError);
+    BOOST_CHECK_THROW(seeded->special_tx->GetBlockSizeState(base->pprev), BlockDataUnavailableError);
     auto& normal{m_node.chainman->ActiveEvo()};
-    BOOST_CHECK_THROW(normal.special_tx->GetBlockSizeState(base, rules), BlockDataUnavailableError);
+    BOOST_CHECK_THROW(normal.special_tx->GetBlockSizeState(base), BlockDataUnavailableError);
 
     // A block file that gives back a coinbase its header does not commit to is damage as well,
     // also when the state in it could be a state: an error of this node, never the fault of the
@@ -2832,14 +2831,13 @@ BOOST_FIXTURE_TEST_CASE(base_coinbase_serves_the_block_size_state, BlockSizeSnap
         BOOST_REQUIRE(!pos.IsNull());
         later->nFile = pos.nFile;
         later->nDataPos = pos.nPos;
-        BOOST_CHECK_THROW(seeded->special_tx->GetBlockSizeState(later, rules), BlockDataReadError);
+        BOOST_CHECK_THROW(seeded->special_tx->GetBlockSizeState(later), BlockDataReadError);
         later->nFile = original.nFile;
         later->nDataPos = original.nPos;
     }
-    const auto undamaged{seeded->special_tx->GetBlockSizeState(later, rules)};
-    BOOST_REQUIRE(undamaged.has_value());
-    BOOST_CHECK(*undamaged == Consensus::InitialBlockSizeState(params));
-    BOOST_CHECK(undamaged == normal.special_tx->GetBlockSizeState(later, rules));
+    const auto undamaged{seeded->special_tx->GetBlockSizeState(later)};
+    BOOST_CHECK(undamaged == Consensus::InitialBlockSizeState(params));
+    BOOST_CHECK(undamaged == normal.special_tx->GetBlockSizeState(later));
 }
 
 

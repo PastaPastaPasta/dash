@@ -47,11 +47,10 @@ bool AdaptiveBlockSizeParams::IsValid() const
     if (control_floor == 0 || buffer_floor == 0) return false;
     if (ceiling > (MAX_CEILING_BYTES << FRAC_BITS)) return false;
     if (ceiling < control_floor + buffer_floor) return false;
-    // A value whose smallest step rounds to nothing never moves. The buffer has to decay, and
-    // the control value has to rise from the floor under the largest block a miner builds: one
-    // that leaves room for a header and a coinbase.
+    // Every value must be able to move: the buffer has to decay at its floor, and a full block
+    // at the initial limit has to raise the control value. The ceiling is left aside: one at the
+    // floor is a limit that is meant not to move.
     if (theta_reciprocal > buffer_floor) return false;
-    // (Leaving the ceiling aside: one at the floor is a limit that is meant not to move.)
     AdaptiveBlockSizeParams unbounded{*this};
     unbounded.ceiling = MAX_CEILING_BYTES << FRAC_BITS;
     const BlockSizeState initial{InitialBlockSizeState(unbounded)};

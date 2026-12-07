@@ -23,9 +23,10 @@
 bool CheckCbTx(const CCbTx& cbTx, const CBlockIndex* pindexPrev, bool is_v24_active, bool is_adaptive_blocksize_active,
                TxValidationState& state)
 {
-    const CCbTx::Version first_unknown{CCbTx::BlockSizeFieldsExist() ? CCbTx::Version::UNKNOWN
-                                                                      : CCbTx::Version::BLOCK_SIZE_STATE};
-    if (cbTx.nVersion == CCbTx::Version::INVALID || cbTx.nVersion >= first_unknown) {
+    if (cbTx.nVersion == CCbTx::Version::INVALID || cbTx.nVersion >= CCbTx::Version::UNKNOWN) {
+        return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
+    }
+    if (is_adaptive_blocksize_active != cbTx.HasBlockSizeState()) {
         return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
     }
 
@@ -49,10 +50,6 @@ bool CheckCbTx(const CCbTx& cbTx, const CBlockIndex* pindexPrev, bool is_v24_act
         const bool requires_unlock_root{is_v24_active && isV20};
         if ((requires_unlock_root && cbTx.nVersion < CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS) ||
             (!requires_unlock_root && cbTx.nVersion >= CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS)) {
-            return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
-        }
-
-        if (is_adaptive_blocksize_active != (cbTx.nVersion >= CCbTx::Version::BLOCK_SIZE_STATE)) {
             return state.Invalid(TxValidationResult::TX_CONSENSUS, "bad-cbtx-version");
         }
     }
@@ -207,7 +204,7 @@ std::string CCbTx::ToString() const
     std::string str{strprintf("CCbTx(nVersion=%d, nHeight=%d, merkleRootMNList=%s, merkleRootQuorums=%s, bestCLHeightDiff=%d, bestCLSig=%s, creditPoolBalance=%d.%08d, merkleRootAssetUnlocks=%s",
         static_cast<uint16_t>(nVersion), nHeight, merkleRootMNList.ToString(), merkleRootQuorums.ToString(), bestCLHeightDiff, bestCLSignature.ToString(),
         creditPoolBalance / COIN, creditPoolBalance % COIN, merkleRootAssetUnlocks.ToString())};
-    if (nVersion >= Version::BLOCK_SIZE_STATE && BlockSizeFieldsExist()) {
+    if (HasBlockSizeState()) {
         str += strprintf(", blockSizeControl=%d, blockSizeBuffer=%d, blockSizeCounted=%d", blockSizeControl,
                          blockSizeBuffer, blockSizeCounted);
     }

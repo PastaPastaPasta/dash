@@ -143,10 +143,8 @@ std::optional<CSpecialTxProcessor::BlockSizeCommitment> CSpecialTxProcessor::Get
     return from_coinbase(*block.vtx[0]);
 }
 
-std::optional<Consensus::BlockSizeState> CSpecialTxProcessor::GetBlockSizeState(const CBlockIndex* pindexPrev,
-                                                                                const SpecialTxRules& rules) const
+Consensus::BlockSizeState CSpecialTxProcessor::GetBlockSizeState(const CBlockIndex* pindexPrev) const
 {
-    if (!rules.adaptive_blocksize) return std::nullopt;
     const Consensus::AdaptiveBlockSizeParams& params{m_consensus_params.adaptive_blocksize};
     const std::optional<BlockSizeCommitment> parent{pindexPrev == nullptr ? std::nullopt : GetBlockSizeCommitment(pindexPrev)};
     if (!parent) return Consensus::InitialBlockSizeState(params);
@@ -154,11 +152,9 @@ std::optional<Consensus::BlockSizeState> CSpecialTxProcessor::GetBlockSizeState(
 }
 
 std::optional<uint64_t> CSpecialTxProcessor::CheckBlockSize(const CBlock& block, gsl::not_null<const CBlockIndex*> pindex,
-                                                            const SpecialTxRules& rules, bool fJustCheck,
-                                                            BlockValidationState& state) const
+                                                            bool fJustCheck, BlockValidationState& state) const
 {
-    const auto expected{GetBlockSizeState(pindex->pprev, rules)};
-    if (!expected) return std::nullopt;
+    const Consensus::BlockSizeState expected{GetBlockSizeState(pindex->pprev)};
 
     const auto cbtx{block.vtx.empty() ? std::nullopt : DecodeCbTxPayload(*block.vtx[0])};
     if (!cbtx) {
@@ -169,10 +165,10 @@ std::optional<uint64_t> CSpecialTxProcessor::CheckBlockSize(const CBlock& block,
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-version");
         return std::nullopt;
     }
-    if (Consensus::BlockSizeState{cbtx->blockSizeControl, cbtx->blockSizeBuffer} != *expected) {
+    if (Consensus::BlockSizeState{cbtx->blockSizeControl, cbtx->blockSizeBuffer} != expected) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-cbtx-blocksize-state",
                       strprintf("control %d buffer %d, expected control %d buffer %d", cbtx->blockSizeControl,
-                                cbtx->blockSizeBuffer, expected->control, expected->buffer));
+                                cbtx->blockSizeBuffer, expected.control, expected.buffer));
         return std::nullopt;
     }
     const uint64_t counted{CalcBlockSizeCounted(block)};
@@ -181,7 +177,7 @@ std::optional<uint64_t> CSpecialTxProcessor::CheckBlockSize(const CBlock& block,
                       strprintf("counted %d, expected %d", cbtx->blockSizeCounted, counted));
         return std::nullopt;
     }
-    const uint64_t size_limit{Consensus::BlockSizeLimit(*expected)};
+    const uint64_t size_limit{Consensus::BlockSizeLimit(expected)};
     if (::GetSerializeSize(block) > size_limit) {
         state.Invalid(BlockValidationResult::BLOCK_CONSENSUS, "bad-blk-length",
                       strprintf("size limits failed: limit %d", size_limit));
@@ -189,7 +185,7 @@ std::optional<uint64_t> CSpecialTxProcessor::CheckBlockSize(const CBlock& block,
     }
     if (!fJustCheck) {
         LOCK(m_block_size_commitments_mutex);
-        m_block_size_commitments.insert(pindex->GetBlockHash(), BlockSizeCommitment{*expected, cbtx->blockSizeCounted});
+        m_block_size_commitments.insert(pindex->GetBlockHash(), BlockSizeCommitment{expected, cbtx->blockSizeCounted});
     }
     return size_limit;
 }

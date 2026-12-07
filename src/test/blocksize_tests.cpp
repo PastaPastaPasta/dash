@@ -8,6 +8,7 @@
 #include <consensus/blocksize.h>
 #include <consensus/consensus.h>
 #include <consensus/validation.h>
+#include <deploymentstatus.h>
 #include <evo/cbtx.h>
 #include <net.h>
 #include <protocol.h>
@@ -283,37 +284,46 @@ BOOST_AUTO_TEST_CASE(message_limit_before_and_after_the_handshake)
     BOOST_CHECK(!accepts(raised + 1, raised));
 }
 
-//! The rules come with DEPLOYMENT_PQAI. Where it cannot activate (mainnet and testnet), every
-//! bound is the constant it was; where it can (devnets and regtest), the bounds are the ceiling's.
-BOOST_AUTO_TEST_CASE(bounds_follow_whether_pqai_can_activate)
+//! The bounds that hold before a block's own limit is known follow the ceiling on every chain. Whether
+//! the rules are in force is the business of DEPLOYMENT_PQAI, which mainnet and testnet do not schedule.
+BOOST_AUTO_TEST_CASE(bounds_follow_the_ceiling_on_every_chain)
 {
     for (const ChainType chain : {ChainType::MAIN, ChainType::TESTNET, ChainType::REGTEST, ChainType::DEVNET}) {
         const auto chain_params{CreateChainParams(*m_node.args, chain)};
         const Consensus::Params& consensus{chain_params->GetConsensus()};
-        const bool dormant{chain == ChainType::MAIN || chain == ChainType::TESTNET};
-        BOOST_CHECK_EQUAL(consensus.vDeployments[Consensus::DEPLOYMENT_PQAI].nStartTime == Consensus::BIP9Deployment::NEVER_ACTIVE, dormant);
-        BOOST_CHECK_EQUAL(consensus.AdaptiveBlockSizeCanActivate(), !dormant);
-        BOOST_CHECK_EQUAL(consensus.MaxBlockSizeCeiling(), dormant ? MaxBlockSize() : 8'000'000U);
-        BOOST_CHECK_EQUAL(Consensus::BlockSigOpsLimit(consensus.MaxBlockSizeCeiling()), dormant ? MaxBlockSigOps() : 160'000U);
-        BOOST_CHECK_EQUAL(MaxProtocolMessageLength(consensus.MaxBlockSizeCeiling()), dormant ? MAX_PROTOCOL_MESSAGE_LENGTH : 9'048'576U);
+        const bool scheduled{chain == ChainType::REGTEST || chain == ChainType::DEVNET};
+        BOOST_CHECK_EQUAL(DeploymentEnabled(consensus, Consensus::DEPLOYMENT_PQAI), scheduled);
+        BOOST_CHECK_EQUAL(consensus.adaptive_blocksize.FloorBytes(), MaxBlockSize());
+        BOOST_CHECK_EQUAL(consensus.MaxBlockSizeCeiling(), 8'000'000U);
+        BOOST_CHECK_EQUAL(Consensus::BlockSigOpsLimit(consensus.MaxBlockSizeCeiling()), 160'000U);
+        BOOST_CHECK_EQUAL(MaxProtocolMessageLength(consensus.MaxBlockSizeCeiling()), 9'048'576U);
     }
-    BOOST_CHECK(!CCbTx::BlockSizeFieldsExist());
 
-    // A payload of version 5 is one of an unknown version: its known fields are read and what
-    // follows them is left over, as before the version existed
+    // A version 5 payload is read as one on every chain (this is mainnet), and is valid exactly
+    // when the rules are in force
     CCbTx cbtx;
     cbtx.nVersion = CCbTx::Version::BLOCK_SIZE_STATE;
     cbtx.blockSizeControl = 1;
     DataStream stream{};
     stream << cbtx;
-    cbtx.nVersion = CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS;
+    CCbTx version4{cbtx};
+    version4.nVersion = CCbTx::Version::MERKLE_ROOT_ASSETUNLOCKS;
     DataStream stream_v4{};
-    stream_v4 << cbtx;
-    BOOST_CHECK_EQUAL(stream.size(), stream_v4.size());
-    TxValidationState state;
-    cbtx.nVersion = CCbTx::Version::BLOCK_SIZE_STATE;
-    BOOST_CHECK(!CheckCbTx(cbtx, /*pindexPrev=*/nullptr, /*is_v24_active=*/true, /*is_adaptive_blocksize_active=*/false, state));
-    BOOST_CHECK_EQUAL(state.GetRejectReason(), "bad-cbtx-version");
+    stream_v4 << version4;
+    BOOST_CHECK_EQUAL(stream.size(), stream_v4.size() + 20);
+    CCbTx read;
+    stream >> read;
+    BOOST_CHECK(read.HasBlockSizeState());
+    BOOST_CHECK_EQUAL(read.blockSizeControl, 1U);
+
+    const auto check = [](const CCbTx& payload, bool in_force) {
+        TxValidationState state;
+        return CheckCbTx(payload, /*pindexPrev=*/nullptr, /*is_v24_active=*/true, in_force, state) ? std::string{} : state.GetRejectReason();
+    };
+    BOOST_CHECK_EQUAL(check(cbtx, /*in_force=*/false), "bad-cbtx-version");
+    BOOST_CHECK_EQUAL(check(cbtx, /*in_force=*/true), "");
+    BOOST_CHECK_EQUAL(check(version4, /*in_force=*/false), "");
+    BOOST_CHECK_EQUAL(check(version4, /*in_force=*/true), "bad-cbtx-version");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

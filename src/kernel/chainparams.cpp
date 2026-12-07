@@ -265,8 +265,6 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
-        // Masternodes sign the EHF signal of relay_fee from the start time on. The mempool's default minimum relay
-        // fee rises in the block that has the signal. What miners signal afterwards activates nothing.
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].bit = 15;
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nStartTime = 1797292800;     // Tuesday, December 15, 2026 0:00:00
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nTimeout = 1860451200;       // Friday, December 15, 2028 0:00:00
@@ -496,8 +494,6 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
-        // Masternodes sign the EHF signal of relay_fee from the start time on. The mempool's default minimum relay
-        // fee rises in the block that has the signal. What miners signal afterwards activates nothing.
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].bit = 15;
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nStartTime = 1796601600;     // Monday, December 7, 2026 0:00:00
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -700,8 +696,6 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;          // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
-        // Masternodes sign the EHF signal of relay_fee from the start time on. The mempool's default minimum relay
-        // fee rises in the block that has the signal. What miners signal afterwards activates nothing.
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].bit = 15;
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nStartTime = 1751328000;    // July 1, 2025
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
@@ -1016,10 +1010,8 @@ public:
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].nFalloffCoeff = 5;                 // this corresponds to 10 periods
         consensus.vDeployments[Consensus::DEPLOYMENT_EVO_SHARES].useEHF = true;
 
-        // Masternodes sign the EHF signal of relay_fee from the start time on. The mempool's default minimum relay
-        // fee rises in the block that has the signal. What miners signal afterwards activates nothing.
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].bit = 15;
-        consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE; // tests open the window with -vbparams
+        consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nStartTime = Consensus::BIP9Deployment::NEVER_ACTIVE;
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nTimeout = Consensus::BIP9Deployment::NO_TIMEOUT;
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nWindowSize = 250;
         consensus.vDeployments[Consensus::DEPLOYMENT_RELAY_FEE].nThresholdStart = 250 / 5 * 4;     // 80% of window size

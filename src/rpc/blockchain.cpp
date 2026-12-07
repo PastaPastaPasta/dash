@@ -1762,9 +1762,9 @@ static RPCHelpMan getblocksizeinfo()
                 {RPCResult::Type::NUM, "control", /*optional=*/true, "control state of the next block, in 1/256 byte (only if active)"},
                 {RPCResult::Type::NUM, "buffer", /*optional=*/true, "buffer state of the next block, in 1/256 byte (only if active)"},
                 {RPCResult::Type::NUM, "neutralsize", /*optional=*/true, "counted size, in bytes, below which the next block lowers the control state; a larger block raises it, by whole units only (only if active)"},
-                {RPCResult::Type::NUM, "floor", /*optional=*/true, "lowest size limit, in bytes (only where the rules can come into force)"},
-                {RPCResult::Type::NUM, "ceiling", /*optional=*/true, "highest size limit, in bytes (only where the rules can come into force)"},
-                {RPCResult::Type::NUM, "maxmessagelength", "largest P2P message this node accepts, in bytes"},
+                {RPCResult::Type::NUM, "floor", "lowest size limit under the adaptive rules, in bytes"},
+                {RPCResult::Type::NUM, "ceiling", "highest size limit under the adaptive rules, in bytes"},
+                {RPCResult::Type::NUM, "maxmessagelength", "largest P2P message this node accepts from a peer the handshake is complete with, in bytes"},
             }
         },
         RPCExamples{ HelpExampleCli("getblocksizeinfo", "") + HelpExampleRpc("getblocksizeinfo", "") },
@@ -1813,10 +1813,8 @@ static RPCHelpMan getblocksizeinfo()
                 result.pushKV("buffer", state->buffer);
                 result.pushKV("neutralsize", Consensus::NeutralBlockSize(consensus.adaptive_blocksize, *state));
             }
-            if (consensus.AdaptiveBlockSizeCanActivate()) {
-                result.pushKV("floor", consensus.adaptive_blocksize.FloorBytes());
-                result.pushKV("ceiling", consensus.adaptive_blocksize.CeilingBytes());
-            }
+            result.pushKV("floor", consensus.adaptive_blocksize.FloorBytes());
+            result.pushKV("ceiling", consensus.adaptive_blocksize.CeilingBytes());
             result.pushKV("maxmessagelength", MaxProtocolMessageLength(consensus.MaxBlockSizeCeiling()));
             return result;
         },
