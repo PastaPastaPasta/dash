@@ -134,9 +134,10 @@ class PqmnInstantSendTest(NoClockJumpInFlight, DashTestFramework):
             self.deprioritise(txid)
         late_lock = node.getislocks([pays[late_mn][1]])[0]
         # node 1 keeps the locks and loses the payments: what follows holds for a node that has a
-        # lock without its transaction as for those that drop the lock with the transaction
+        # lock without its transaction as for those that drop the lock with the transaction. Its
+        # wallet, the merchant's, would put them back at start-up, while the node is still importing.
         keeper = self.nodes[1]
-        self.restart_node(1, extra_args=self.extra_args[1] + ["-persistmempool=0"])
+        self.restart_node(1, extra_args=self.extra_args[1] + ["-persistmempool=0", "-walletbroadcast=0"])
         keeper.setmocktime(self.mocktime)
         self.connect_nodes(1, 0)
         self.sync_blocks([node, keeper])
@@ -169,8 +170,9 @@ class PqmnInstantSendTest(NoClockJumpInFlight, DashTestFramework):
         assert txid_of(to_address) in lone.getblock(conflicting_block)["tx"]
         assert_equal(node.submitblock(lone.getblock(conflicting_block, 0)), "conflict-tx-lock")
         for n in others:
-            # (the others may have it already, relayed before it was checked, and refused it)
-            assert n.submitblock(lone.getblock(conflicting_block, 0)) in ("conflict-tx-lock", "duplicate-invalid")
+            # (the others may have it already, relayed before it was checked, and refused it; or
+            # receive it relayed while it is submitted here, whose "duplicate" then is the answer)
+            assert n.submitblock(lone.getblock(conflicting_block, 0)) in ("conflict-tx-lock", "duplicate-invalid", "duplicate")
             assert {"hash": conflicting_block, "status": "invalid"}.items() <= next(
                 tip for tip in n.getchaintips() if tip["hash"] == conflicting_block).items()
         self.reconnect_isolated_node(2, 0)

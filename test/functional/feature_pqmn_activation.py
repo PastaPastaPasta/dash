@@ -88,7 +88,8 @@ class PqmnActivationTest(NoClockJumpInFlight, DashTestFramework):
         assert_equal(node.getblockcount(), ACTIVATION_HEIGHT - 2)
         assert bootstrap not in node.getrawmempool()
         assert "pq" not in early.state(node)
-        assert_raises_rpc_error(-26, "bad-txns-payload-oversize", node.sendrawtransaction, raw_bootstrap)
+        # (type 19 is unknown before the activation)
+        assert_raises_rpc_error(-26, "bad-txns-type", node.sendrawtransaction, raw_bootstrap)
         node.reconsiderblock(before_activation)
         assert_equal(node.getblockcount(), ACTIVATION_HEIGHT)
         assert_equal(early.state(node)["pq"]["ownerKeyId"], owner_key.key_id_hex)
@@ -108,6 +109,9 @@ class PqmnActivationTest(NoClockJumpInFlight, DashTestFramework):
         self.mine_to(SELECTION_HEIGHT - 1)
         assert_rejected(node, registration_with_keys(node, bank, []), "bad-protx-pq-keys-required")
         assert_rejected(node, registration_with_keys(node, bank, [owner_key, voting_key]), "bad-protx-pq-keys-required")
+        reused = PqKey(node, ROLE_OPERATOR)
+        assert_rejected(node, registration_with_keys(node, bank, [PqKey(node, ROLE_OWNER, reused.seed), voting_key, reused]),
+                        "bad-protx-pq-key-reuse")
 
         self.log.info("From the selection height a masternode without every key is valid, and is not selected for new quorums: "
                       "the simplified list has it as not valid")

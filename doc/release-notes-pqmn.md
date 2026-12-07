@@ -8,7 +8,7 @@ activates by the masternodes' EHF signal; regtest tests schedule it with `-vbpar
 
 Once active:
 
-- A masternode can have a lattice owner key (ML-DSA-87), voting key (ML-DSA-44) and operator
+- A masternode can have a lattice owner key (ML-DSA-65), voting key (ML-DSA-44) and operator
   key (ML-DSA-65), registered with the new transaction `ProUpPqTx` (type 19) or with the
   registration itself. From the block that gives a masternode a lattice owner key, its ECDSA
   owner key signs nothing for it. The operator signs with its BLS key and its lattice key.
@@ -44,6 +44,9 @@ Once active:
   give a masternode a key that another masternode of the list has is invalid
   (`bad-protx-dup-key`). An operator of several masternodes makes a key for each, and a
   collateral that moves into a new registration gets a new operator key.
+- A masternode's owner and operator lattice keys are different keys: a registration or a
+  `ProUpPqTx` that would leave one key as both is invalid (`bad-protx-pq-key-reuse`). Make the
+  owner key and the operator key from different seeds.
 - Governance votes and triggers of a masternode with lattice keys carry lattice signatures, as
   does `mnauth` (`-masternodepqkey` gives a masternode its operator's lattice key).
 
