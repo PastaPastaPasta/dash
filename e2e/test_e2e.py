@@ -217,7 +217,7 @@ def masternode_pages(x, state):
     for mn in listed:
         s = mn["state"]
         page = x.text(f"/masternode/{mn['proTxHash']}")
-        has("masternode", page, mn["proTxHash"], "ML-DSA-87", "ML-DSA-44", "ML-DSA-65", s["pq"]["ownerKeyId"][:16], s["pq"]["votingKeyId"][:16],
+        has("masternode", page, mn["proTxHash"], "ML-DSA-65", "ML-DSA-44", "ML-DSA-65", s["pq"]["ownerKeyId"][:16], s["pq"]["votingKeyId"][:16],
             s["pq"]["operatorKeyId"][:16], s["pq"]["withdrawalAddress"], s["pubKeyOperator"][:16], s["pubKeyOperatorBls24"][:16],
             f"{len(s['pubKeyOperatorBls24']) // 2} bytes", s["attestationKeys"][0]["keyId"][:16], f"block {n(s['attestationKeys'][0]['registeredHeight'])}",
             mn["collateralAddress"], *payout_texts(s), "Valid")

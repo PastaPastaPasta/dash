@@ -3,7 +3,7 @@
 A block explorer and faucet for the experimental post-quantum Dash devnet. It talks only to
 `dashd`'s JSON-RPC and keeps its own index, so it shows what other explorers cannot parse yet:
 
-- post-quantum addresses (`tds1z…` on a devnet) with balance, unspent outputs and history;
+- post-quantum addresses (`tdash1x…` on a devnet) with balance, unspent outputs and history;
 - post-quantum spends: the key type of the script that signed, signature and witness sizes,
   the size with and without the witness;
 - special transactions with their payload as the node decodes it, including the new types 13

@@ -8,11 +8,11 @@ from .html import H, Markup, join
 
 HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 PAGE = 25
-LATTICE_ROLES = (("owner", "ownerKeyId", "ML-DSA-87"), ("voting", "votingKeyId", "ML-DSA-44"), ("operator", "operatorKeyId", "ML-DSA-65"))
+LATTICE_ROLES = (("owner", "ownerKeyId", "ML-DSA-65"), ("voting", "votingKeyId", "ML-DSA-44"), ("operator", "operatorKeyId", "ML-DSA-65"))
 
 FEATURES = (
     ("Post-quantum addresses",
-     "Bech32m addresses that begin with tds1z on a devnet pay to a new kind of output. Such an output commits to a "
+     "Bech32m addresses that begin with tdash1x on a devnet pay to a new kind of output. Such an output commits to a "
      "tree of scripts whose keys are SHRINCS, SLH-DSA or ML-DSA-44, alone or together with a secp256k1 key."),
     ("Witness section",
      "A post-quantum output is spent through a witness that carries the signatures. A transaction page shows the "

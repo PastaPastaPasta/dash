@@ -88,7 +88,7 @@ class EnforcedStageTest(TapeCase):
             self.has(self.page(f"/masternode/{mn['proTxHash']}"), mn["proTxHash"], "Valid",
                      f"BLS12-381 BLS12-381 {state['pubKeyOperator'][:16]}", f"BLS24-509 BLS24-509 {state['pubKeyOperatorBls24'][:16]}",
                      f"{len(state['pubKeyOperatorBls24']) // 2} bytes",
-                     f"Owner key ML-DSA-87 key id {state['pq']['ownerKeyId'][:16]}", f"Voting key ML-DSA-44 key id {state['pq']['votingKeyId'][:16]}",
+                     f"Owner key ML-DSA-65 key id {state['pq']['ownerKeyId'][:16]}", f"Voting key ML-DSA-44 key id {state['pq']['votingKeyId'][:16]}",
                      f"Operator key ML-DSA-65 key id {state['pq']['operatorKeyId'][:16]}", f"Withdrawal address {state['pq']['withdrawalAddress']}",
                      f"Scheme ML-DSA-65 Key id {state['attestationKeys'][0]['keyId'][:16]}",
                      f"Registered at block {state['attestationKeys'][0]['registeredHeight']:,}", f"Collateral address {mn['collateralAddress']}",

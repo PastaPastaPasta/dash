@@ -141,7 +141,7 @@ def faucet_page(ctx, error=None, value="", sent=None):
     form = H.form(
         H.label("Address", for_="address"),
         H.input(type="text", name="address", id="address", value=value, required=True, maxlength="120", autocomplete="off",
-                autocapitalize="none", spellcheck="false", placeholder="tds1z… or a legacy address", cls="mono"),
+                autocapitalize="none", spellcheck="false", placeholder="tdash1x… or a legacy address", cls="mono"),
         H.input(type="hidden", name="token", value=app.form_token(client_key(ctx.client_ip))),
         H.div(message, cls="form-message-slot"),
         H.button(f"Send {ui.amount_text(app.faucet.amount_sat)} {cfg.unit}", type="submit", cls="button primary", disabled=empty or out),
