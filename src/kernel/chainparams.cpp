@@ -337,8 +337,6 @@ public:
 
         // DIP-18 Dash Platform address HRP (bech32m)
         bech32_platform_hrp = "dash";
-        // BIP 350 address HRP of Dash Core outputs (bech32m)
-        bech32_hrp = "ds";
 
         // Dash BIP44 coin type is '5'
         nExtCoinType = 5;
@@ -576,8 +574,6 @@ public:
 
         // DIP-18 Dash Platform address HRP (bech32m)
         bech32_platform_hrp = "tdash";
-        // BIP 350 address HRP of Dash Core outputs (bech32m)
-        bech32_hrp = "tds";
 
         // Testnet Dash BIP44 coin type is '1' (All coin's testnet default)
         nExtCoinType = 1;
@@ -795,8 +791,6 @@ public:
 
         // DIP-18 Dash Platform address HRP (bech32m)
         bech32_platform_hrp = "tdash";
-        // BIP 350 address HRP of Dash Core outputs (bech32m): devnets share testnet's
-        bech32_hrp = "tds";
 
         // Testnet Dash BIP44 coin type is '1' (All coin's testnet default)
         nExtCoinType = 1;
@@ -1174,8 +1168,6 @@ public:
 
         // DIP-18 Dash Platform address HRP (bech32m)
         bech32_platform_hrp = "tdash";
-        // BIP 350 address HRP of Dash Core outputs (bech32m)
-        bech32_hrp = "dsrt";
 
         // Regtest Dash BIP44 coin type is '1' (All coin's testnet default)
         nExtCoinType = 1;
