@@ -3440,6 +3440,23 @@ void Chainstate::ForgetObsoleteEvoStalls()
                   [&](const auto& entry) EXCLUSIVE_LOCKS_REQUIRED(::cs_main) { return !FindEvoStall(entry.first); });
 }
 
+/** CHAIN and SCRIPTS validity imply every ancestor back to genesis, or to the
+ *  base of a snapshot in use, is as valid. A snapshot chainstate gives them to
+ *  blocks above a base nothing else validated; without that snapshot such a
+ *  block keeps only what it checked by itself. Returns whether it lowered the
+ *  block, which the caller then marks dirty. */
+static bool LowerUnbackedValidity(CBlockIndex& index, const CBlockIndex* snapshot_base)
+    EXCLUSIVE_LOCKS_REQUIRED(::cs_main)
+{
+    const CBlockIndex* prev{index.pprev};
+    if (!prev || !prev->pprev || prev == snapshot_base) return false;
+    const uint32_t level{index.nStatus & BLOCK_VALID_MASK};
+    const uint32_t prev_level{prev->nStatus & BLOCK_VALID_MASK};
+    if (level <= BLOCK_VALID_TRANSACTIONS || level <= prev_level) return false;
+    index.nStatus = (index.nStatus & ~BLOCK_VALID_MASK) | std::max<uint32_t>(prev_level, BLOCK_VALID_TRANSACTIONS);
+    return true;
+}
+
 bool Chainstate::RefuseStalledBlock(const CBlockIndex* pindex, BlockValidationState& state) const
 {
     AssertLockHeld(::cs_main);
@@ -5784,18 +5801,25 @@ bool ChainstateManager::LoadBlockIndex()
             RouteEHFSignals(m_ibd_chainstate.get(), m_snapshot_chainstate.get());
         }
 
+        const CBlockIndex* snapshot_base{GetSnapshotBaseBlock()};
+
         std::vector<CBlockIndex*> vSortedByHeight{m_blockman.GetAllBlockIndices()};
         std::sort(vSortedByHeight.begin(), vSortedByHeight.end(),
                   CBlockIndexHeightOnlyComparator());
 
+        int lowered{0};
         for (CBlockIndex* pindex : vSortedByHeight) {
             if (m_interrupt) return false;
+            if (LowerUnbackedValidity(*pindex, snapshot_base)) {
+                m_blockman.m_dirty_blockindex.insert(pindex);
+                ++lowered;
+            }
             // If we have an assumeutxo-based chainstate, then the snapshot
             // block will be a candidate for the tip, but it may not be
             // VALID_TRANSACTIONS (eg if we haven't yet downloaded the block),
             // so we special-case the snapshot block as a potential candidate
             // here.
-            if (pindex == GetSnapshotBaseBlock() ||
+            if (pindex == snapshot_base ||
                     (pindex->IsValid(BLOCK_VALID_TRANSACTIONS) &&
                      (pindex->HaveNumChainTxs() || pindex->pprev == nullptr))) {
 
@@ -5808,6 +5832,9 @@ bool ChainstateManager::LoadBlockIndex()
             }
             if (pindex->IsValid(BLOCK_VALID_TREE) && (m_best_header == nullptr || CBlockIndexWorkComparator()(m_best_header, pindex)))
                 m_best_header = pindex;
+        }
+        if (lowered) {
+            LogPrintf("%d blocks without validated ancestors are no longer treated as validated\n", lowered);
         }
 
         needs_init = m_blockman.m_block_index.empty();
@@ -6796,6 +6823,12 @@ bool ChainstateManager::ActivateSnapshot(
         }
     }
 
+    // Only a snapshot that is switched to gives its base the pinned
+    // transaction count: a refused one leaves the shared block index alone.
+    CBlockIndex* const base{Assert(m_blockman.LookupBlockIndex(base_blockhash))};
+    base->nChainTx = Assert(GetParams().AssumeutxoForBlockhash(base_blockhash))->nChainTx;
+    m_blockman.m_dirty_blockindex.insert(base);
+
     assert(!m_snapshot_chainstate);
     m_snapshot_chainstate.swap(snapshot_chainstate);
     const bool chaintip_loaded = m_snapshot_chainstate->LoadChainTip();
@@ -7167,7 +7200,6 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
         }
     }
 
-    // Fake various pieces of CBlockIndex state:
     CBlockIndex* index = nullptr;
 
     // Don't make any modifications to the genesis block since it shouldn't be
@@ -7177,7 +7209,6 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
 
     for (int i = AFTER_GENESIS_START; i <= snapshot_chainstate.m_chain.Height(); ++i) {
         index = snapshot_chainstate.m_chain[i];
-
 
         m_blockman.m_dirty_blockindex.insert(index);
         // Changes to the block index will be flushed to disk after this call
@@ -7189,7 +7220,6 @@ bool ChainstateManager::PopulateAndValidateSnapshot(
 
     assert(index);
     assert(index == snapshot_start_block);
-    index->nChainTx = au_data.nChainTx;
     snapshot_chainstate.setBlockIndexCandidates.insert(snapshot_start_block);
 
     LogPrintf("[snapshot] validated snapshot (%.2f MB)\n",
