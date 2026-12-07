@@ -128,7 +128,7 @@ class AssumeutxoTest(BitcoinTestFramework):
 
     def test_headers_not_synced(self, valid_snapshot_path):
         for node in self.nodes[1:]:
-            assert_raises_rpc_error(-32603, "The base block header (3bb7ce5eba0be48939b7a521ac1ba9316afee2c7bada3a0cca24188e6d7d96c0) must appear in the headers chain. Make sure all headers are syncing, and call this RPC again.",
+            assert_raises_rpc_error(-32603, "The base block header (64ce3ab60754c7974ea472221fa9c7a04f2d193ba480d1ef61b5d12216b14760) must appear in the headers chain. Make sure all headers are syncing, and call this RPC again.",
                                     node.loadtxoutset,
                                     valid_snapshot_path)
 
