@@ -228,6 +228,7 @@ add_library(bitcoin_common STATIC EXCLUDE_FROM_ALL
   key_io.cpp
   llmq/core_write.cpp
   merkleblock.cpp
+  mldsa/mldsa65.cpp
   net_permissions.cpp
   net_types.cpp
   netaddress.cpp
@@ -257,6 +258,7 @@ target_link_libraries(bitcoin_common
     bitcoin_util
     univalue
     blst
+    mldsa65
     secp256k1
     $<TARGET_NAME_IF_EXISTS:Boost::headers>
     $<TARGET_NAME_IF_EXISTS:USDT::headers>
