@@ -162,6 +162,9 @@ class Field:
     def one(self):
         return 1 if self.base is None else (self.base.one(), self.base.zero())
 
+    def lift(self, n):
+        return n % P if self.base is None else (self.base.lift(n), self.base.zero())
+
     def add(self, a, b):
         if self.base is None:
             return (a + b) % P
@@ -243,7 +246,9 @@ class Curve:
 E1 = Curve(FP, B)
 
 # The generator of G1 and, on the twist y^2 = x^3 + b', the generator of G2. No standard fixes
-# generators for this curve. These are the ones RELIC ships for B24_P509.
+# generators for this curve. Each is given by value and is what one rule gives (generator_by_rule
+# below): the cofactor times the point of the least positive integer abscissa that the cofactor
+# does not take to the point at infinity, with the larger ordinate.
 G1_GENERATOR = (
     0x118F08CEC4C82DCAA9C240B50EC60AAFF53DA181ABB24F4F1BB96C09C696DA1FFB1794746CF9A0582E5ED2ECB5689C3D57A6140EE29D099619C455279C82E2D3,
     0x86B48A4539E514DBD0754CFE03DDD7A76F9B894AF4F84F523D34D14880E62B69E0BF48700BE85CF53E15BA009DF292E06F4512EB44EB6D3C8BE9388E23BED96,
@@ -253,14 +258,14 @@ TWIST_B = ((0, 0), (
     0xAAAAB7FFF9CE54DFE76F95A7CE0767B65C56424AE8C3F4619750081F008485DB13742DFBE0C507867E5AE3038DD69E97731DE83B746C980509E88C6DC5FE955,
 ))
 G2_GENERATOR = (
-    ((0x0927879267500F31E123685DFE56521992D6D0EEDE96F7EFA385466503C9AC6BB88BA1FA43B53E8B98E9E7834FEB83E1854EF3DC869FC9D41939FF7A1A3B90BB,
-      0x11382FDD19D128C8C8C5CEE368EF3897D40035D21BC430B57262479DC3EA06277C7680ACE462DC3780E9140845D431E550106F15748785D7796A1063CFF2CA7F),
-     (0x122DBC587BBF831B166C137A1D87A5B3236F3A14022BBF90CA7ED890D3FD516E5B5196C7CBB4D77F10CEB26E17A6C9B6BB259BDB5DCCF3A5C4BD8CDA65154E75,
-      0x0EFF036115647BC93867F07AF4B118021E1A6F14B13133571643B1066E1528811644E97E22CC6B9DA44B6BBA7D573230E4744D30AA22DD5C826606F4770590B2)),
-    ((0x083EEC575FAACA96314A20B6F0304968DDB92C3E2547797B366A74C633C9D35BC52CA825CB1F026E5EA2F022DB7D391CF0EEEBDE10BE091BB957691D86FCF59C,
-      0x0E2D3654331C73F199D85B944ABA15483C7AF9777AA75EB71883281CCB50B06C87CDB93717BE728509DBC323191747996D4373E80C9A86E84BD094D3F07A6222),
-     (0x02524E0F4325868A6DDCA6AD2BBAB86DE591215578610D034C30474ED2EF75C8A24B6C1FA06796BFF421FFBB99039AC007977B29C657836FE0560A5377FFBF9F,
-      0x0EA98163611E033550F5221EECC454CB6AD046BD547C25D4B75ADA44137C794B8A9B2F2D908C573EA3568FC3467C28960FAB660E49DF297363F3DCA0C7E1D77B)),
+    ((0x123CC561D1499DAE80798048D9F46FDBFCBCD51C4508D60A0C46179BCBFF78F80D597747C6B5B97953E9D62586992E2C2A1FC5462C47AE295C72638E85273F8F,
+      0x0F97C7E528532CF37F3B8A21FDC07F53F2260D16BB6FA7AECFBCE145377167600553784FE96252EFECBB3720D2F07BC6F33DFD5AA25DBFFD4510405463FFC9F3),
+     (0x03DE8A4C14160D408A6BEA37BA5D3444ACD95078ECA5A76CA38EFAF845F4138540B701BB015B5A69CE63D0C815B94D4A566E0860E776B2910BE8FC05926FD0F6,
+      0x086C71F1C9A51AE6AEEC302981522C554F80479568FBD94CC88F13507A9DFB996EEDBB728F17104AA0B8BDC129EF769A644F991180ED0EA144B6B335EA6C48A5)),
+    ((0x0C7953C751A321FCEE30FCFD7897B5E6FE2DF1EED13ECBD99584F6F4A915EED9D0DE0C254568D8FFABA5431CD61879148038C4B420FF7DEC044B3322655C91EB,
+      0x0EE4DF146811C6677452772FF571BA3A4084EF493A598035ED97041E0D0B794DD61BBE5FBF6DE8B4ACD3784108E7D4D297183A0F5B3819C78A58DE40BCC3741D),
+     (0x06ED0EC4A37BB33E3F404CCA5BC93BA0B9AE66357692A40B396AD84023F6D0244A000978E5F4F4C8B5CF43961466BA245B4ED05C6F61A6720780929174ABF85A,
+      0x05F972BEAE3500743C88DED72B744EF5DF15E4C28A008F896251220977348789BCB8CD7A867094DFF1CF084A41197D3E144237174C32B167A48C2E0B453CC933)),
 )
 E2 = Curve(FP4, TWIST_B)
 
@@ -645,6 +650,31 @@ def decode(data, size):
     return (x, y)
 
 
+def generator_by_rule(curve, cofactor):
+    """The generator of a group by the rule of the least abscissa: the cofactor times the point (x, y) of the curve
+    with the least positive integer x that the cofactor does not take to the point at infinity, and with the larger y
+    of the two (sign_of, the rule of the sign bit of an encoding). Returns that x and the generator."""
+    f = curve.f
+    n = 0
+    while True:
+        n += 1
+        x = f.lift(n)
+        y = field_sqrt(f, f.add(f.mul(f.mul(x, x), x), curve.b))
+        if y is None:
+            continue
+        if not sign_of(y):
+            y = f.neg(y)
+        generator = curve.mul((x, y), cofactor)
+        if generator is not None:
+            return n, generator
+
+
+G1_COFACTOR = (X - 1)**2 // 3
+G1_GENERATOR_ABSCISSA, G2_GENERATOR_ABSCISSA = 3, 2
+assert generator_by_rule(E1, G1_COFACTOR) == (G1_GENERATOR_ABSCISSA, G1_GENERATOR)
+assert generator_by_rule(E2, twist_cofactor()[0]) == (G2_GENERATOR_ABSCISSA, G2_GENERATOR)
+
+
 # The pairing. F_p24 = F_p4[w] / (w^6 - v): with u = w^12 - 1 and v = w^6 that is
 # F_p[w] / (w^24 - 2*w^12 + 2), and an element is its 24 coefficients, lowest first. The twist
 # E' maps to the curve over F_p24 by (x, y) -> (x*w^2, y*w^3), since b' = b / v.
@@ -881,6 +911,11 @@ def markdown():
         "**Twist.** `E': y^2 = x^3 + b'` over F_p4 with `b' = (b1 + b2*u)*v`, which is `(0, 0, b1, b2)`:",
         "",
         *block(f"b1 = {fp(TWIST_B[1][0])}", f"b2 = {fp(TWIST_B[1][1])}"),
+        "",
+        "**Generators.** No standard fixes generators for this curve. Each is the cofactor of its group times the",
+        "point with the least positive integer abscissa that the cofactor does not take to the point at infinity,",
+        "and with the larger ordinate of the two (the one whose encoding has the sign bit):",
+        f"`[h]({G1_GENERATOR_ABSCISSA}, y)` on `E` and `[h2]({G2_GENERATOR_ABSCISSA}, y)` on `E'`.",
         "",
         "**Generator of G1**, its coordinates and its encoding:",
         "",
@@ -1546,7 +1581,7 @@ def message_markdown(messages):
 # no wire object is big-endian hex of the stated width. "reference_only" holds values of this script that an
 # implementation has no call for (the steps inside the message mapping, the number an id is).
 SUITE_NAME = "bls24-509"
-SUITE_FORMAT = 1
+SUITE_FORMAT = 2
 REASONS = ("wrong_size", "not_compressed", "infinity_with_sign", "infinity_not_zero", "coordinate_not_below_p", "not_on_curve",
            "not_in_subgroup", "is_infinity", "secret_zero", "secret_not_below_r", "id_zero", "id_repeated", "message_repeated",
            "not_verified", "seed_too_short")
@@ -1684,16 +1719,20 @@ def vector_suite():
     add("the seed x of the curve, which is negative: its absolute value", {"name": "x"}, output={"negative": X < 0, "magnitude": f"{abs(X):016x}"})
     add("the field modulus p = (x - 1)^2 * r / 3 + x", {"name": "p"}, output={"value": fp(P)})
     add("the group order r = x^8 - x^4 + 1", {"name": "r"}, output={"value": scalar(R)})
-    add("the cofactor of G1 in E(F_p), (x - 1)^2 / 3", {"name": "h"}, output={"value": f"{(X - 1)**2 // 3:026x}"})
+    add("the cofactor of G1 in E(F_p), (x - 1)^2 / 3", {"name": "h"}, output={"value": f"{G1_COFACTOR:026x}"})
     h2, outside = twist_cofactor()
     assert h2.bit_length() == 1626
     add("the cofactor of G2 in E'(F_p4), #E'(F_p4) / r: 1,626 bits, 204 bytes. The point is one of E' outside G2: times "
         "h2 * r it is the point at infinity, times r it is not", {"name": "h2", "point": g2(outside)}, output={"value": f"{h2:0408x}"})
     add("the factor 1 - x that the message mapping clears the cofactor with", {"name": "h_eff"}, output={"value": f"{H_EFF:016x}"})
     add("b' of the twist", {"name": "twist_b"}, output={"value": fp4(TWIST_B)})
-    add("the generator of G1: its coordinates and its encoding", {"name": "g1_generator"},
+    add("the generator of G1: its coordinates and its encoding. It is h times the point of E with the abscissa given and "
+        "the larger ordinate (the one whose encoding has the sign bit): the least positive integer abscissa of a point "
+        "that h does not take to the point at infinity", {"name": "g1_generator", "abscissa": G1_GENERATOR_ABSCISSA},
         output={"x": fp(G1_GENERATOR[0]), "y": fp(G1_GENERATOR[1]), "encoded": g1(G1_GENERATOR)})
-    add("the generator of G2, a point of the twist: its coordinates and its encoding", {"name": "g2_generator"},
+    add("the generator of G2, a point of the twist: its coordinates and its encoding. It is h2 times the point of E' with "
+        "the abscissa given, an integer, and the larger ordinate: the least positive integer abscissa of a point that h2 "
+        "does not take to the point at infinity", {"name": "g2_generator", "abscissa": G2_GENERATOR_ABSCISSA},
         output={"x": fp4(G2_GENERATOR[0]), "y": fp4(G2_GENERATOR[1]), "encoded": g2(G2_GENERATOR)})
     add = suite.group(name, "g1_order", "g1_weighted_sum", "The generator of G1 times r and times r - 1")
     assert E1.mul(G1_GENERATOR, R) is None

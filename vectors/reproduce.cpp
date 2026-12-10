@@ -381,6 +381,30 @@ Result Verified(bls24_status status)
     return result;
 }
 
+//! What a cofactor makes of a point
+enum class Image { Infinity, Generator, Other };
+
+/**
+ * The rule of the generators: the least positive integer abscissa of a point that the cofactor does not take to the
+ * point at infinity, when the cofactor takes that point with the larger ordinate to the generator. Zero otherwise.
+ * The point is read from its encoding with the sign bit.
+ */
+template <typename Point, size_t SIZE, typename ImageOf>
+long long LeastAbscissa(ImageOf image_of)
+{
+    for (uint8_t abscissa{1}; abscissa < 32; abscissa++) {
+        std::array<uint8_t, SIZE> encoding{};
+        encoding[0] = 0x80 | 0x20;
+        encoding[SIZE - 1] = abscissa;
+        Point point;
+        if (!bls24::DecodeAnyCurvePoint(point, encoding)) continue;
+        const Image image{image_of(point)};
+        if (image == Image::Infinity) continue;
+        return image == Image::Generator ? abscissa : 0;
+    }
+    return 0;
+}
+
 Result Constant(const Json& input)
 {
     // The thread's context exists once the library has been called
@@ -441,6 +465,19 @@ Result Constant(const Json& input)
         ep_norm(affine, Relic(generator));
         std::array<uint8_t, BLS24_G1_SIZE> encoded;
         if (bls24_g1_generator(encoded.data()) != BLS24_OK) throw std::runtime_error("no generator");
+        bn_t h;
+        bn_null(h);
+        bn_new(h);
+        ep_curve_get_cof(h);
+        const auto image_of{[&](const bls24::G1& point) {
+            ep_t product;
+            ep_mul_basic(product, Relic(point), h);
+            if (ep_is_infty(product)) return Image::Infinity;
+            return ep_cmp(product, Relic(generator)) == RLC_EQ ? Image::Generator : Image::Other;
+        }};
+        if (LeastAbscissa<bls24::G1, BLS24_G1_SIZE>(image_of) != input.At("abscissa").number) {
+            throw std::runtime_error("the generator of G1 is not the one the rule gives");
+        }
         result.output.Set("x", FpHex(affine->x)).Set("y", FpHex(affine->y)).Set("encoded", ToHex(encoded));
     } else if (name == "g2_generator") {
         const bls24::G2 generator{bls24::GeneratorOfG2()};
@@ -448,6 +485,19 @@ Result Constant(const Json& input)
         ep4_norm(affine, Relic(generator));
         std::array<uint8_t, BLS24_G2_SIZE> encoded;
         if (bls24_g2_generator(encoded.data()) != BLS24_OK) throw std::runtime_error("no generator");
+        bn_t h2;
+        bn_null(h2);
+        bn_new(h2);
+        ep4_curve_get_cof(h2);
+        const auto image_of{[&](const bls24::G2& point) {
+            ep4_t product;
+            ep4_mul_basic(product, Relic(point), h2);
+            if (ep4_is_infty(product)) return Image::Infinity;
+            return ep4_cmp(product, Relic(generator)) == RLC_EQ ? Image::Generator : Image::Other;
+        }};
+        if (LeastAbscissa<bls24::G2, BLS24_G2_SIZE>(image_of) != input.At("abscissa").number) {
+            throw std::runtime_error("the generator of G2 is not the one the rule gives");
+        }
         result.output.Set("x", Json::Array(Fp4Hex(affine->x))).Set("y", Json::Array(Fp4Hex(affine->y))).Set("encoded", ToHex(encoded));
     } else {
         throw std::runtime_error("a constant this program does not know: " + name);

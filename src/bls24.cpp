@@ -43,8 +43,9 @@ constexpr uint8_t FLAG_MASK{FLAG_COMPRESSED | FLAG_INFINITY | FLAG_SIGN};
 constexpr size_t SIM_CHUNK{8};
 
 //! The generators of both groups by value. They are part of the specification: no standard fixes generators for this
-//! curve, a public key is the generator of G2 times the secret key, and RELIC changed both of them once (in
-//! February 2026). A RELIC that has others is refused before any point is computed.
+//! curve, and a public key is the generator of G2 times the secret key. Each is the cofactor times the point of the
+//! least positive integer abscissa that the cofactor does not take to the point at infinity, with the larger ordinate:
+//! [h](3, y) in G1 and [h2](2, y) in G2.
 //! Affine x and y of the generator of G1, big-endian
 constexpr std::string_view G1_GENERATOR_XY[]{
     "118f08cec4c82dcaa9c240b50ec60aaff53da181abb24f4f1bb96c09c696da1ffb1794746cf9a0582e5ed2ecb5689c3d57a6140ee29d099619c455279c82e2d3",
@@ -52,14 +53,14 @@ constexpr std::string_view G1_GENERATOR_XY[]{
 };
 //! Affine x and y of the generator of G2, each as c0, c1, c2, c3 of (c0 + c1*u) + (c2 + c3*u)*v
 constexpr std::string_view G2_GENERATOR_XY[]{
-    "0927879267500f31e123685dfe56521992d6d0eede96f7efa385466503c9ac6bb88ba1fa43b53e8b98e9e7834feb83e1854ef3dc869fc9d41939ff7a1a3b90bb",
-    "11382fdd19d128c8c8c5cee368ef3897d40035d21bc430b57262479dc3ea06277c7680ace462dc3780e9140845d431e550106f15748785d7796a1063cff2ca7f",
-    "122dbc587bbf831b166c137a1d87a5b3236f3a14022bbf90ca7ed890d3fd516e5b5196c7cbb4d77f10ceb26e17a6c9b6bb259bdb5dccf3a5c4bd8cda65154e75",
-    "0eff036115647bc93867f07af4b118021e1a6f14b13133571643b1066e1528811644e97e22cc6b9da44b6bba7d573230e4744d30aa22dd5c826606f4770590b2",
-    "083eec575faaca96314a20b6f0304968ddb92c3e2547797b366a74c633c9d35bc52ca825cb1f026e5ea2f022db7d391cf0eeebde10be091bb957691d86fcf59c",
-    "0e2d3654331c73f199d85b944aba15483c7af9777aa75eb71883281ccb50b06c87cdb93717be728509dbc323191747996d4373e80c9a86e84bd094d3f07a6222",
-    "02524e0f4325868a6ddca6ad2bbab86de591215578610d034c30474ed2ef75c8a24b6c1fa06796bff421ffbb99039ac007977b29c657836fe0560a5377ffbf9f",
-    "0ea98163611e033550f5221eecc454cb6ad046bd547c25d4b75ada44137c794b8a9b2f2d908c573ea3568fc3467c28960fab660e49df297363f3dca0c7e1d77b",
+    "123cc561d1499dae80798048d9f46fdbfcbcd51c4508d60a0c46179bcbff78f80d597747c6b5b97953e9d62586992e2c2a1fc5462c47ae295c72638e85273f8f",
+    "0f97c7e528532cf37f3b8a21fdc07f53f2260d16bb6fa7aecfbce145377167600553784fe96252efecbb3720d2f07bc6f33dfd5aa25dbffd4510405463ffc9f3",
+    "03de8a4c14160d408a6bea37ba5d3444acd95078eca5a76ca38efaf845f4138540b701bb015b5a69ce63d0c815b94d4a566e0860e776b2910be8fc05926fd0f6",
+    "086c71f1c9a51ae6aeec302981522c554f80479568fbd94cc88f13507a9dfb996eedbb728f17104aa0b8bdc129ef769a644f991180ed0ea144b6b335ea6c48a5",
+    "0c7953c751a321fcee30fcfd7897b5e6fe2df1eed13ecbd99584f6f4a915eed9d0de0c254568d8ffaba5431cd61879148038c4b420ff7dec044b3322655c91eb",
+    "0ee4df146811c6677452772ff571ba3a4084ef493a598035ed97041e0d0b794dd61bbe5fbf6de8b4acd3784108e7d4d297183a0f5b3819c78a58de40bcc3741d",
+    "06ed0ec4a37bb33e3f404cca5bc93ba0b9ae66357692a40b396ad84023f6d0244a000978e5f4f4c8b5cf43961466ba245b4ed05c6f61a6720780929174abf85a",
+    "05f972beae3500743c88ded72b744ef5df15e4c28a008f896251220977348789bcb8cd7a867094dff1cf084a41197d3e144237174c32b167a48c2e0b453cc933",
 };
 
 std::string_view::size_type HexDigits(const fp_t a, char* out)
@@ -80,24 +81,71 @@ bool Is(const fp_t a, std::string_view hex)
     return std::string_view{digits.data(), HexDigits(a, digits.data())} == hex;
 }
 
-//! Whether RELIC's generators are those of the specification
+void Read(fp4_t out, const std::string_view* hex)
+{
+    for (int i{0}; i < 4; i++) {
+        fp_read_str(out[i / 2][i % 2], hex[i].data(), hex[i].size(), 16);
+    }
+}
+
+bool Is(const fp4_t a, const std::string_view* hex)
+{
+    return Is(a[0][0], hex[0]) && Is(a[0][1], hex[1]) && Is(a[1][0], hex[2]) && Is(a[1][1], hex[3]);
+}
+
+static_assert(RLC_ALLOC == RLC_AUTO, "a context owns no memory but itself, and its points are written in place");
+#if !defined(EP_PRECO) || !defined(RLC_PC_GEN)
+#error "RELIC keeps other copies of the generator of G2 than SetGeneratorOfG2() replaces"
+#endif
+
+/**
+ * Put the specified generator of G2 in the place of RELIC's, which at release 0.8.0 is [h2](2 + v, y). When the curve
+ * is set RELIC copies its generator into the context and derives three things from it: the table of ep4_mul_gen(),
+ * the lines of pc_map_gen() and the pairing of the two generators. All four are replaced.
+ */
+bool SetGeneratorOfG2()
+{
+    ep4_st generator;
+    Read(generator.x, G2_GENERATOR_XY);
+    Read(generator.y, G2_GENERATOR_XY + 4);
+    fp4_set_dig(generator.z, 1);
+    generator.coord = EC_AFFIN;
+    if (ep4_is_infty(&generator) || !ep4_on_curve(&generator) || !g2_is_valid(&generator)) return false;
+    ep4_copy(core_get()->ep4_g, &generator);
+    ep4_mul_pre(ep4_curve_get_tab(), &generator);
+    pc_core_calc();
+    return err_get_code() == RLC_OK;
+}
+
+//! Whether RELIC's generators, and what it derives from the generator of G2, are those of the specification
 bool GeneratorsAreSpecified()
 {
     ep_st g1;
     ep_curve_get_gen(&g1);
     ep_norm(&g1, &g1);
-    ep4_st g2;
+    ep4_st g2, negative, product;
     ep4_curve_get_gen(&g2);
     ep4_norm(&g2, &g2);
-    return Is(g1.x, G1_GENERATOR_XY[0]) && Is(g1.y, G1_GENERATOR_XY[1]) &&
-           Is(g2.x[0][0], G2_GENERATOR_XY[0]) && Is(g2.x[0][1], G2_GENERATOR_XY[1]) &&
-           Is(g2.x[1][0], G2_GENERATOR_XY[2]) && Is(g2.x[1][1], G2_GENERATOR_XY[3]) &&
-           Is(g2.y[0][0], G2_GENERATOR_XY[4]) && Is(g2.y[0][1], G2_GENERATOR_XY[5]) &&
-           Is(g2.y[1][0], G2_GENERATOR_XY[6]) && Is(g2.y[1][1], G2_GENERATOR_XY[7]);
+    if (!Is(g1.x, G1_GENERATOR_XY[0]) || !Is(g1.y, G1_GENERATOR_XY[1]) || !Is(g2.x, G2_GENERATOR_XY) ||
+        !Is(g2.y, G2_GENERATOR_XY + 4)) {
+        return false;
+    }
+    // The table: r - 1 times the generator is its negative
+    bn_t factor;
+    bn_null(factor);
+    bn_new(factor);
+    ep_curve_get_ord(factor);
+    bn_sub_dig(factor, factor, 1);
+    ep4_mul_gen(&product, factor);
+    ep4_neg(&negative, &g2);
+    // The lines and the pairing of the generators, against a pairing that uses neither
+    fp24_t fixed, stored, computed;
+    pc_map_gen(fixed, &g1);
+    gt_get_gen(stored);
+    pp_map_oatep_k24(computed, &g1, &g2);
+    return ep4_cmp(&product, &negative) == RLC_EQ && fp24_cmp(fixed, computed) == RLC_EQ &&
+           fp24_cmp(stored, computed) == RLC_EQ && fp24_cmp_dig(computed, 1) != RLC_EQ && err_get_code() == RLC_OK;
 }
-
-// With RELIC's numbers on the stack, a context owns no memory but itself
-static_assert(RLC_ALLOC == RLC_AUTO);
 
 //! Run by the thread key when a thread that has a context ends. It touches no thread-local
 //! storage, which may already be gone.
@@ -135,7 +183,7 @@ void Enter()
         auto made{std::make_unique<ctx_t>()};
         core_set(made.get());
         const bool ok{core_init() == RLC_OK && ep_param_set_any_pairf() == RLC_OK && ep_param_get() == B24_P509 &&
-                      ep_curve_embed() == 24 && GeneratorsAreSpecified()};
+                      ep_curve_embed() == 24 && SetGeneratorOfG2() && GeneratorsAreSpecified()};
         // Without the curve nothing below is defined
         assert(ok);
         if (pthread_setspecific(key, made.get()) != 0) std::abort();
