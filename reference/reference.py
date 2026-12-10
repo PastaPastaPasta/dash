@@ -371,22 +371,23 @@ def registration_m_pop(secret, chain_id=TEST_CHAIN_ID, anchor=TEST_PROTX):
 
 
 def keygen(seed):
-    """KeyGen of the IETF BLS signature draft (section 2.3) with SHA-384 in place of SHA-256 and this curve's r:
-    HKDF-SHA-384 with the draft's salt, L = 77, an empty key_info. Returns the secret key and the salt, PRK and OKM of
-    the last round. The seed is at least 32 bytes."""
+    """KeyGen of the IETF BLS signature draft (section 2.3) with SHA-512 in place of SHA-256 and this curve's r:
+    HKDF-SHA-512 with the draft's salt, L = 77, an empty key_info. The draft's H has to give at least ceil(log2(r))
+    bits (section 2.2), which are 409 here: SHA-512, where the message mapping has SHA-384. Returns the secret key and
+    the salt, PRK and OKM of the last round. The seed is at least 32 bytes."""
     if len(seed) < 32:
         raise ValueError("seed_too_short")
     length = (3 * R.bit_length() + 15) // 16
-    assert length == 77
+    assert length == 77 and 8 * hashlib.sha512().digest_size >= R.bit_length() > 8 * hashlib.sha384().digest_size
     salt = b"BLS-SIG-KEYGEN-SALT-"
     secret = 0
     while secret == 0:
-        salt = hashlib.sha384(salt).digest()
-        prk = hmac.new(salt, seed + b"\x00", hashlib.sha384).digest()
+        salt = hashlib.sha512(salt).digest()
+        prk = hmac.new(salt, seed + b"\x00", hashlib.sha512).digest()
         info = length.to_bytes(2, "big")
         okm, block, counter = b"", b"", 1
         while len(okm) < length:
-            block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha384).digest()
+            block = hmac.new(prk, block + info + bytes([counter]), hashlib.sha512).digest()
             okm += block
             counter += 1
         okm = okm[:length]
@@ -1894,9 +1895,10 @@ def vector_suite():
                               "from a seed of at least 32 bytes by KeyGen (keygen), or drawn as 52 random bytes again until they are a "
                               "number in [1, r - 1].")
     add = suite.group(name, "keygen", "secret_key_from_seed",
-                      "KeyGen of the IETF BLS signature draft, section 2.3, with SHA-384 for SHA-256 and this curve's r: salt = "
-                      "SHA-384('BLS-SIG-KEYGEN-SALT-'), PRK = HKDF-Extract(salt, seed || 00), OKM = HKDF-Expand(PRK, 00 4d, 77), "
-                      "SK = OKM mod r, with the salt hashed again and all of it repeated while SK is zero (no known seed does). "
+                      "KeyGen of the IETF BLS signature draft, section 2.3, with SHA-512 for SHA-256 and this curve's r: salt = "
+                      "SHA-512('BLS-SIG-KEYGEN-SALT-'), PRK = HKDF-Extract(salt, seed || 00), OKM = HKDF-Expand(PRK, 00 4d, 77), "
+                      "both HKDF steps over SHA-512, SK = OKM mod r, with the salt hashed again and all of it repeated while SK "
+                      "is zero (no known seed does). The hash gives the ceil(log2(r)) = 409 bits the draft asks of it. "
                       "key_info is empty. reference_only has the salt, PRK and OKM of the round that gave SK.")
     for description, seed in (("the bytes 0 to 31", bytes(range(32))), ("32 bytes of ff", b"\xff" * 32),
                               ("the bytes 0 to 47", bytes(range(48))), ("64 bytes of SHA-512('dash bls24 test seed')",

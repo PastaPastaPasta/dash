@@ -122,8 +122,8 @@ bls24_status bls24_g2_weighted_sum(uint8_t out[BLS24_G2_SIZE], const uint8_t* po
 /* ---- Secret keys ---- */
 
 /* The secret key of a seed of at least BLS24_SEED_MIN_SIZE bytes: KeyGen of the IETF BLS
- * signature draft (section 2.3) with SHA-384 in place of SHA-256 and this curve's group order,
- * that is HKDF-SHA-384 with the draft's salt, 77 bytes of output and an empty key_info, reduced
+ * signature draft (section 2.3) with SHA-512 in place of SHA-256 and this curve's group order,
+ * that is HKDF-SHA-512 with the draft's salt, 77 bytes of output and an empty key_info, reduced
  * modulo the group order. The seed is a secret. */
 bls24_status bls24_secret_key_from_seed(uint8_t secret[BLS24_SECRET_KEY_SIZE], const uint8_t* seed, size_t seed_size);
 /* Whether the number can be a secret key: above zero and below the group order. */

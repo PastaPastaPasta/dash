@@ -484,6 +484,28 @@ Scalar ToScalar(const Number& number)
     number.Write(scalar.data());
     return scalar;
 }
+
+constexpr size_t SHA512_SIZE{64};
+constexpr size_t SHA512_BLOCK{128};
+using Sha512 = std::array<uint8_t, SHA512_SIZE>;
+
+//! HMAC over SHA-512 (RFC 2104) with a key of one digest. RELIC's md_hmac() is over the hash it is configured
+//! with, the SHA-384 of the message mapping.
+void HmacSha512(Sha512& mac, const Sha512& key, std::span<const uint8_t> message)
+{
+    std::vector<uint8_t> inner(SHA512_BLOCK + message.size(), 0x36);
+    std::array<uint8_t, SHA512_BLOCK + SHA512_SIZE> outer;
+    outer.fill(0x5c);
+    for (size_t i{0}; i < key.size(); i++) {
+        inner[i] ^= key[i];
+        outer[i] ^= key[i];
+    }
+    std::copy(message.begin(), message.end(), inner.begin() + SHA512_BLOCK);
+    md_map_sh512(outer.data() + SHA512_BLOCK, inner.data(), inner.size());
+    md_map_sh512(mac.data(), outer.data(), outer.size());
+    Cleanse(inner.data(), inner.size());
+    Cleanse(outer.data(), outer.size());
+}
 } // namespace
 
 G1::G1()
@@ -632,36 +654,36 @@ bool KeyGen(uint8_t* secret, std::span<const uint8_t> seed)
 {
     if (seed.size() < SEED_MIN_SIZE) return false;
     Enter();
-    static_assert(RLC_MD_LEN == 48, "KeyGen is HKDF over SHA-384, which is RELIC's MD_MAP here");
+    // H of KeyGen gives at least ceil(log2(r)) = 409 bits: SHA-512, where the message mapping has SHA-384
     constexpr size_t LENGTH{77};
     constexpr uint8_t INFO[]{0x00, LENGTH};
     static constexpr char SALT[]{"BLS-SIG-KEYGEN-SALT-"};
 
     std::vector<uint8_t> ikm(seed.size() + 1, 0);
     std::copy(seed.begin(), seed.end(), ikm.begin());
-    std::array<uint8_t, RLC_MD_LEN> salt, prk, block;
-    std::array<uint8_t, 2 * RLC_MD_LEN> okm;
-    std::array<uint8_t, RLC_MD_LEN + sizeof(INFO) + 1> input;
-    md_map_sh384(salt.data(), reinterpret_cast<const uint8_t*>(SALT), sizeof(SALT) - 1);
+    Sha512 salt, prk, block;
+    std::array<uint8_t, 2 * SHA512_SIZE> okm;
+    std::array<uint8_t, SHA512_SIZE + sizeof(INFO) + 1> input;
+    md_map_sh512(salt.data(), reinterpret_cast<const uint8_t*>(SALT), sizeof(SALT) - 1);
     bool zero{true};
     while (zero) {
-        md_hmac(prk.data(), ikm.data(), ikm.size(), salt.data(), salt.size());
+        HmacSha512(prk, salt, ikm);
         // T(1) = HMAC(PRK, info || 1), T(2) = HMAC(PRK, T(1) || info || 2)
         std::copy(std::begin(INFO), std::end(INFO), input.begin());
         input[sizeof(INFO)] = 1;
-        md_hmac(block.data(), input.data(), sizeof(INFO) + 1, prk.data(), prk.size());
+        HmacSha512(block, prk, std::span{input}.first(sizeof(INFO) + 1));
         std::copy(block.begin(), block.end(), okm.begin());
         std::copy(block.begin(), block.end(), input.begin());
-        std::copy(std::begin(INFO), std::end(INFO), input.begin() + RLC_MD_LEN);
-        input[RLC_MD_LEN + sizeof(INFO)] = 2;
-        md_hmac(block.data(), input.data(), input.size(), prk.data(), prk.size());
-        std::copy(block.begin(), block.end(), okm.begin() + RLC_MD_LEN);
+        std::copy(std::begin(INFO), std::end(INFO), input.begin() + SHA512_SIZE);
+        input[SHA512_SIZE + sizeof(INFO)] = 2;
+        HmacSha512(block, prk, input);
+        std::copy(block.begin(), block.end(), okm.begin() + SHA512_SIZE);
         fr::Native::Store(secret, fr::Native::LoadWide(okm.data(), LENGTH));
         uint8_t any{0};
         for (size_t i{0}; i < SCALAR_SIZE; i++) any |= secret[i];
         zero = any == 0;
         // Each round hashes the salt once more, the first one included
-        md_map_sh384(salt.data(), salt.data(), salt.size());
+        md_map_sh512(salt.data(), salt.data(), salt.size());
     }
     Cleanse(ikm.data(), ikm.size());
     Cleanse(prk.data(), prk.size());
@@ -692,6 +714,7 @@ G2 PublicKeyOf(const uint8_t* secret)
 
 G1 HashToG1(std::span<const uint8_t> message, std::string_view dst)
 {
+    static_assert(RLC_MD_LEN == 48, "the message mapping is over SHA-384, which is RELIC's MD_MAP here");
     Enter();
     G1 point;
     ep_map_dst(P(point), message.data(), message.size(), reinterpret_cast<const uint8_t*>(dst.data()), dst.size());

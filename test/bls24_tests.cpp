@@ -313,15 +313,15 @@ BOOST_AUTO_TEST_CASE(group_order_and_sizes)
 
 BOOST_AUTO_TEST_CASE(key_generation_from_a_seed)
 {
-    // The three known answers of the wire-format freeze, section 3.2
+    // Known answers of the reference script (vectors/keys.json, keygen)
     std::vector<uint8_t> seed_0_to_31(32), seed_0_to_47(48);
     std::iota(seed_0_to_31.begin(), seed_0_to_31.end(), 0);
     std::iota(seed_0_to_47.begin(), seed_0_to_47.end(), 0);
     const std::vector<uint8_t> seed_ff(32, 0xff);
     const std::pair<const std::vector<uint8_t>&, const char*> known[]{
-        {seed_0_to_31, "002d7d77db334a02d88c92a56ba732e5fbe17f8e1ba76170857f01bb0726bfb7afe6613ff26f0a68006e822e62fef5b30be64bdb"},
-        {seed_ff, "0077ec01f787a36540f7c5ed8a4dddc242efb4e9517ac0ab90b606eeb8b7a672f00b1781b151bf3da104d538cec71daac2d8cc70"},
-        {seed_0_to_47, "00683f1b8d386eeb84ad44ecced22adcd2de10d0597d8ed7252eb26b0ac84608715421ddfdb308b197e0a61d4b1d41d79e830c4d"},
+        {seed_0_to_31, "00a5cf807bde80bb1cb9be7477e9693f9a9a729d541451f72abf15e18efc251cacb317b7e417ce4a4c0980293749e2f70252fff3"},
+        {seed_ff, "00224187a348d517dbdcdb40be93d4af6a75377e625a718567800f3f55760071234880a08da6ed0a0f10d036c3042fb7b993769b"},
+        {seed_0_to_47, "002096ad1e9813792a5794a769d99bdce68a05036e1ce105f35fd8bd7729b9f41cd9f041f7bed5ed707580db0ac0c15a41eef8d1"},
     };
     for (const auto& [seed, expected] : known) {
         Secret secret{};

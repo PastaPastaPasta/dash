@@ -15,12 +15,12 @@ relic_patch 63e357276c9f4cdcfe08b5f22ca2330e6ea35693 core: no default context wh
 relic_patch 57f44dba6929e275d284753e007fa378b9c8a02a label: prefix the hash code of src/md
 
 vectors_suite bls24-509 format 2
-vectors_manifest_sha256 2e4ab8d11c0a3b224bb111b76f11bc1b05bb66520964626e818102ba8d915b3f
+vectors_manifest_sha256 1fd8edc9b8adf89273d1d384f3afc1c8d349157bb8b59b89dce529f0cd77c8e8
 # SHA-256 of vectors/MANIFEST.json, which has the SHA-256 of every vector file.
-vectors_frozen 2e4ab8d11c0a3b224bb111b76f11bc1b05bb66520964626e818102ba8d915b3f
+vectors_frozen 1fd8edc9b8adf89273d1d384f3afc1c8d349157bb8b59b89dce529f0cd77c8e8
 # The suite is frozen at this manifest: no byte under vectors/ changes in format 2 except by a dated
-# amendment in the README. Format 1 (the generator of G2 that RELIC 0.8.0 has) ended at
-# e7d54e5120961304b49433c96fee2a8aaf98f4a96ea23943686ced80f804dd01.
+# amendment in the README. Format 1 (the generator of G2 that RELIC 0.8.0 has, KeyGen over SHA-384) ended
+# at e7d54e5120961304b49433c96fee2a8aaf98f4a96ea23943686ced80f804dd01.
 
-kat_transcript_sha256 49443319252852fd649ed4e49eedc072b0e031f4b49579d386b5d022bdbbc968
+kat_transcript_sha256 af379fbd31912edfa5725c0ca472e5d36b85ee80287873c353c20133616629ce
 # SHA-256 of what `kat --transcript` prints, the same on every host (kat/transcript.sha256).

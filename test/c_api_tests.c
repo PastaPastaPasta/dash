@@ -100,7 +100,7 @@ int main(void)
         uint8_t from_seed[BLS24_SECRET_KEY_SIZE], again[BLS24_SECRET_KEY_SIZE];
         for (i = 0; i < sizeof(seed); i++) seed[i] = (uint8_t)i;
         CHECK_STATUS(bls24_secret_key_from_seed(from_seed, seed, sizeof(seed)), BLS24_OK);
-        CHECK(from_seed[0] == 0x00 && from_seed[1] == 0x2d && from_seed[BLS24_SECRET_KEY_SIZE - 1] == 0xdb);
+        CHECK(from_seed[0] == 0x00 && from_seed[1] == 0xa5 && from_seed[BLS24_SECRET_KEY_SIZE - 1] == 0xf3);
         CHECK_STATUS(bls24_secret_key_check(from_seed), BLS24_OK);
         CHECK_STATUS(bls24_secret_key_from_seed(again, seed, sizeof(seed)), BLS24_OK);
         CHECK(memcmp(from_seed, again, sizeof(again)) == 0);

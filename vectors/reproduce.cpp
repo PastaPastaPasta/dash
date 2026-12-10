@@ -686,26 +686,41 @@ void CheckPopMessage(const Bytes& m_pop, const Json* construction)
     if (made != m_pop) throw std::runtime_error("reference_only: the m_pop is not the one its construction gives");
 }
 
-//! The salt, PRK and OKM of reference_only made again with RELIC's SHA-384, and the OKM reduced
+//! HMAC over SHA-512 with a key of 64 bytes, from RFC 2104 and RELIC's SHA-512
+Bytes HmacSha512(const Bytes& key, const Bytes& message)
+{
+    if (key.size() != 64) throw std::runtime_error("an HMAC key of another size");
+    Bytes inner(128, 0x36), outer(128, 0x5c), digest(64);
+    for (size_t i{0}; i < key.size(); i++) {
+        inner[i] ^= key[i];
+        outer[i] ^= key[i];
+    }
+    inner.insert(inner.end(), message.begin(), message.end());
+    md_map_sh512(digest.data(), inner.data(), inner.size());
+    outer.insert(outer.end(), digest.begin(), digest.end());
+    md_map_sh512(digest.data(), outer.data(), outer.size());
+    return digest;
+}
+
+//! The salt, PRK and OKM of reference_only made again with RELIC's SHA-512, and the OKM reduced
 //! modulo r with RELIC's numbers, to be the secret the library gives
 void CheckKeyGen(const Bytes& seed, const Bytes& secret, const Json* steps)
 {
     if (!steps) return;
     const Bytes salt{FromHex(steps->At("salt").string)}, prk{FromHex(steps->At("prk").string)}, okm{FromHex(steps->At("okm").string)};
-    if (salt.size() != 48 || prk.size() != 48 || okm.size() != 77) throw std::runtime_error("reference_only: a KeyGen step of another size");
+    if (salt.size() != 64 || prk.size() != 64 || okm.size() != 77) throw std::runtime_error("reference_only: a KeyGen step of another size");
     const std::string tag{"BLS-SIG-KEYGEN-SALT-"};
-    Bytes made(48);
-    md_map_sh384(made.data(), reinterpret_cast<const uint8_t*>(tag.data()), tag.size());
+    Bytes made(64);
+    md_map_sh512(made.data(), reinterpret_cast<const uint8_t*>(tag.data()), tag.size());
     // The seeds of the vectors give a secret other than zero in the first round
     if (made != salt) throw std::runtime_error("reference_only: another salt");
     const Bytes ikm{Concat({seed, Bytes{0x00}})};
-    md_hmac(made.data(), ikm.data(), ikm.size(), salt.data(), salt.size());
+    made = HmacSha512(salt, ikm);
     if (made != prk) throw std::runtime_error("reference_only: another PRK");
     Bytes expanded, block;
     for (uint8_t counter{1}; expanded.size() < okm.size(); counter++) {
         const Bytes in{Concat({block, Bytes{0x00, 77, counter}})};
-        block.assign(48, 0);
-        md_hmac(block.data(), in.data(), in.size(), prk.data(), prk.size());
+        block = HmacSha512(prk, in);
         expanded.insert(expanded.end(), block.begin(), block.end());
     }
     expanded.resize(okm.size());

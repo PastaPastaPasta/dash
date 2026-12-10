@@ -86,10 +86,12 @@ the ones named `bls24_secret_*`.
 
 Neither interface has a source of randomness. A secret key is made from a seed
 of at least 32 bytes that the caller draws, by `KeyGen` of the IETF BLS
-signature draft (section 2.3) with SHA-384 in place of SHA-256 and this curve's
-`r`: HKDF-SHA-384 with the draft's salt, 77 bytes of output, an empty
+signature draft (section 2.3) with SHA-512 in place of SHA-256 and this curve's
+`r`: HKDF-SHA-512 with the draft's salt, 77 bytes of output, an empty
 `key_info`, the output reduced modulo `r` (`bls24::KeyGen`,
-`bls24_secret_key_from_seed`). Where no seed is kept, as for the coefficients of
+`bls24_secret_key_from_seed`). The draft asks of that hash at least
+`ceil(log2(r))` bits, which are 409 here, so it is SHA-512 and not the SHA-384
+of the message mapping. Where no seed is kept, as for the coefficients of
 a secret polynomial, the caller may draw the key itself: 52 random bytes with
 the seven highest bits cleared, drawn again until the number is in `[1, r - 1]`.
 
@@ -98,7 +100,7 @@ the seven highest bits cleared, drawn again until the number is in `[1, r - 1]`.
 | Operation | |
 |---|---|
 | Sums of secret keys, the polynomial a secret share is a value of (`fr.h`) | Constant time: the same instructions on the same number of words whatever the values; intermediates are wiped |
-| A secret key from a seed | HMAC-SHA-384 by RELIC's code, which wipes its copies of the key; the library wipes its own buffers. The reduction modulo `r` as the line above |
+| A secret key from a seed | HMAC over RELIC's SHA-512. The library wipes its own buffers (the key pads, the inner hashes, PRK and OKM); RELIC's hash code leaves its working state on the stack. The reduction modulo `r` as the line above |
 | A point times a secret: public key, signature, proof of possession | A fixed sequence of point operations (RELIC's regular recoding) on field arithmetic that is not constant time; RELIC's temporaries are not wiped |
 | Everything else: decoding, verification, sums with public factors, recovery, the check of revealed shares | Variable time, on public values only |
 
@@ -172,7 +174,7 @@ vendors the directory and checks the hashes.
 **The suite is frozen** (format 2, 270 cases). The SHA-256 of `MANIFEST.json` is
 
 ```
-2e4ab8d11c0a3b224bb111b76f11bc1b05bb66520964626e818102ba8d915b3f
+1fd8edc9b8adf89273d1d384f3afc1c8d349157bb8b59b89dce529f0cd77c8e8
 ```
 
 No byte of any file under `vectors/` changes except by a dated amendment listed
@@ -187,6 +189,7 @@ it is changed on purpose.
 | 2026-12-06 | `4c06839c1b42e7cd38cc648b123ecf4946ac84214c97737a27ac07a23e03cdc6` | Amendment: the InstantSend lock of `bls24_vectors.json` is version 3 (the epoch, four bytes little-endian, after the cycle hash, then the signature), given in epochs 0, 1 and `0x80000005`; in every epoch but 0 its request ids end in the epoch. The seven files of the suite are unchanged |
 | 2026-12-06 | `e7d54e5120961304b49433c96fee2a8aaf98f4a96ea23943686ced80f804dd01` | Amendment: lock epochs are removed. The InstantSend lock of `bls24_vectors.json` is version 3 with the fields of version 1 (inputs, transaction id, cycle hash) and a 64-byte signature, one lock under `instantsend_locks`, with the request ids of version 1. The seven files of the suite are unchanged |
 | 2026-12-10 | `2e4ab8d11c0a3b224bb111b76f11bc1b05bb66520964626e818102ba8d915b3f` | Format 2: the generator of G2 is `[h2](2, y)`, the point the rule of the least abscissa gives, where format 1 had RELIC 0.8.0's `[h2](2 + v, y)`. Every public key, every sum of keys and every verification vector changes; no secret key, message point, signature or proof does. `curve.json` names the abscissa of each generator. Format 1 ended at `e7d54e51…` |
+| 2026-12-10 | `1fd8edc9b8adf89273d1d384f3afc1c8d349157bb8b59b89dce529f0cd77c8e8` | Format 2, completed and frozen: KeyGen is over SHA-512 (the salt and both steps of HKDF), which gives the `ceil(log2(r))` = 409 bits the IETF BLS signature draft asks of that hash; format 1 had SHA-384. The `keygen` group of `keys.json` changes: every secret key of a seed, its public key, and the salt, PRK and OKM under `reference_only`. Nothing else does |
 
 - **Who writes them.** `reference/reference.py --vectors vectors`, a program in
   plain integers that shares no code with RELIC or with `src/`.
