@@ -12,6 +12,7 @@
 #include <evo/simplifiedmns.h>
 #include <evo/smldiff.h>
 #include <llmq/commitment.h>
+#include <pqmn/keys.h>
 #include <util/std23.h>
 
 #include <addresstype.h>
@@ -217,6 +218,9 @@ UniValue CDeterministicMNState::ToJson(MnType nType) const
     if (ExtractDestination(scriptOperatorPayout, dest)) {
         obj.pushKV("operatorPayoutAddress", EncodeDestination(dest));
     }
+    if (!pq.IsNull()) {
+        obj.pushKV("pq", pq.ToJson());
+    }
     return obj;
 }
 
@@ -338,6 +342,9 @@ UniValue CDeterministicMNStateDiff::ToJson(MnType nType) const
         if (!netInfoObj.empty()) {
             obj.pushKV("addresses", netInfoObj);
         }
+    }
+    if (fields & Field_pq) {
+        obj.pushKV("pq", state.pq.ToJson());
     }
     return obj;
 }
