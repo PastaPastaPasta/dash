@@ -2,7 +2,7 @@
   "suite": "bls24-509",
   "format": 2,
   "generator": "reference/reference.py --vectors",
-  "generator_sha256": "762060e60462fcec2cd4f36b06c828f93c48e1d2deb57f05fcbdf0486cf599e0",
+  "generator_sha256": "ae3d1ae3dc37ddb9a85e2d10e91d91eba54b4a5b1cbfdb92865c04f75c89f02b",
   "reasons": [
     "wrong_size",
     "not_compressed",
@@ -22,7 +22,7 @@
   ],
   "files": {
     "curve.json": {
-      "sha256": "7ea3295f5ece041d35771ceb30c4aab72dd4e465235df1c4a1688ca9fc964fe8",
+      "sha256": "fa1d13abf8d4ad0e8dce439d0e34489e6ff43aaf5b550a5f1d065e013d70f479",
       "cases": 13
     },
     "encoding.json": {

@@ -13,7 +13,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 value() { sed -n "s/^$1 //p" "$ROOT/VERSIONS"; }
 failed=0
 # The manifest of the frozen vector suite, format 2. Changing it is changing the format.
-FROZEN_MANIFEST=1fd8edc9b8adf89273d1d384f3afc1c8d349157bb8b59b89dce529f0cd77c8e8
+FROZEN_MANIFEST=5274d1ef4b1b8fd74890e957624da2c1819323dd2cb27d6406d4a7b553aa02c7
 check() {
   if [ "$2" = "$3" ]; then
     echo "ok      $1 $2"

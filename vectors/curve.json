@@ -86,7 +86,7 @@
         },
         {
           "id": "curve/constants/07",
-          "description": "the generator of G1: its coordinates and its encoding. It is h times the point of E with the abscissa given and the larger ordinate (the one whose encoding has the sign bit): the least positive integer abscissa of a point that h does not take to the point at infinity",
+          "description": "the generator of G1: its coordinates and its encoding. It is h times the point of E with the abscissa given and the larger ordinate (the one whose encoding has the sign bit: of y and p - y the one above (p - 1) / 2): the least positive integer abscissa of a point that h does not take to the point at infinity",
           "input": {
             "name": "g1_generator",
             "abscissa": 3
@@ -99,7 +99,7 @@
         },
         {
           "id": "curve/constants/08",
-          "description": "the generator of G2, a point of the twist: its coordinates and its encoding. It is h2 times the point of E' with the abscissa given, an integer, and the larger ordinate: the least positive integer abscissa of a point that h2 does not take to the point at infinity",
+          "description": "the generator of G2, a point of the twist: its coordinates and its encoding. It is h2 times the point of E' with the abscissa given, an integer n as (n, 0, 0, 0), and the larger ordinate (the one whose encoding has the sign bit: of y and -y the one whose highest non-zero coefficient, from c3 down, is above (p - 1) / 2): the least positive integer abscissa of a point that h2 does not take to the point at infinity",
           "input": {
             "name": "g2_generator",
             "abscissa": 2

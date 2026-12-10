@@ -371,8 +371,8 @@ def registration_m_pop(secret, chain_id=TEST_CHAIN_ID, anchor=TEST_PROTX):
 
 
 def keygen(seed):
-    """KeyGen of the IETF BLS signature draft (section 2.3) with SHA-512 in place of SHA-256 and this curve's r:
-    HKDF-SHA-512 with the draft's salt, L = 77, an empty key_info. The draft's H has to give at least ceil(log2(r))
+    """KeyGen of the IETF BLS signature draft (draft-irtf-cfrg-bls-signature-06, section 2.3) with SHA-512 as its H
+    and this curve's r: HKDF-SHA-512, the salt H("BLS-SIG-KEYGEN-SALT-") that the draft names, L = 77, an empty key_info. The draft's H has to give at least ceil(log2(r))
     bits (section 2.2), which are 409 here: SHA-512, where the message mapping has SHA-384. Returns the secret key and
     the salt, PRK and OKM of the last round. The seed is at least 32 bytes."""
     if len(seed) < 32:
@@ -1728,12 +1728,15 @@ def vector_suite():
     add("the factor 1 - x that the message mapping clears the cofactor with", {"name": "h_eff"}, output={"value": f"{H_EFF:016x}"})
     add("b' of the twist", {"name": "twist_b"}, output={"value": fp4(TWIST_B)})
     add("the generator of G1: its coordinates and its encoding. It is h times the point of E with the abscissa given and "
-        "the larger ordinate (the one whose encoding has the sign bit): the least positive integer abscissa of a point "
-        "that h does not take to the point at infinity", {"name": "g1_generator", "abscissa": G1_GENERATOR_ABSCISSA},
+        "the larger ordinate (the one whose encoding has the sign bit: of y and p - y the one above (p - 1) / 2): the "
+        "least positive integer abscissa of a point that h does not take to the point at infinity",
+        {"name": "g1_generator", "abscissa": G1_GENERATOR_ABSCISSA},
         output={"x": fp(G1_GENERATOR[0]), "y": fp(G1_GENERATOR[1]), "encoded": g1(G1_GENERATOR)})
     add("the generator of G2, a point of the twist: its coordinates and its encoding. It is h2 times the point of E' with "
-        "the abscissa given, an integer, and the larger ordinate: the least positive integer abscissa of a point that h2 "
-        "does not take to the point at infinity", {"name": "g2_generator", "abscissa": G2_GENERATOR_ABSCISSA},
+        "the abscissa given, an integer n as (n, 0, 0, 0), and the larger ordinate (the one whose encoding has the sign "
+        "bit: of y and -y the one whose highest non-zero coefficient, from c3 down, is above (p - 1) / 2): the least "
+        "positive integer abscissa of a point that h2 does not take to the point at infinity",
+        {"name": "g2_generator", "abscissa": G2_GENERATOR_ABSCISSA},
         output={"x": fp4(G2_GENERATOR[0]), "y": fp4(G2_GENERATOR[1]), "encoded": g2(G2_GENERATOR)})
     add = suite.group(name, "g1_order", "g1_weighted_sum", "The generator of G1 times r and times r - 1")
     assert E1.mul(G1_GENERATOR, R) is None
