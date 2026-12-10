@@ -45,7 +45,8 @@ constexpr size_t SIM_CHUNK{8};
 //! The generators of both groups by value. They are part of the specification: no standard fixes generators for this
 //! curve, and a public key is the generator of G2 times the secret key. Each is the cofactor times the point of the
 //! least positive integer abscissa that the cofactor does not take to the point at infinity, with the larger ordinate:
-//! [h](3, y) in G1 and [h2](2, y) in G2.
+//! [h](3, y) in G1 and [h2](2, y) in G2. The larger ordinate is the one whose encoding has the sign bit: of y and -y
+//! the one whose highest non-zero coefficient, from c3 down, is above (p - 1) / 2.
 //! Affine x and y of the generator of G1, big-endian
 constexpr std::string_view G1_GENERATOR_XY[]{
     "118f08cec4c82dcaa9c240b50ec60aaff53da181abb24f4f1bb96c09c696da1ffb1794746cf9a0582e5ed2ecb5689c3d57a6140ee29d099619c455279c82e2d3",
@@ -485,6 +486,16 @@ Scalar ToScalar(const Number& number)
     return scalar;
 }
 
+//! Bytes that are wiped when they go out of scope, however the scope is left
+template <typename Bytes>
+struct Wiped : Bytes {
+    using Bytes::Bytes;
+    Wiped() = default;
+    ~Wiped() { Cleanse(this->data(), this->size()); }
+    Wiped(const Wiped&) = delete;
+    Wiped& operator=(const Wiped&) = delete;
+};
+
 constexpr size_t SHA512_SIZE{64};
 constexpr size_t SHA512_BLOCK{128};
 using Sha512 = std::array<uint8_t, SHA512_SIZE>;
@@ -493,8 +504,8 @@ using Sha512 = std::array<uint8_t, SHA512_SIZE>;
 //! with, the SHA-384 of the message mapping.
 void HmacSha512(Sha512& mac, const Sha512& key, std::span<const uint8_t> message)
 {
-    std::vector<uint8_t> inner(SHA512_BLOCK + message.size(), 0x36);
-    std::array<uint8_t, SHA512_BLOCK + SHA512_SIZE> outer;
+    Wiped<std::vector<uint8_t>> inner(SHA512_BLOCK + message.size(), 0x36);
+    Wiped<std::array<uint8_t, SHA512_BLOCK + SHA512_SIZE>> outer;
     outer.fill(0x5c);
     for (size_t i{0}; i < key.size(); i++) {
         inner[i] ^= key[i];
@@ -503,8 +514,6 @@ void HmacSha512(Sha512& mac, const Sha512& key, std::span<const uint8_t> message
     std::copy(message.begin(), message.end(), inner.begin() + SHA512_BLOCK);
     md_map_sh512(outer.data() + SHA512_BLOCK, inner.data(), inner.size());
     md_map_sh512(mac.data(), outer.data(), outer.size());
-    Cleanse(inner.data(), inner.size());
-    Cleanse(outer.data(), outer.size());
 }
 } // namespace
 
@@ -659,11 +668,12 @@ bool KeyGen(uint8_t* secret, std::span<const uint8_t> seed)
     constexpr uint8_t INFO[]{0x00, LENGTH};
     static constexpr char SALT[]{"BLS-SIG-KEYGEN-SALT-"};
 
-    std::vector<uint8_t> ikm(seed.size() + 1, 0);
+    Wiped<std::vector<uint8_t>> ikm(seed.size() + 1, 0);
     std::copy(seed.begin(), seed.end(), ikm.begin());
-    Sha512 salt, prk, block;
-    std::array<uint8_t, 2 * SHA512_SIZE> okm;
-    std::array<uint8_t, SHA512_SIZE + sizeof(INFO) + 1> input;
+    Sha512 salt;
+    Wiped<Sha512> prk, block;
+    Wiped<std::array<uint8_t, 2 * SHA512_SIZE>> okm;
+    Wiped<std::array<uint8_t, SHA512_SIZE + sizeof(INFO) + 1>> input;
     md_map_sh512(salt.data(), reinterpret_cast<const uint8_t*>(SALT), sizeof(SALT) - 1);
     bool zero{true};
     while (zero) {
@@ -685,11 +695,6 @@ bool KeyGen(uint8_t* secret, std::span<const uint8_t> seed)
         // Each round hashes the salt once more, the first one included
         md_map_sh512(salt.data(), salt.data(), salt.size());
     }
-    Cleanse(ikm.data(), ikm.size());
-    Cleanse(prk.data(), prk.size());
-    Cleanse(block.data(), block.size());
-    Cleanse(okm.data(), okm.size());
-    Cleanse(input.data(), input.size());
     // RELIC reported no error: its hash functions fail on no input
     assert(Ok());
     return true;
