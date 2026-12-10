@@ -45,6 +45,9 @@ if [ "${VERB}" = "create" ]; then
     # Test binaries that only the unit tests, run before bundling, need
     "src/bench/bench_dash"
     "src/qt/test/test_dash-qt"
+    "src/test/bls24_kat"
+    "src/test/bls24_unit_tests"
+    "src/test/bls24_vector_tests"
     "src/test/fuzz/fuzz"
     "src/test/test_dash"
   )
