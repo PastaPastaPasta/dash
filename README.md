@@ -10,6 +10,49 @@
 [![License: ISC](https://img.shields.io/badge/License-ISC-blue.svg)](https://opensource.org/licenses/ISC)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+## Dash subtree
+
+This branch (`dash-subtree`) is what Dash Core vendors as `src/mldsa-native`. It is the
+upstream tag `v2.1.0` with everything removed that Dash Core does not build. Where a tree
+has to differ from its upstream, Dash Core takes the subtree from a fork branch instead of
+filtering at import time (see `doc/developer-notes.md` in Dash Core), as it does for
+`src/blst`, `src/leveldb` and `src/crc32c`. `src/mldsa-native` then stays a pure subtree and
+`test/lint/git-subtree-check.sh -r src/mldsa-native` passes.
+
+No source file is modified. Dash Core compiles the single compilation unit
+`mldsa/mldsa_native.c` for ML-DSA-65 with the portable C backend; its configuration lives in
+Dash Core, outside this tree.
+
+**Kept:** `mldsa/` without the native backends, `LICENSE`, `README.md`.
+
+| Removed | Why |
+|---|---|
+| `mldsa/src/native/`, `mldsa/src/fips202/native/`, `mldsa/mldsa_native_asm.S` | AArch64, x86-64, RISC-V and Armv8.1-M backends; Dash Core uses the C backend |
+| `proofs/` | CBMC and HOL-Light proofs of the upstream sources; run upstream |
+| `test/`, `examples/`, `integration/` | upstream tests and examples; `examples/` and `test/` contain symbolic links, which Dash Core's tree does not allow |
+| `dev/`, `scripts/`, `nix/`, `.github/`, build files and other top-level files | upstream development tooling and CI |
+
+**Creating the branch**
+
+```bash
+git clone https://github.com/pq-code-package/mldsa-native && cd mldsa-native
+git checkout -b dash-subtree v2.1.0
+git ls-tree --name-only HEAD | grep -v -x -e LICENSE -e README.md -e mldsa | xargs git rm -rq --
+git rm -rq mldsa/src/native mldsa/src/fips202/native mldsa/mldsa_native_asm.S
+git commit -m "Trim for Dash Core: keep the portable C library and the licence"
+# add this section to README.md and commit
+```
+
+**Adding and updating the subtree in Dash Core**
+
+```bash
+git subtree add --prefix=src/mldsa-native https://github.com/dashpay/mldsa-native dash-subtree --squash
+# later: merge the new upstream tag into dash-subtree, repeat the removals, then
+git subtree pull --prefix=src/mldsa-native https://github.com/dashpay/mldsa-native dash-subtree --squash
+```
+
+After an update, run `test_dash --run_test=mldsa_tests` (FIPS 204 ACVP known-answer vectors).
+
 mldsa-native is a secure, fast, and portable C90[^C90] implementation of the ML-DSA[^FIPS204] post-quantum signature standard. It is a fork of the ML-DSA reference implementation[^REF].
 
 mldsa-native is supported by the [Post-Quantum Cryptography Alliance](https://pqca.org/) as part of the [Linux Foundation](https://linuxfoundation.org/).
