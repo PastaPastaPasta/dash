@@ -86,6 +86,16 @@ Once `pqai` is active, the owner of a masternode with a lattice owner key can gi
 - An address protects a collateral only if it is set before the collateral's key can be
   forged.
 
+InstantSend: no lock overrides the block that sets a withdrawal address. A lock made before
+that block on a spend of the collateral binds as any lock does until the address is in force;
+from then on a lock that has the collateral among its inputs binds nothing in a block, and
+neither does it after a block of that chain spent the collateral. Once `pqai` is active,
+masternodes lock a spend of a listed masternode's collateral only if it has no other input,
+make no lock for a spend of a collateral that has an address, and lock no transaction that
+builds on a spend of a masternode collateral that is unconfirmed or not yet ChainLocked. A
+transaction counts as locked, in the wallet's balances and for mining, only while its lock
+binds the next block.
+
 New RPCs
 --------
 
