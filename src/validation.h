@@ -1534,6 +1534,12 @@ enum class WitnessRule {
 /** Whether witnesses (deployment pqai2) are active for the block after pindexPrev, which need not be connected */
 WitnessRule GetWitnessRule(const CBlockIndex* pindexPrev, const ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
 
+/** A block that failed validation and whose stored copy lacks a witness or has one that is not the
+ *  block's, where witnesses are active for it, if there is one. A version that did not know
+ *  witnesses stored such a copy as a block that fails its scripts. No other copy of a block that
+ *  has failed is looked at, so the block has to be fetched again. */
+const CBlockIndex* FindFailedBlockStoredWithoutWitnesses(ChainstateManager& chainman) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+
 /** The deployments that put the adaptive block size rules in force when all of them are active.
  *  Coinbase payload version 5 extends version 4, which needs v24. pqai cannot be active without
  *  v20, the other deployment version 4 needs: see CreateChainParams(). */
