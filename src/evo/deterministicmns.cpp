@@ -34,6 +34,7 @@ static const std::string DB_LIST_SNAPSHOT = "dmn_S3";
 static const std::string DB_LIST_DIFF = "dmn_D4";        // Bumped for nVersion-first format
 static const std::string DB_LIST_DIFF_LEGACY = "dmn_D3"; // Legacy format key
 static const std::string DB_PQ_KEY = "dmn_PQ";
+static const std::string DB_PQ_LOCK_END = "dmn_PQe"; // the blocks that ended a collateral's address in force
 static const std::string DB_LIST_REPAIRED = "dmn_R1";
 
 uint64_t CDeterministicMN::GetInternalId() const
@@ -899,6 +900,8 @@ bool CDeterministicMNManager::ProcessBlock(gsl::not_null<const CBlockIndex*> pin
             CleanupCache(nHeight);
         }
 
+        if (consensusParams.PqmnCanActivate()) RecordLocksEndedInForce(pindex, oldList, diff);
+
         diff.nHeight = pindex->nHeight;
         mnListDiffsCache.insert_or_assign(pindex->GetBlockHash(), diff);
         mnListsCache.insert_or_assign(newList.GetBlockHash(), newList);
@@ -932,6 +935,61 @@ bool CDeterministicMNManager::ProcessBlock(gsl::not_null<const CBlockIndex*> pin
         LogPrintf("CDeterministicMNManager::%s -- DIP3 is enforced now. nHeight=%d\n", __func__, nHeight);
     }
     return true;
+}
+
+void CDeterministicMNManager::RecordLocksEndedInForce(gsl::not_null<const CBlockIndex*> pindex,
+                                                      const CDeterministicMNList& oldList,
+                                                      const CDeterministicMNListDiff& diff)
+{
+    const int delay{Params().GetConsensus().pqmn.lockDelayBlocks};
+    const auto record = [&](uint64_t internal_id) {
+        const auto dmn{oldList.GetMNByInternalId(internal_id)};
+        if (!dmn || !dmn->pdmnState->pq.IsLockInForceAt(pindex->nHeight, delay)) return;
+        const auto key{std::make_pair(DB_PQ_LOCK_END, dmn->collateralOutpoint)};
+        LockEnds ends;
+        m_evoDb.Read(key, ends);
+        const std::pair<int32_t, uint256> end{pindex->nHeight, pindex->GetBlockHash()};
+        if (std::ranges::find(ends, end) != ends.end()) return;
+        ends.push_back(end);
+        m_evoDb.Write(key, ends);
+        LOCK(m_lock_ends_mutex);
+        LoadLockEnds();
+        (*m_lock_ends)[dmn->collateralOutpoint] = ends;
+    };
+    for (const uint64_t internal_id : diff.removedMns) {
+        record(internal_id);
+    }
+}
+
+void CDeterministicMNManager::LoadLockEnds()
+{
+    AssertLockHeld(m_lock_ends_mutex);
+    if (m_lock_ends) return;
+    // What was written before this session; what this session writes goes into the map as well
+    m_lock_ends.emplace();
+    std::unique_ptr<CDBIterator> it{m_evoDb.GetRawDB().NewIterator()};
+    auto key{std::make_pair(DB_PQ_LOCK_END, COutPoint{})};
+    for (it->Seek(key); it->Valid(); it->Next()) {
+        if (!it->GetKey(key) || key.first != DB_PQ_LOCK_END) break;
+        if (LockEnds ends; it->GetValue(ends)) (*m_lock_ends)[key.second] = std::move(ends);
+    }
+}
+
+std::map<COutPoint, CDeterministicMNManager::LockEnds> CDeterministicMNManager::GetLockEnds()
+{
+    LOCK(m_lock_ends_mutex);
+    LoadLockEnds();
+    return *m_lock_ends;
+}
+
+bool CDeterministicMNManager::LockEndedInForce(const COutPoint& collateral, gsl::not_null<const CBlockIndex*> pindex)
+{
+    LockEnds ends;
+    if (!m_evoDb.Read(std::make_pair(DB_PQ_LOCK_END, collateral), ends)) return false;
+    return std::ranges::any_of(ends, [&](const auto& end) {
+        const CBlockIndex* const ancestor{end.first <= pindex->nHeight ? pindex->GetAncestor(end.first) : nullptr};
+        return ancestor != nullptr && ancestor->GetBlockHash() == end.second;
+    });
 }
 
 void CDeterministicMNManager::ResetPlatformBans(const CBlock& block, const CBlockIndex& index)
@@ -1827,4 +1885,9 @@ bool MoveKeepsWithdrawalAddress(const CTransaction& tx, uint32_t collateral_inde
 {
     if (!pq.IsLockInForceAt(prev_list.GetHeight() + 1, Params().GetConsensus().pqmn.lockDelayBlocks)) return true;
     return collateral_index < tx.vout.size() && tx.vout[collateral_index].scriptPubKey == pq.withdrawalScript;
+}
+
+std::function<bool(const COutPoint&)> LockedCollateralFilterFor(const CDeterministicMNList& mn_list)
+{
+    return [mn_list](const COutPoint& outpoint) { return LockInForceAfter(mn_list, outpoint); };
 }

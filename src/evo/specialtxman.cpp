@@ -1121,6 +1121,15 @@ bool CSpecialTxProcessor::CheckCollateralLockSpends(const CTransaction& tx, gsl:
     return ::CheckCollateralLockSpends(tx, m_dmnman.GetListForBlock(pindexPrev), state);
 }
 
+std::function<bool(const COutPoint&)> CSpecialTxProcessor::LockBindsNothingFilter(const CBlockIndex* pindexPrev) const
+{
+    if (pindexPrev == nullptr || !IsPqmnActiveAfter(pindexPrev, m_chainman)) return {};
+    return [in_force = LockedCollateralFilterFor(m_dmnman.GetListForBlock(pindexPrev)), &dmnman = m_dmnman,
+            pindexPrev](const COutPoint& outpoint) {
+        return in_force(outpoint) || dmnman.LockEndedInForce(outpoint, pindexPrev);
+    };
+}
+
 bool CSpecialTxProcessor::SpendsLockedCollateral(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev) const
 {
     return ::SpendsLockedCollateral(tx, m_dmnman.GetListForBlock(pindexPrev));

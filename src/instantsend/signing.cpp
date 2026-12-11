@@ -12,13 +12,16 @@
 #include <evo/snapshot_types.h>
 #include <evo/specialtx.h>
 #include <evo/specialtxman.h>
+#include <evo/evodb.h>
 #include <index/txindex.h>
+#include <instantsend/collateral_rule.h>
 #include <instantsend/instantsend.h>
 #include <instantsend/lock.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signing_shares.h>
 #include <logging.h>
 #include <masternode/sync.h>
+#include <pqmn/deployment.h>
 #include <spork.h>
 #include <util/check.h>
 #include <util/helpers.h>
@@ -26,6 +29,8 @@
 
 #include <algorithm>
 #include <ranges>
+#include <tuple>
+#include <utility>
 
 // Forward declaration to break dependency over node/transaction.h
 namespace node {
@@ -145,7 +150,7 @@ void InstantSendSigner::HandleNewInputLockRecoveredSig(const llmq::CRecoveredSig
     TrySignInstantSendLock(*tx);
 }
 
-void InstantSendSigner::ProcessPendingRetryLockTxs(const std::vector<CTransactionRef>& retryTxs)
+void InstantSendSigner::ProcessPendingRetryLockTxs(const std::vector<CTransactionRef>& retryTxs, bool retroactive)
 {
     if (!m_isman.IsInstantSendEnabled()) {
         return;
@@ -158,7 +163,7 @@ void InstantSendSigner::ProcessPendingRetryLockTxs(const std::vector<CTransactio
                 // we're already in the middle of locking this one
                 continue;
             }
-            if (m_isman.IsLocked(tx->GetHash())) {
+            if (m_isman.CountsAsLocked(tx->GetHash())) {
                 continue;
             }
             if (m_isman.GetConflictingLock(*tx) != nullptr) {
@@ -176,13 +181,84 @@ void InstantSendSigner::ProcessPendingRetryLockTxs(const std::vector<CTransactio
             LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: retrying to lock\n", __func__, tx->GetHash().ToString());
         }
 
-        ProcessTx(*tx, false, Params().GetConsensus());
+        ProcessTx(*tx, retroactive, Params().GetConsensus());
         retryCount++;
     }
 
     if (retryCount != 0) {
         LogPrint(BCLog::INSTANTSEND, "%s -- retried %d TXs.\n", __func__, retryCount);
     }
+}
+
+std::pair<CTransactionRef, const CBlockIndex*> InstantSendSigner::FindInBlocksAbove(const uint256& txid, const CChain& chain,
+                                                                                   int final_height) const
+{
+    AssertLockHeld(::cs_main);
+    const CBlockIndex* const tip{chain.Tip()};
+    for (const CBlockIndex* pindex{tip}; pindex != nullptr && pindex->nHeight > final_height &&
+                                         tip->nHeight - pindex->nHeight < MAX_UNSETTLED_BLOCKS_READ;
+         pindex = pindex->pprev) {
+        CBlock block;
+        if (!m_chainman.m_blockman.ReadBlockFromDisk(block, *pindex)) continue;
+        for (const auto& tx : block.vtx) {
+            if (tx->GetHash() == txid) return {tx, pindex};
+        }
+    }
+    return {nullptr, nullptr};
+}
+
+bool InstantSendSigner::SpendsCollateralThroughUnsettledAncestor(const CTransaction& tx, Chainstate& chainstate,
+                                                                 int final_height) const
+{
+    AssertLockHeld(::cs_main);
+    const CChain& chain{chainstate.m_chain};
+    CDeterministicMNManager& dmnman{chainstate.m_special_tx.DeterministicMNManager()};
+    const auto tip_list{dmnman.GetListForBlock(chain.Tip())};
+
+    // (a transaction with more unsettled ancestors than this is not locked)
+    constexpr size_t MAX_ANCESTORS{1000};
+    std::vector<COutPoint> todo;
+    todo.reserve(tx.vin.size());
+    for (const auto& in : tx.vin) todo.push_back(in.prevout);
+    Uint256HashSet seen;
+    LOCK(m_mempool.cs);
+    while (!todo.empty()) {
+        if (seen.size() > MAX_ANCESTORS) return true;
+        const COutPoint outpoint{todo.back()};
+        todo.pop_back();
+        // (a coin the chain holds from a final block needs no lookup of its transaction)
+        if (const Coin& coin{chainstate.CoinsTip().AccessCoin(outpoint)}; !coin.IsSpent() && static_cast<int>(coin.nHeight) <= final_height) {
+            continue;
+        }
+        const uint256& txid{outpoint.hash};
+        if (!seen.insert(txid).second) continue;
+        uint256 block_hash;
+        auto parent{GetTransaction(nullptr, &m_mempool, txid, block_hash, m_chainman.m_blockman)};
+        const CBlockIndex* mined_in{nullptr};
+        if (parent == nullptr) {
+            // The transaction index follows a block it has not reached yet: the blocks that are
+            // not final are few, and are read
+            std::tie(parent, mined_in) = FindInBlocksAbove(txid, chain, final_height);
+            if (parent == nullptr) continue;
+        } else if (!block_hash.IsNull()) {
+            mined_in = m_chainman.m_blockman.LookupBlockIndex(block_hash);
+            if (mined_in == nullptr || !chain.Contains(mined_in) || mined_in->nHeight <= final_height) continue;
+        }
+        CDeterministicMNList list;
+        try {
+            list = mined_in != nullptr ? dmnman.GetListForBlock(mined_in->pprev) : tip_list;
+        } catch (const evo::LocalStateError&) {
+            // (a block at the base of a snapshot chainstate: no list to tell, so no lock)
+            return true;
+        } catch (const EvoDbMissingStateError&) {
+            return true;
+        }
+        for (const auto& in : parent->vin) {
+            if (list.GetMNByCollateral(in.prevout) != nullptr) return true;
+            todo.push_back(in.prevout);
+        }
+    }
+    return false;
 }
 
 bool InstantSendSigner::CheckCanLock(const CTransaction& tx, bool printDebug, const Consensus::Params& params) const
@@ -200,6 +276,59 @@ bool InstantSendSigner::CheckCanLock(const CTransaction& tx, bool printDebug, co
     if (tx.vin.empty()) {
         // can't lock TXs without inputs (e.g. quorum commitments)
         return false;
+    }
+    if (params.PqmnCanActivate()) {
+        // No lock for a spend of a masternode collateral that has a withdrawal address in the
+        // tip's list: a lock made before the address is set binds only until the address takes
+        // effect, and none is made from then on. (A spend that is mined has taken its masternode
+        // out of the list: a lock on it is one on a mined transaction.)
+        // (the ChainLock first, then cs_main)
+        const bool chainlocks_enabled{m_chainlocks.IsEnabled()};
+        const CBlockIndex* best_chainlocked{m_chainlocks.GetBestChainlockWithPindex().second};
+        LOCK(::cs_main);
+        Chainstate& chainstate{m_chainman.ActiveChainstate()};
+        const CBlockIndex* const tip{chainstate.m_chain.Tip()};
+        if (tip != nullptr && IsPqmnActiveAfter(tip, m_chainman)) {
+            const auto list{chainstate.m_special_tx.DeterministicMNManager().GetListForBlock(tip)};
+            if (std::ranges::any_of(tx.vin, [&](const auto& in) {
+                    const auto dmn{list.GetMNByCollateral(in.prevout)};
+                    return dmn != nullptr && dmn->pdmnState->pq.IsLocked();
+                })) {
+                if (printDebug) {
+                    LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: spends a masternode collateral that has a predefined "
+                             "withdrawal address\n", __func__, tx.GetHash().ToString());
+                }
+                return false;
+            }
+            // No lock for a spend of a listed collateral with any other input: a lock that may come to
+            // bind nothing holds no other coin, so every lock that conflicts with it spends the
+            // collateral too and develop's vote check settles which is made
+            if (tx.vin.size() > 1 &&
+                std::ranges::any_of(tx.vin, [&](const auto& in) { return list.GetMNByCollateral(in.prevout) != nullptr; })) {
+                if (printDebug) {
+                    LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: spends a masternode collateral together with another input\n",
+                             __func__, tx.GetHash().ToString());
+                }
+                return false;
+            }
+            // No lock for a transaction that builds on a spend of a masternode collateral that is
+            // unconfirmed or in a block that is not final: the lock of that spend may come to bind
+            // nothing once the collateral has an address, and one that builds on it would bind on by
+            // its own inputs
+            if (best_chainlocked != nullptr && !chainstate.m_chain.Contains(best_chainlocked)) best_chainlocked = nullptr;
+            const bool chainlocks_on{chainlocks_enabled && tip->pprev != nullptr && tip->pprev->nHeight >= params.DIP0008Height};
+            const CBlockIndex* const final_block{
+                instantsend::FinalBlock(tip, best_chainlocked, chainlocks_on, params.nInstantSendKeepLock)};
+            // (with no ChainLocked block yet, the blocks as deep as InstantSend keeps the locks of mined transactions)
+            const int final_height{final_block != nullptr ? final_block->nHeight : tip->nHeight - params.nInstantSendKeepLock};
+            if (SpendsCollateralThroughUnsettledAncestor(tx, chainstate, final_height)) {
+                if (printDebug) {
+                    LogPrint(BCLog::INSTANTSEND, "%s -- txid=%s: an ancestor not yet final spends a masternode collateral\n",
+                             __func__, tx.GetHash().ToString());
+                }
+                return false;
+            }
+        }
     }
 
     return std::ranges::all_of(tx.vin, [&](const auto& in) {
@@ -271,7 +400,7 @@ bool InstantSendSigner::CheckCanLock(const COutPoint& outpoint, bool printDebug,
 {
     int nInstantSendConfirmationsRequired = params.nInstantSendConfirmationsRequired;
 
-    if (m_isman.IsLocked(outpoint.hash)) {
+    if (m_isman.CountsAsLocked(outpoint.hash)) {
         // if prevout was ix locked, allow locking of descendants (no matter if prevout is in mempool or already mined)
         return true;
     }

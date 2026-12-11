@@ -123,6 +123,7 @@
 #include <governance/governance.h>
 #include <governance/superblock.h>
 #include <governance/net_governance.h>
+#include <instantsend/collateral_rule.h>
 #include <instantsend/instantsend.h>
 #include <instantsend/net_instantsend.h>
 #include <instantsend/signing.h>
@@ -2135,6 +2136,7 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
         node.chainman = std::make_unique<ChainstateManager>(*Assert(node.shutdown), chainman_opts, blockman_opts);
         ChainstateManager& chainman = *node.chainman;
+        if (node.isman) instantsend::RegisterCollateralLockRule(*node.isman, chainman, *node.chainlocks);
 
         // This is defined and set here instead of inline in validation.h to avoid a hard
         // dependency between validation and index/base, since the latter is not in
@@ -2492,6 +2494,10 @@ bool AppInitMain(NodeContext& node, interfaces::BlockAndHeaderTipInfo* tip_info)
 
     // ********************************************************* Step 10a: schedule Dash-specific tasks
 
+    // Where a lock rule applies, what is forgotten depends on the best ChainLock: InstantSend starts with it
+    if (WITH_LOCK(::cs_main, return node.isman->Rules().AppliesAfter(chainman.ActiveChain().Tip()))) {
+        node.clhandler->RestoreBestChainLock(*chainman.ActiveEvo().qman);
+    }
     node.peerman->StartHandlers();
     node.clhandler->Start();
 

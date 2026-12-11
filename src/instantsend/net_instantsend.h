@@ -5,7 +5,9 @@
 #ifndef BITCOIN_INSTANTSEND_NET_INSTANTSEND_H
 #define BITCOIN_INSTANTSEND_NET_INSTANTSEND_H
 
+#include <kernel/cs_main.h>
 #include <net_processing.h>
+#include <sync.h>
 #include <util/threadinterrupt.h>
 #include <validationinterface.h>
 
@@ -70,6 +72,8 @@ protected:
     void SynchronousUpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIndex* pindexFork,
                                     bool fInitialDownload) override;
     void UpdatedBlockTip(const CBlockIndex* pindexNew, const CBlockIndex* pindexFork, bool fInitialDownload) override;
+    /** Once blocks are imported at start: the rules' views at the tip the import ended at, and what they forget goes */
+    void InitializeCurrentBlockTip(const CBlockIndex* tip, bool ibd) override;
     void TransactionAddedToMempool(const CTransactionRef&, int64_t, uint64_t mempool_sequence) override;
     void TransactionRemovedFromMempool(const CTransactionRef& ptx, MemPoolRemovalReason reason,
                                        uint64_t mempool_sequence) override;
@@ -93,7 +97,8 @@ private:
         const std::vector<instantsend::PendingISLockEntry>& pend);
 
     void ProcessPendingISLocks(std::vector<instantsend::PendingISLockEntry>&& locks_to_process);
-    void ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock);
+    /** Whether the lock was stored (or waits for its transaction) */
+    bool ProcessInstantSendLock(NodeId from, const uint256& hash, const instantsend::InstantSendLockPtr& islock);
     void RemoveMempoolConflictsForLock(const uint256& hash, const instantsend::InstantSendLock& islock);
 
     Uint256HashSet ProcessPendingInstantSendLocks(
@@ -108,6 +113,11 @@ private:
 
     void HandleFullyConfirmedBlock(const CBlockIndex* pindex);
     void ClearConflicting(const Uint256HashMap<CTransactionRef>& to_delete);
+
+    /** The rules' views anew, at the tip and the best ChainLock in the active chain */
+    void RefreshLockViews() EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    /** Forgotten locks go; if any did, a masternode tries every transaction that counts as unlocked again */
+    void AfterLockViews();
 
     llmq::CInstantSendManager& m_is_manager;
     instantsend::InstantSendSigner* m_signer; // non-null only for masternode

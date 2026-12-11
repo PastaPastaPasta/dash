@@ -54,7 +54,7 @@ constexpr bool ValidDeployment(DeploymentPos dep) { return dep < MAX_VERSION_BIT
 /** The post-quantum masternode rules, which DEPLOYMENT_PQAI activates. Chain parameters, not options. */
 struct PQMNParams {
     //! Blocks after the block that first gave a collateral its withdrawal address from which
-    //! every spend of the collateral must pay it
+    //! every spend of the collateral must pay it, and no InstantSend lock decides about it
     int lockDelayBlocks{576};
 };
 

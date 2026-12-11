@@ -7,6 +7,7 @@
 
 #include <instantsend/db.h>
 #include <instantsend/lock.h>
+#include <instantsend/lockrules.h>
 
 #include <net_types.h>
 #include <protocol.h>
@@ -15,6 +16,7 @@
 #include <threadsafety.h>
 #include <unordered_lru_cache.h>
 
+#include <atomic>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -56,6 +58,9 @@ class CInstantSendManager
 private:
     instantsend::CInstantSendDb db;
     CSporkManager& spork_manager;
+    instantsend::LockRules m_rules;
+    //! Set by RulesChanged, taken by whoever makes the rules' views (TakeRulesChanged)
+    std::atomic<bool> m_rules_changed{false};
 
     // Hard ceiling on the number of peer-supplied InstantSend locks retained in each of
     // the pending queues -- pendingInstantSendLocks (received, not yet BLS-verified) and
@@ -106,6 +111,19 @@ public:
     explicit CInstantSendManager(CSporkManager& sporkman, const util::DbWrapperParams& db_params);
     ~CInstantSendManager();
 
+    using DisregardLock = instantsend::LockRules::DisregardLock;
+    /** The rules under which a stored lock may stop binding; after registering any, call RulesChanged() */
+    instantsend::LockRules& Rules() { return m_rules; }
+    const instantsend::LockRules& Rules() const { return m_rules; }
+    /** The views are made anew and the stored locks scanned for forgotten ones (NetInstantSend), whenever rules are registered */
+    void RulesChanged();
+    /** Makes the rules' views anew, at a tip and the best ChainLocked block in its chain (LockRules::Refresh) */
+    void RefreshRules(const CBlockIndex* tip, const CBlockIndex* best_chainlocked) EXCLUSIVE_LOCKS_REQUIRED(::cs_main);
+    /** Whether rules were registered since this was last asked */
+    bool TakeRulesChanged() { return m_rules_changed.exchange(false); }
+    /** Every stored lock, and every lock that waits for its transaction, that the rules forget, goes, if what they forget changed (LockRules::TakeForgetScan; tipHeight: for its archive entry) */
+    std::vector<instantsend::InstantSendLockPtr> RemoveForgottenLocks(int tipHeight) EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+
     void AddNonLockedTx(const CTransactionRef& tx, const CBlockIndex* pindexMined)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingLocks, !cs_timingsTxSeen);
     void RemoveNonLockedTx(const uint256& txid, bool retryChildren, bool keepMined = false)
@@ -122,10 +140,18 @@ public:
         EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked, !cs_pendingLocks);
     bool HasTxForLock(const uint256& islockHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 
+    /** Whether a lock of the transaction is stored (where a rule applies, one that is not forgotten) */
     bool IsLocked(const uint256& txHash) const;
-    bool IsWaitingForTx(const uint256& txHash) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
-    instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx) const;
-    std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> ConflictingISLockIfAny(const CTransaction& tx) const;
+    /** Whether a stored lock of the transaction binds the block built on the tip: what counts as locked for the wallet, the RPCs, miners and signers */
+    bool CountsAsLocked(const uint256& txHash) const;
+    /** Whether a stored lock of the transaction settles it for a ChainLock (LockRules::SettlesForChainLock): asked by the ChainLock signer only */
+    bool SettlesForChainLock(const uint256& txHash) const;
+    /** Whether a lock of the transaction waits for it, not forgotten and not passed over by `disregard` */
+    bool IsWaitingForTx(const uint256& txHash, const DisregardLock& disregard = {}) const EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    /** A stored lock of another transaction on an input of tx, neither forgotten nor passed over by `disregard` */
+    instantsend::InstantSendLockPtr GetConflictingLock(const CTransaction& tx, const DisregardLock& disregard = {}) const;
+    std::optional<std::pair</*islock_hash=*/uint256, /*txid=*/uint256>> ConflictingISLockIfAny(
+        const CTransaction& tx, const DisregardLock& disregard = {}) const;
     void RemoveConflictingISLocksByTx(const CTransaction& tx) EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
 
     /* Helpers for communications between CInstantSendManager & NetInstantSend */
@@ -136,6 +162,8 @@ public:
     void SetFetchPendingActive(bool active) EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
     /** The tracked transactions that are neither locked nor mined */
     [[nodiscard]] std::vector<CTransactionRef> GetUnminedNonLockedTxs() const EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked);
+    /** The tracked transactions that are mined and not locked */
+    [[nodiscard]] std::vector<CTransactionRef> GetMinedNonLockedTxs() const EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked);
     /** Whether a tracked transaction that is not locked is mined */
     [[nodiscard]] bool IsMinedNonLocked(const uint256& txid) const EXCLUSIVE_LOCKS_REQUIRED(!cs_nonLocked);
     /** Stop retrying to lock a transaction, which stays tracked */
@@ -146,8 +174,12 @@ public:
     void RemoveBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
     void WriteBlockISLocks(const std::shared_ptr<const CBlock>& pblock, const CBlockIndex* pindex);
     void WriteNewISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, std::optional<int> minedHeight);
-    void AddPendingISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
+    /** Parks a verified lock until its transaction arrives; false if the queue is full */
+    [[nodiscard]] bool AddPendingISLock(const uint256& hash, const instantsend::InstantSendLockPtr& islock, NodeId from)
         EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
+    /** Removes the lock by itself if the rules forget it (one may be forgotten from a view made after it was checked) */
+    [[nodiscard]] bool RemoveIfForgotten(const uint256& hash, const instantsend::InstantSendLock& islock)
+        EXCLUSIVE_LOCKS_REQUIRED(!cs_height_cache);
     //! Forget a lock that waits for its transaction.
     void RemovePendingNoTxLock(const uint256& hash) EXCLUSIVE_LOCKS_REQUIRED(!cs_pendingLocks);
 

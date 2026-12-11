@@ -14,6 +14,7 @@
 #include <sync.h>
 #include <threadsafety.h>
 
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -167,6 +168,12 @@ public:
      *  pindexPrev has on that collateral. True for every other transaction. */
     bool CheckMoveSignature(const CTransaction& tx, gsl::not_null<const CBlockIndex*> pindexPrev,
                             TxValidationState& state) const;
+    /** For the block after pindexPrev: which inputs of an InstantSend lock make it bind nothing
+     *  there. A collateral whose address binds the block, and one whose address a block of this
+     *  chain ended while it was in force: a lock that decided nothing once decides nothing on
+     *  that chain again. Empty where DEPLOYMENT_PQAI is not active. Ask it only of the inputs of
+     *  a lock: it reads the EvoDB. */
+    [[nodiscard]] std::function<bool(const COutPoint&)> LockBindsNothingFilter(const CBlockIndex* pindexPrev) const;
     /** The ChainLock certified by `pindex`'s coinbase. At the base of a snapshot
      *  chainstate it comes from the carried coinbase. Without the block's data a
      *  snapshot chainstate answers UNAVAILABLE; one validated from genesis keeps

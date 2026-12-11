@@ -191,6 +191,9 @@ public:
     //! Check if transaction is locked by InstantSendManager
     virtual bool isInstantSendLockedTx(const uint256& hash) = 0;
 
+    //! Whether a transaction that is locked by InstantSend may stop being so without a block
+    virtual bool instantSendLocksMayLapse() = 0;
+
     //! Check if block is chainlocked.
     virtual bool hasChainLock(int height, const uint256& hash) = 0;
 

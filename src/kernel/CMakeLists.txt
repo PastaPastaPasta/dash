@@ -57,6 +57,7 @@ add_library(bitcoinkernel STATIC EXCLUDE_FROM_ALL
   ../instantsend/db.cpp
   ../instantsend/instantsend.cpp
   ../instantsend/lock.cpp
+  ../instantsend/lockrules.cpp
   chain.cpp
   chainparams.cpp
   checks.cpp

@@ -444,8 +444,16 @@ bool BlockAssembler::TestPackage(uint64_t packageSize, unsigned int packageSigOp
 bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& package) const
 {
     const SpecialTxRules special_tx_rules{GetSpecialTxRules(m_chainstate.m_chain.Tip(), m_chainstate.m_chainman)};
+    // Where a lock rule applies, a lock may bind a transaction's input only from some block on:
+    // a transaction that conflicts with a lock that binds the next block is left out, as
+    // ConnectBlock would refuse it (instantsend/lockrules.h)
+    const auto* const locks{m_chainstate.m_isman};
+    const auto disregard_lock{locks != nullptr ? locks->Rules().BindsNothingAfter(m_chainstate.m_chain.Tip()) : nullptr};
     for (CTxMemPool::txiter it : package) {
         if (!IsFinalTx(it->GetTx(), nHeight, m_lock_time_cutoff)) {
+            return false;
+        }
+        if (disregard_lock && locks->ConflictingISLockIfAny(it->GetTx(), disregard_lock)) {
             return false;
         }
 
@@ -490,7 +498,7 @@ bool BlockAssembler::TestPackageTransactions(const CTxMemPool::setEntries& packa
         }
 
         const auto& txid = it->GetTx().GetHash();
-        if (auto* isman{m_chainstate.m_isman}; isman == nullptr || !isman->IsInstantSendEnabled() || isman->IsLocked(txid)) {
+        if (auto* isman{m_chainstate.m_isman}; isman == nullptr || !isman->IsInstantSendEnabled() || isman->CountsAsLocked(txid)) {
             continue;
         }
 
