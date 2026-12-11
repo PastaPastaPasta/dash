@@ -2602,6 +2602,17 @@ TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& comp
                 input.non_witness_utxo = wtx.tx;
             }
         }
+
+        // The script managers take an input with a final witness as signed once it has the transaction it
+        // spends, so they would not refuse one that lacks the output
+        if (!input.final_script_witness.IsNull() && input.non_witness_utxo && txin.prevout.n >= input.non_witness_utxo->vout.size()) {
+            return TransactionError::MISSING_INPUTS;
+        }
+
+        // A final witness that came alone is finalized with its commitment, which needs no key
+        if (finalize && !input.final_script_witness.IsNull()) {
+            SignPSBTInput(DUMMY_SIGNING_PROVIDER, psbtx, i, &txdata, sighash_type, /*out_sigdata=*/nullptr, /*finalize=*/true);
+        }
     }
 
     // Fill in information from ScriptPubKeyMans
@@ -2621,8 +2632,8 @@ TransactionError CWallet::FillPSBT(PartiallySignedTransaction& psbtx, bool& comp
 
     // Complete if every input is now signed
     complete = true;
-    for (const auto& input : psbtx.inputs) {
-        complete &= PSBTInputSigned(input);
+    for (unsigned int i = 0; i < psbtx.inputs.size(); ++i) {
+        complete &= PSBTInputSigned(psbtx, i);
     }
 
     return TransactionError::OK;
