@@ -46,7 +46,7 @@ mapping of messages to the curve.
    `src/md/sha.h`, `src/md/blake2.h`). At the base, `RLC_LABEL` prefixes every
    external symbol of the library except 25: `md_keccak_init`,
    `md_keccak_absorb` and `md_keccak_squeeze`, which `relic_label.h` does not
-   list, and the 22 functions of the SHA-2 code of RFC 6234 and the BLAKE2s
+   list, and the 22 functions of the SHA-2 code of RFC 4634 and the BLAKE2s
    reference, whose headers do not include it. The three are added to the list,
    the 22 are added under a heading of their own, and the two headers include
    `relic_label.h`. Without `RLC_LABEL` nothing changes.
