@@ -9,6 +9,8 @@
 #include <governance/governance.h>
 #include <governance/superblock.h>
 #include <masternode/sync.h>
+#include <pqmn/keys.h>
+#include <pqmn/signing.h>
 
 #include <chainparams.h>
 #include <logging.h>
@@ -160,7 +162,14 @@ std::optional<const CGovernanceObject> GovernanceSigner::CreateGovernanceTrigger
         return std::nullopt;
     }
     gov_sb.SetMasternodeOutpoint(m_mn_activeman.GetOutPoint());
-    gov_sb.SetSignature(m_mn_activeman.SignBasic(gov_sb.GetSignatureHash()));
+    {
+        const uint256 sig_hash{gov_sb.GetSignatureHash()};
+        std::vector<uint8_t> sig{m_mn_activeman.SignBasic(sig_hash)};
+        const auto lattice_sig{m_mn_activeman.SignPq(
+            pqmn::GovernanceObjectMessage(pqmn::ChainId(Params().GetConsensus()), m_mn_activeman.GetProTxHash(), sig_hash))};
+        sig.insert(sig.end(), lattice_sig.begin(), lattice_sig.end());
+        gov_sb.SetSignature(sig);
+    }
 
     if (std::string strError;
         !gov_sb.IsValidLocally(m_dmnman.GetListAtChainTip(), m_chainman, m_govman.GetCollateralSource(), strError, true)) {
@@ -291,7 +300,14 @@ bool GovernanceSigner::VoteFundingTrigger(const uint256& nHash, const vote_outco
 {
     CGovernanceVote vote(m_mn_activeman.GetOutPoint(), nHash, VOTE_SIGNAL_FUNDING, outcome);
     vote.SetTime(NodeClock::now());
-    vote.SetSignature(m_mn_activeman.SignBasic(vote.GetSignatureHash()));
+    {
+        const uint256 sig_hash{vote.GetSignatureHash()};
+        std::vector<uint8_t> sig{m_mn_activeman.SignBasic(sig_hash)};
+        const auto lattice_sig{m_mn_activeman.SignPq(pqmn::VoteMessage(pqmn::ChainId(Params().GetConsensus()), pqmn::Role::OPERATOR,
+                                                                       m_mn_activeman.GetProTxHash(), sig_hash))};
+        sig.insert(sig.end(), lattice_sig.begin(), lattice_sig.end());
+        vote.SetSignature(sig);
+    }
 
     CGovernanceException exception;
     if (!m_govman.ProcessVoteAndRelay(vote, exception)) {
@@ -301,6 +317,19 @@ bool GovernanceSigner::VoteFundingTrigger(const uint256& nHash, const vote_outco
     }
 
     return true;
+}
+
+bool GovernanceSigner::VotedFundingTriggerStands() const
+{
+    if (!m_govman.AcceptsLatticeSignatures()) return true;
+    const auto govobj{m_govman.FindConstGovernanceObject(Assert(votedFundingYesTrigger)->hash)};
+    if (!govobj) return false;
+    const auto tip_mn_list{m_dmnman.GetListAtChainTip()};
+    if (!govobj->IsSignedByMasternodeOf(tip_mn_list, m_dmnman)) return false;
+    // The vote is read against this masternode's keys now, whether or not the votes of its
+    // earlier keys have been cleaned up yet
+    const auto dmn{tip_mn_list.GetMNByCollateral(m_mn_activeman.GetOutPoint())};
+    return dmn && govobj->HasCurrentVoteSignedBy(*dmn, VOTE_SIGNAL_FUNDING, VOTE_OUTCOME_YES, m_dmnman);
 }
 
 bool GovernanceSigner::HasAlreadyVotedFundingTrigger() const
@@ -315,7 +344,8 @@ void GovernanceSigner::ResetVotedFundingTrigger()
 
 void GovernanceSigner::UpdatedBlockTip(const CBlockIndex* pindex)
 {
-    if (votedFundingYesTrigger.has_value() && pindex->nHeight >= votedFundingYesTrigger->superblock_height) {
+    if (votedFundingYesTrigger.has_value() &&
+        (pindex->nHeight >= votedFundingYesTrigger->superblock_height || !VotedFundingTriggerStands())) {
         ResetVotedFundingTrigger();
     }
     const auto sb_opt = CreateSuperblockCandidate(pindex->nHeight);

@@ -54,6 +54,11 @@ public:
 
 private:
     bool HasAlreadyVotedFundingTrigger() const;
+    /** Whether the trigger this masternode voted for is still there, still counts for its
+     *  superblock and still has the vote, signed by this masternode's keys. It does not after a
+     *  change of the operator keys of the masternode that made it, or of this one: the
+     *  masternode then votes anew, for a trigger that counts. */
+    bool VotedFundingTriggerStands() const;
     bool VoteFundingTrigger(const uint256& nHash, const vote_outcome_enum_t outcome);
     std::optional<const CGovernanceObject> CreateGovernanceTrigger(const std::optional<const CSuperblock>& sb_opt);
     std::optional<const CSuperblock> CreateSuperblockCandidate(int nHeight) const;
