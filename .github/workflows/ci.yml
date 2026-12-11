@@ -101,6 +101,56 @@ jobs:
       - name: Test
         run: ctest --test-dir build -j "$(sysctl -n hw.ncpu)" -LE reference
 
+  # The BSDs, whose C and C++ libraries differ from those of Linux and macOS: no <alloca.h>, and libc++
+  # on FreeBSD and OpenBSD. Each job builds with the system's compiler (GCC 12 from pkgsrc on NetBSD)
+  # in a virtual machine and runs the same tests as the other hosts. RELIC's own test programs are not
+  # built here: one of them defines hmac(), which NetBSD's <stdlib.h> declares.
+  bsd:
+    name: ${{ matrix.host.name }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        host:
+          - { name: x86_64-unknown-freebsd 15.0, os: freebsd }
+          - { name: x86_64-unknown-openbsd 7.8, os: openbsd }
+          - { name: x86_64-unknown-netbsd 10.1, os: netbsd }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test on FreeBSD
+        if: matrix.host.os == 'freebsd'
+        uses: vmactions/freebsd-vm@v1.6.0
+        with:
+          release: '15.0'
+          usesh: true
+          prepare: pkg install -y cmake python3
+          run: |
+            cmake -B build -DBLS24_WERROR=ON
+            cmake --build build -j "$(sysctl -n hw.ncpu)"
+            ctest --test-dir build -j "$(sysctl -n hw.ncpu)" -LE reference --timeout 3600
+      - name: Build and test on OpenBSD
+        if: matrix.host.os == 'openbsd'
+        uses: vmactions/openbsd-vm@v1.4.9
+        with:
+          release: '7.8'
+          usesh: true
+          prepare: pkg_add cmake python%3
+          run: |
+            cmake -B build -DBLS24_WERROR=ON
+            cmake --build build -j "$(sysctl -n hw.ncpu)"
+            ctest --test-dir build -j "$(sysctl -n hw.ncpu)" -LE reference --timeout 3600
+      - name: Build and test on NetBSD
+        if: matrix.host.os == 'netbsd'
+        uses: vmactions/netbsd-vm@v1.5.3
+        with:
+          release: '10.1'
+          usesh: true
+          prepare: /usr/sbin/pkg_add cmake gcc12 python312
+          run: |
+            cmake -B build -DCMAKE_C_COMPILER=/usr/pkg/gcc12/bin/gcc -DCMAKE_CXX_COMPILER=/usr/pkg/gcc12/bin/g++ -DBLS24_WERROR=ON
+            cmake --build build -j "$(sysctl -n hw.ncpu)"
+            ctest --test-dir build -j "$(sysctl -n hw.ncpu)" -LE reference --timeout 3600
+
   # RELIC's own test programs are not built here: they reach functions the library does not,
   # which the integer checks would have to be told about one by one.
   sanitizers:
