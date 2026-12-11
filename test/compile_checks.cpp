@@ -10,7 +10,7 @@
 
 #include <array>
 #include <cstdint>
-#include <string>
+#include <span>
 #include <vector>
 
 namespace {
@@ -28,7 +28,7 @@ static_assert(std::is_convertible_v<uint256, bls24::Bytes32>);
 static_assert(!std::is_convertible_v<std::array<uint8_t, 31>, bls24::Bytes32>);
 static_assert(!std::is_convertible_v<std::array<uint8_t, 33>, bls24::Bytes32>);
 static_assert(!std::is_convertible_v<std::vector<uint8_t>, bls24::Bytes32>);
-static_assert(!std::is_convertible_v<std::basic_string<unsigned char>, bls24::Bytes32>);
+static_assert(!std::is_convertible_v<std::span<const uint8_t>, bls24::Bytes32>);
 static_assert(!std::is_convertible_v<SizedByValue, bls24::Bytes32>);
 static_assert(!std::is_convertible_v<const uint8_t*, bls24::Bytes32>);
 } // namespace
