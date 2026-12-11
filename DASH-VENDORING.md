@@ -1,7 +1,7 @@
 # RELIC, the `dash-subtree` branch
 
 This branch is a subset of [RELIC](https://github.com/relic-toolkit/relic), an
-elliptic-curve and pairing library, with two local changes. It exists to be
+elliptic-curve and pairing library, with three local changes. It exists to be
 pulled as a git subtree: `git subtree` cannot leave paths out, so the trim and
 the changes are commits here, on top of upstream's history.
 
@@ -50,6 +50,13 @@ mapping of messages to the curve.
    reference, whose headers do not include it. The three are added to the list,
    the 22 are added under a heading of their own, and the two headers include
    `relic_label.h`. Without `RLC_LABEL` nothing changes.
+5. **alloc: no `<alloca.h>` where the compiler's builtin is used**
+   (`include/relic_alloc.h`). With stack allocation, GCC and Clang allocate
+   through `__builtin_alloca_with_align`, which needs no header, but the header
+   still included `<alloca.h>`. FreeBSD, OpenBSD and NetBSD have no such header
+   (they declare `alloca` in `<stdlib.h>`), so nothing that includes
+   `relic_core.h` compiled there. The header is now included only for other
+   compilers. MSVC, MinGW and dynamic allocation are unchanged.
 
 `git diff 0.8.0 -- . ':!DASH-VENDORING.md'` shows the trim and the changes, and
 `git diff 0.8.0 --diff-filter=M` the changes alone.

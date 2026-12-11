@@ -54,7 +54,7 @@
 
 #if RLC_ALLOC == RLC_DYNAMIC
 #include <stdlib.h>
-#else
+#elif !defined(__GNUC__)
 #include <alloca.h>
 #endif
 
