@@ -126,6 +126,8 @@ BASE_SCRIPTS = [
     'feature_pqmn_shared.py',
     'feature_pqmn_dormancy.py',
     'feature_pqmn_consent.py',
+    'feature_pqmn_instantsend.py',
+    'feature_pqmn_instantsend_quorum.py',
     'feature_pqmn_mempool.py',
     'feature_pqmn_operator_key_unique.py',
     'feature_masternode_shares.py',
