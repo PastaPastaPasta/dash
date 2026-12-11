@@ -4,7 +4,7 @@
 library 0.1.0
 # Not tagged. MAJOR changes when a byte of an existing vector changes.
 
-relic_subtree_commit 57f44dba6929e275d284753e007fa378b9c8a02a
+relic_subtree_commit 56f55f39617edd6199fef887746607f331c18e9c
 # relic/ is a git subtree of the dash-subtree branch of the RELIC fork at this
 # commit: upstream's history up to the base, a commit that removes the files
 # the library does not use, and the patches below.
