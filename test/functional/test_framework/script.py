@@ -6,6 +6,7 @@
 
 This file is modified from python-bitcoinlib.
 """
+import struct
 import unittest
 from typing import List, Dict
 
@@ -13,6 +14,7 @@ from .messages import (
     CTransaction,
     CTxOut,
     hash256,
+    ser_string,
     ser_string_vector,
     sha256,
 )
@@ -239,6 +241,12 @@ OP_NOP8 = CScriptOp(0xb7)
 OP_NOP9 = CScriptOp(0xb8)
 OP_NOP10 = CScriptOp(0xb9)
 
+# post-quantum signature checks of a leaf script
+OP_CHECKMLDSA65SIG = CScriptOp(0xbc)
+OP_CHECKMLDSA65SIGVERIFY = CScriptOp(0xbd)
+OP_CHECKSLHDSA192SSIG = CScriptOp(0xbe)
+OP_CHECKSLHDSA192SSIGVERIFY = CScriptOp(0xbf)
+
 # template matching params
 OP_SMALLINTEGER = CScriptOp(0xfa)
 OP_PUBKEYS = CScriptOp(0xfb)
@@ -359,6 +367,10 @@ OPCODE_NAMES.update({
     OP_NOP8: 'OP_NOP8',
     OP_NOP9: 'OP_NOP9',
     OP_NOP10: 'OP_NOP10',
+    OP_CHECKMLDSA65SIG: 'OP_CHECKMLDSA65SIG',
+    OP_CHECKMLDSA65SIGVERIFY: 'OP_CHECKMLDSA65SIGVERIFY',
+    OP_CHECKSLHDSA192SSIG: 'OP_CHECKSLHDSA192SSIG',
+    OP_CHECKSLHDSA192SSIGVERIFY: 'OP_CHECKSLHDSA192SSIGVERIFY',
     OP_SMALLINTEGER: 'OP_SMALLINTEGER',
     OP_PUBKEYS: 'OP_PUBKEYS',
     OP_PUBKEYHASH: 'OP_PUBKEYHASH',
@@ -683,7 +695,96 @@ def witness_commitment_script(stack):
     return CScript([OP_RETURN, sha256(tag + tag + ser_string_vector(stack))])
 
 
+# Post-quantum outputs (dashpay/dips#202): OP_2 <root of a tree of leaf scripts>
+LEAF_VERSION = 0xd0
+KEY_VERSION_ECDSA = 0x00
+KEY_VERSION_MLDSA65 = 0x01
+KEY_VERSION_SLHDSA192S = 0x02
+
+
+def tagged_hash(tag, data):
+    tag_hash = sha256(tag.encode())
+    return sha256(tag_hash + tag_hash + data)
+
+
+def leaf_hash(script, leaf_version=LEAF_VERSION):
+    return tagged_hash("TapLeaf", bytes([leaf_version]) + ser_string(bytes(script)))
+
+
+def branch_hash(a, b):
+    return tagged_hash("TapBranch", a + b if a < b else b + a)
+
+
+def merkle_root_script(root):
+    """The output script that commits to a tree with this root"""
+    return CScript([OP_2, root])
+
+
+def leaf_signature_hash(tx, in_pos, spent_outputs, hash_type, leaf, key_version):
+    """The message a signature in a leaf script signs: BIP 342's with the hash of the special
+    transaction payload. `spent_outputs` are the CTxOut each input of `tx` spends."""
+    output_type = hash_type & ~SIGHASH_ANYONECANPAY
+    anyone_can_pay = bool(hash_type & SIGHASH_ANYONECANPAY)
+    assert output_type in (SIGHASH_ALL, SIGHASH_NONE, SIGHASH_SINGLE)
+    msg = bytes([0x00, hash_type])
+    msg += struct.pack("<HH", tx.nVersion & 0xffff, tx.nType)
+    msg += struct.pack("<I", tx.nLockTime)
+    if not anyone_can_pay:
+        msg += sha256(b"".join(i.prevout.serialize() for i in tx.vin))
+        msg += sha256(b"".join(struct.pack("<q", o.nValue) for o in spent_outputs))
+        msg += sha256(b"".join(ser_string(bytes(o.scriptPubKey)) for o in spent_outputs))
+        msg += sha256(b"".join(struct.pack("<I", i.nSequence) for i in tx.vin))
+    if output_type == SIGHASH_ALL:
+        msg += sha256(b"".join(o.serialize() for o in tx.vout))
+    msg += bytes([0x02])
+    if anyone_can_pay:
+        msg += tx.vin[in_pos].prevout.serialize() + spent_outputs[in_pos].serialize() + struct.pack("<I", tx.vin[in_pos].nSequence)
+    else:
+        msg += struct.pack("<I", in_pos)
+    if output_type == SIGHASH_SINGLE:
+        msg += sha256(tx.vout[in_pos].serialize())
+    msg += leaf_hash(leaf) + bytes([key_version]) + b"\xff\xff\xff\xff"
+    payload = tx.vExtraPayload if tx.nVersion >= 3 and tx.nType != 0 else b""
+    msg += sha256(ser_string(payload))
+    return tagged_hash("TapSighash", msg)
+
+
 class TestFrameworkScript(unittest.TestCase):
+    def test_script_trees(self):
+        """The tree and signature hash vectors of dashpay/dips#202"""
+        slhdsa_key = bytes(range(1, 49))
+        mldsa_key = bytes((i + 1) % 256 for i in range(1952))
+        ecdsa_key = bytes.fromhex("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+        leaf_a = CScript([slhdsa_key, OP_CHECKSLHDSA192SSIG])
+        leaf_b = CScript([mldsa_key, OP_CHECKMLDSA65SIG])
+        leaf_c = CScript([ecdsa_key, OP_CHECKSIG])
+        self.assertEqual(leaf_hash(leaf_a).hex(), "7afa108ceba89642bbb00f9f8e316450966be8c8a84307b2045fa102aa17f4ae")
+        self.assertEqual(leaf_hash(leaf_b).hex(), "50124229cc72192d9772716f64f92cfba628aac96ee713b93a840a1f4d6fe7ec")
+        self.assertEqual(leaf_hash(leaf_c).hex(), "0e2116d8b22a2e0680da863531caf1fdcb91a76ace824e779d75f02273f49086")
+        root_ab = branch_hash(leaf_hash(leaf_a), leaf_hash(leaf_b))
+        self.assertEqual(root_ab.hex(), "3553636fd09dfe83709bb60ffdf4c84f71e3185316fcea50f225f38e7627949d")
+
+        from .messages import COutPoint, CTransaction, CTxIn, CTxOut
+        tx = CTransaction()
+        tx.nVersion = 3
+        tx.nType = 8
+        tx.nLockTime = 7
+        tx.vin = [CTxIn(COutPoint(1, 0), nSequence=0xfffffffe), CTxIn(COutPoint(2, 1), nSequence=0xfffffffd)]
+        tx.vout = [CTxOut(40 * 10**8, CScript([OP_TRUE])), CTxOut(2 * 10**8, CScript([OP_2, OP_DROP, OP_TRUE]))]
+        tx.vExtraPayload = bytes(range(0xa0, 0xb0))
+        spent = [CTxOut(50 * 10**8, merkle_root_script(leaf_hash(leaf_c))), CTxOut(30 * 10**8, merkle_root_script(root_ab))]
+        self.assertEqual(leaf_signature_hash(tx, 0, spent, SIGHASH_ALL, leaf_c, KEY_VERSION_ECDSA).hex(),
+                         "577b0f0d269f57872c1ea19a7eead525e50634a1b6d52de00ddbce95d4c765a9")
+        self.assertEqual(leaf_signature_hash(tx, 1, spent, SIGHASH_ALL, leaf_b, KEY_VERSION_MLDSA65).hex(),
+                         "eaa0a60f74d034bca32d3b679c9a75ad7044dbf15d19a0cdf2de695129b8f602")
+        tx.nVersion = 2
+        tx.nType = 0
+        tx.vExtraPayload = b""
+        self.assertEqual(leaf_signature_hash(tx, 1, spent, SIGHASH_ALL, leaf_a, KEY_VERSION_SLHDSA192S).hex(),
+                         "5fcbf7b9a92fe8de4d8d59ccb64ae5944c0531472444ba225bab28856ee841f0")
+        self.assertEqual(leaf_signature_hash(tx, 1, spent, SIGHASH_SINGLE | SIGHASH_ANYONECANPAY, leaf_b, KEY_VERSION_MLDSA65).hex(),
+                         "620c3d74d72b1bd3fc5fa29ccbbe73bfc1ad0a79d01f8473fe9d5a03d5391acb")
+
     def test_bn2vch(self):
         self.assertEqual(bn2vch(0), bytes([]))
         self.assertEqual(bn2vch(1), bytes([0x01]))
