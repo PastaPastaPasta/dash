@@ -204,11 +204,17 @@ enum opcodetype
     OP_CHECKDATASIG = 0xba,
     OP_CHECKDATASIGVERIFY = 0xbb,
 
+    // Post-quantum signature checks, defined only in leaf scripts of post-quantum outputs
+    OP_CHECKMLDSA65SIG = 0xbc,
+    OP_CHECKMLDSA65SIGVERIFY = 0xbd,
+    OP_CHECKSLHDSA192SSIG = 0xbe,
+    OP_CHECKSLHDSA192SSIGVERIFY = 0xbf,
+
     OP_INVALIDOPCODE = 0xff,
 };
 
 // Maximum value that an opcode can be
-static const unsigned int MAX_OPCODE = OP_CHECKDATASIGVERIFY;
+static const unsigned int MAX_OPCODE = OP_CHECKSLHDSA192SSIGVERIFY;
 
 std::string GetOpName(opcodetype opcode);
 
