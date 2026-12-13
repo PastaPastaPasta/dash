@@ -412,7 +412,9 @@ static bool EvalChecksigLeaf(const valtype& sig, const valtype& pubkey, opcodety
         if (sig.size() != slhdsa192s::SIGNATURE_SIZE + 1) return set_error(serror, SCRIPT_ERR_PQ_SIG_SIZE);
         break;
     }
-    return checker.CheckLeafSignature(sig, pubkey, scheme.key_version, execdata, serror);
+    if (!checker.CheckLeafSignature(sig, pubkey, scheme.key_version, execdata, serror)) return false;
+    if (scheme.key_version == LeafKeyVersion::ECDSA) ++execdata.m_ecdsa_checks;
+    return true;
 }
 
 
@@ -1955,7 +1957,12 @@ static bool VerifyScriptTreeSpend(const std::vector<valtype>& witness_stack, siz
     }
 
     // 3. Other leaf versions are upgrade hooks
-    if (leaf_version != PQ_LEAF_VERSION) return set_success(serror);
+    if (leaf_version != PQ_LEAF_VERSION) {
+        if (flags & SCRIPT_VERIFY_DISCOURAGE_UPGRADABLE_LEAF_VERSION) {
+            return set_error(serror, SCRIPT_ERR_DISCOURAGE_UPGRADABLE_LEAF_VERSION);
+        }
+        return set_success(serror);
+    }
 
     // 4. Decode the leaf script: an OP_SUCCESSx before any push that runs past the end succeeds
     const CScript script{leaf.begin(), leaf.end()};
@@ -1963,7 +1970,10 @@ static bool VerifyScriptTreeSpend(const std::vector<valtype>& witness_stack, siz
     for (CScript::const_iterator pc{script.begin()}; pc < script.end();) {
         opcodetype opcode;
         if (!script.GetOp(pc, opcode)) return set_error(serror, SCRIPT_ERR_BAD_OPCODE);
-        if (IsLeafOpSuccess(opcode)) return set_success(serror);
+        if (IsLeafOpSuccess(opcode)) {
+            if (flags & SCRIPT_VERIFY_DISCOURAGE_OP_SUCCESS) return set_error(serror, SCRIPT_ERR_DISCOURAGE_OP_SUCCESS);
+            return set_success(serror);
+        }
         if (opcode == OP_CHECKSLHDSA192SSIG || opcode == OP_CHECKSLHDSA192SSIGVERIFY) checks_slhdsa = true;
     }
 
@@ -1980,6 +1990,10 @@ static bool VerifyScriptTreeSpend(const std::vector<valtype>& witness_stack, siz
     if (!EvalScript(stack, script, flags, checker, SigVersion::LEAF, execdata, serror)) return false;
     if (stack.size() != 1) return set_error(serror, SCRIPT_ERR_CLEANSTACK);
     if (!CastToBool(stack.back())) return set_error(serror, SCRIPT_ERR_EVAL_FALSE);
+    if ((flags & SCRIPT_VERIFY_LEAF_ECDSA_DENSITY) &&
+        execdata.m_ecdsa_checks * LEAF_ECDSA_DENSITY_UNIT > LEAF_ECDSA_DENSITY_BASE + static_cast<int64_t>(witness_size)) {
+        return set_error(serror, SCRIPT_ERR_LEAF_ECDSA_DENSITY);
+    }
     return set_success(serror);
 }
 
