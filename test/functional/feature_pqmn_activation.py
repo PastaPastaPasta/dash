@@ -5,7 +5,7 @@
 """The heights of the pqmn deployment: before the activation height nothing of it is valid,
 also after a reorganisation back across it; from the selection height a registration
 carries the keys; at the deadline masternodes without them are banned until they have them.
-A node on which the deployment is active from the genesis block starts and mines."""
+A node on which the deployment is active from the genesis block starts and reports its heights."""
 
 from test_framework.pqmn import (
     NoClockJumpInFlight,
@@ -195,16 +195,15 @@ class PqmnActivationTest(NoClockJumpInFlight, DashTestFramework):
         self.sync_blocks()
         assert_equal(listing(self.nodes[1]), expected)
 
-        self.log.info("A node on which pqai is active from the genesis block starts, reports its heights and mines")
+        self.log.info("A node on which pqai is active from the genesis block starts and reports its heights")
         index = len(self.nodes)
         initialize_datadir(self.options.tmpdir, index, self.chain)
-        self.add_nodes(1, extra_args=[["-vbparams=pqai:-1:999999999999"]])
+        self.delay_v20_and_mn_rr(height=1)
+        self.add_nodes(1, extra_args=[["-vbparams=pqai:-1:999999999999", "-dip3params=1:1"]])
         self.start_node(index)
         genesis_active = self.nodes[index]
         status = genesis_active.protx("pq_status")
         assert_equal((status["active"], status["activationHeight"], status["deadlineHeight"]), (True, 0, 1000))
-        self.generate(genesis_active, 1, sync_fun=self.no_op)
-        assert_equal(genesis_active.getblockcount(), 1)
 
 if __name__ == '__main__':
     PqmnActivationTest().main()

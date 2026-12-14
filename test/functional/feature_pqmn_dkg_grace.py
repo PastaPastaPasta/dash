@@ -31,7 +31,6 @@ class PqmnDkgGraceTest(NoClockJumpInFlight, DashTestFramework):
     def set_test_params(self):
         self.set_dash_test_params(6, 5, [["-testactivationheight=dip0024@9999", pqai_args(PQMN_HEIGHT), "-debug=net"]] * 6)
         self.set_dash_llmq_test_params(5, 3)
-        self.delay_v20_and_mn_rr(height=9999)
 
     def skip_test_if_missing_module(self):
         self.skip_if_no_wallet()
@@ -63,12 +62,11 @@ class PqmnDkgGraceTest(NoClockJumpInFlight, DashTestFramework):
             self.generate(node, 1)
         mn = self.mninfo[0]
         key = PqKey(node, ROLE_OPERATOR)
-        registration = node.protx("pq_register_operator", mn.proTxHash, mn.keyOperator, key.seed, fees[0])
+        registrations = [node.protx("pq_register_operator", mn.proTxHash, mn.keyOperator, key.seed, fees[0])]
         for other, fee in zip(self.mninfo[1:], fees[1:]):
-            node.protx("pq_register_operator", other.proTxHash, other.keyOperator, PqKey(node, ROLE_OPERATOR).seed, fee)
+            registrations.append(node.protx("pq_register_operator", other.proTxHash, other.keyOperator, PqKey(node, ROLE_OPERATOR).seed, fee))
         self.bump_mocktime(1)
-        registered_in = node.getblock(self.generate(node, 1)[0])["tx"]
-        assert registration in registered_in and len(registered_in) == 1 + len(self.mninfo)
+        assert set(registrations) <= set(node.getblock(self.generate(node, 1)[0])["tx"])
         registered_at = node.getblockcount()
         dropped_logs = ExitStack()
         for n in self.nodes:

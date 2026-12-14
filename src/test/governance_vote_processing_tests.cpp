@@ -31,6 +31,7 @@
 #include <uint256.h>
 #include <util/strencodings.h>
 #include <util/time.h>
+#include <util/vector.h>
 #include <validation.h>
 #include <validationinterface.h>
 
@@ -113,10 +114,9 @@ struct GovernanceVoteSetup : public TestChainSetup {
 
     explicit GovernanceVoteSetup(const char* dip3_params = "-dip3params=109:500",
                                  const char* budget_params = "-budgetparams=240:1000:1500",
-                                 const char* deployment_params = nullptr) :
+                                 std::vector<const char*> deployment_params = {}) :
         TestChainSetup(DIP3_ACTIVATION_HEIGHT - 2, ChainType::REGTEST,
-                       deployment_params == nullptr ? std::vector<const char*>{dip3_params, budget_params}
-                                                    : std::vector<const char*>{dip3_params, budget_params, deployment_params})
+                       Cat(std::vector<const char*>{dip3_params, budget_params}, std::move(deployment_params)))
     {
         // A failed BOOST_REQUIRE below throws, and a throwing constructor means no destructor runs.
         // Tear the globals down by hand so one broken invariant here doesn't leave a live tx index
@@ -867,9 +867,10 @@ BOOST_AUTO_TEST_CASE(failed_trigger_is_not_scheduled_for_deferred_relay)
 // objects and the list alone: nothing is cleaned up here between the key changes.
 struct GovernanceSuperblockSetup : GovernanceVoteSetup {
     //! pqai is signalled from a time the fixture's own blocks do not reach and is active from
-    //! height 200, some blocks below the first superblock
+    //! height 200, some blocks below the first superblock and after v20
     GovernanceSuperblockSetup() :
-        GovernanceVoteSetup("-dip3params=109:500", "-budgetparams=240:240:240", "-vbparams=pqai:1598888102:999999999999:200:10:8:6:5:0")
+        GovernanceVoteSetup("-dip3params=109:500", "-budgetparams=240:240:240",
+                            {"-vbparams=pqai:1598888102:999999999999:200:10:8:6:5:0", "-testactivationheight=v20@109"})
     {
     }
 };

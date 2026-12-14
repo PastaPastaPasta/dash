@@ -756,7 +756,10 @@ BOOST_AUTO_TEST_CASE(masternode_state_holds_the_bls24_operator_key_itself)
 }
 
 struct PqaiFromGenesisSetup : public RegTestingSetup {
-    PqaiFromGenesisSetup() : RegTestingSetup{{"-vbparams=pqai:-1:999999999999"}} {}
+    PqaiFromGenesisSetup() :
+        RegTestingSetup{{"-vbparams=pqai:-1:999999999999", "-dip3params=1:1", "-testactivationheight=v20@1"}}
+    {
+    }
 };
 
 BOOST_FIXTURE_TEST_CASE(block_over_the_key_check_budget_is_refused_whether_or_not_keys_are_checked, PqaiFromGenesisSetup)
