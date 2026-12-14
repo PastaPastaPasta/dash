@@ -102,6 +102,7 @@ target_link_libraries(bitcoin_consensus
     core_interface
     bitcoin_crypto
     blst
+    bls24
     secp256k1
     $<TARGET_NAME_IF_EXISTS:Boost::headers>
 )
@@ -129,6 +130,7 @@ if(BUILD_CONSENSUS_LIB)
     PRIVATE
       core_interface
       blst
+      bls24
       secp256k1
   )
   # Releases built with Autotools installed libdashconsensus.so.0.0.0 with an
