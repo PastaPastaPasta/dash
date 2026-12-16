@@ -3,22 +3,30 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bls/bls.h>
+#include <cassert>
 #include <chain.h>
+#include <cstdint>
 #include <evo/deterministicmns.h>
+#include <evo/dmn_types.h>
+#include <evo/dmnstate.h>
 #include <evo/netinfo.h>
+#include <evo/types.h>
+#include <exception>
+#include <functional>
+#include <gsl/pointers.h>
+#include <hash.h>
+#include <memory>
 #include <pubkey.h>
-#include <script/script.h>
+#include <span.h>
+#include <stddef.h>
 #include <streams.h>
+#include <string>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/fuzz/util_dash.h>
 #include <test/util/setup_common.h>
-#include <util/chaintype.h>
-
-#include <cassert>
-#include <cstdint>
-#include <stdexcept>
+#include <uint256.h>
 #include <vector>
 
 namespace {

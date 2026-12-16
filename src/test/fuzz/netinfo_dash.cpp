@@ -2,20 +2,21 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <chainparams.h>
-#include <evo/netinfo.h>
-#include <evo/providertx.h>
-#include <streams.h>
-#include <test/fuzz/FuzzedDataProvider.h>
-#include <test/fuzz/fuzz.h>
-#include <test/fuzz/util.h>
-#include <univalue.h>
-#include <util/chaintype.h>
-
 #include <array>
 #include <cassert>
+#include <chainparams.h>
 #include <cstdint>
+#include <evo/netinfo.h>
+#include <evo/types.h>
+#include <functional>
+#include <memory>
+#include <streams.h>
 #include <string>
+#include <test/fuzz/FuzzedDataProvider.h>
+#include <test/fuzz/fuzz.h>
+#include <tinyformat.h>
+#include <univalue.h>
+#include <util/chaintype.h>
 
 namespace {
 

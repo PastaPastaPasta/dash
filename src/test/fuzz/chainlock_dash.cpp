@@ -2,20 +2,21 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <bls/bls.h>
+#include <cassert>
 #include <chain.h>
 #include <chainlock/chainlock.h>
 #include <chainlock/clsig.h>
-#include <chainparams.h>
-#include <spork.h>
+#include <cstdint>
+#include <functional>
+#include <gsl/pointers.h>
+#include <hash.h>
+#include <memory>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util_dash.h>
 #include <test/util/setup_common.h>
-#include <util/chaintype.h>
-
-#include <cassert>
-#include <cstdint>
-#include <memory>
+#include <uint256.h>
 #include <vector>
 
 namespace {

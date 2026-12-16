@@ -3,11 +3,16 @@
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
 #include <bls/bls.h>
+#include <cassert>
 #include <chainlock/clsig.h>
 #include <chainparams.h>
+#include <consensus/amount.h>
 #include <consensus/merkle.h>
+#include <cstdint>
 #include <evo/cbtx.h>
 #include <evo/specialtx.h>
+#include <exception>
+#include <functional>
 #include <hash.h>
 #include <llmq/commitment.h>
 #include <llmq/params.h>
@@ -17,17 +22,18 @@
 #include <primitives/block.h>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <span.h>
+#include <stddef.h>
+#include <stdexcept>
 #include <streams.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/fuzz/util_dash.h>
+#include <uint256.h>
 #include <univalue.h>
 #include <util/chaintype.h>
-
-#include <cassert>
-#include <cstdint>
-#include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace {

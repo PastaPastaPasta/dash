@@ -2,12 +2,22 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <addresstype.h>
+#include <array>
 #include <bls/bls.h>
+#include <bls/scheme.h>
+#include <cassert>
+#include <chain.h>
 #include <chainparams.h>
 #include <coins.h>
+#include <consensus/amount.h>
 #include <consensus/validation.h>
 #include <core_io.h>
+#include <cstdint>
 #include <evo/cbtx.h>
+#include <evo/deterministicmns.h>
+#include <evo/dmn_types.h>
+#include <evo/dmnstate.h>
 #include <evo/evochainstate.h>
 #include <evo/mnhftx.h>
 #include <evo/netinfo.h>
@@ -16,26 +26,35 @@
 #include <evo/simplifiedmns.h>
 #include <evo/specialtx.h>
 #include <evo/specialtxman.h>
+#include <evo/types.h>
+#include <functional>
+#include <gsl/pointers.h>
+#include <hash.h>
+#include <ios>
+#include <key.h>
+#include <memory>
 #include <messagesigner.h>
+#include <optional>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <pubkey.h>
 #include <script/script.h>
+#include <span.h>
+#include <stddef.h>
 #include <streams.h>
+#include <string>
+#include <sync.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/fuzz/util_dash.h>
 #include <test/util/mining.h>
 #include <test/util/setup_common.h>
+#include <uint256.h>
 #include <univalue.h>
-#include <util/chaintype.h>
+#include <utility>
 #include <validation.h>
 #include <validationinterface.h>
-
-#include <array>
-#include <cassert>
-#include <cstdint>
-#include <memory>
 #include <vector>
 
 namespace {

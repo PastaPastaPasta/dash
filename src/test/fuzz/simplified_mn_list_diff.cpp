@@ -2,26 +2,32 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
-#include <bls/bls.h>
+#include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <evo/deterministicmns.h>
-#include <evo/netinfo.h>
+#include <evo/dmn_types.h>
+#include <evo/dmnstate.h>
 #include <evo/simplifiedmns.h>
 #include <evo/smldiff.h>
-#include <llmq/commitment.h>
-#include <protocol.h>
+#include <functional>
+#include <gsl/pointers.h>
+#include <ios>
+#include <map>
+#include <memory>
+#include <node/protocol_version.h>
 #include <protocol_ser_params.h>
+#include <serialize.h>
+#include <span.h>
 #include <streams.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
-#include <test/fuzz/util.h>
 #include <test/fuzz/util_dash.h>
 #include <test/util/setup_common.h>
-#include <util/chaintype.h>
-
-#include <cassert>
-#include <cstdint>
-#include <map>
-#include <memory>
+#include <uint256.h>
+#include <univalue.h>
+#include <utility>
 #include <vector>
 
 namespace {

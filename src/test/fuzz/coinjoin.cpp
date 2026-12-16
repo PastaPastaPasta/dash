@@ -2,21 +2,27 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <cassert>
 #include <chainparams.h>
 #include <coinjoin/coinjoin.h>
 #include <coinjoin/common.h>
+#include <consensus/amount.h>
+#include <cstdint>
+#include <cstring>
+#include <functional>
+#include <ios>
+#include <limits>
 #include <primitives/transaction.h>
 #include <script/script.h>
+#include <span.h>
 #include <streams.h>
+#include <string>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
+#include <uint256.h>
 #include <util/chaintype.h>
-
-#include <cassert>
-#include <cstdint>
-#include <cstring>
-#include <limits>
+#include <util/time.h>
 #include <vector>
 
 namespace {

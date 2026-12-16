@@ -2,23 +2,34 @@
 // Distributed under the MIT software license, see the accompanying
 // file COPYING or http://www.opensource.org/licenses/mit-license.php.
 
+#include <cassert>
 #include <chain.h>
 #include <chainparams.h>
+#include <consensus/amount.h>
+#include <cstdint>
 #include <dbwrapper.h>
+#include <functional>
+#include <gsl/pointers.h>
+#include <hash.h>
 #include <instantsend/db.h>
 #include <instantsend/lock.h>
+#include <ios>
+#include <memory>
+#include <optional>
 #include <primitives/block.h>
 #include <primitives/transaction.h>
+#include <script/script.h>
+#include <span.h>
+#include <stddef.h>
 #include <streams.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/fuzz/util_dash.h>
+#include <uint256.h>
 #include <util/chaintype.h>
-
-#include <cassert>
-#include <cstdint>
-#include <memory>
+#include <util/fs.h>
+#include <utility>
 #include <vector>
 
 namespace {

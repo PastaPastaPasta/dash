@@ -4,17 +4,19 @@
 
 #include <bls/bls.h>
 #include <bls/bls_worker.h>
-#include <bls/scheme.h>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <future>
+#include <memory>
+#include <span.h>
 #include <test/fuzz/FuzzedDataProvider.h>
 #include <test/fuzz/fuzz.h>
 #include <test/fuzz/util.h>
 #include <test/fuzz/util_dash.h>
 #include <uint256.h>
-
-#include <cassert>
-#include <cstddef>
-#include <cstdint>
-#include <memory>
+#include <utility>
 #include <vector>
 
 namespace {
