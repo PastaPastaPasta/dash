@@ -5,6 +5,7 @@
 #include <llmq/ehf_signals.h>
 
 #include <bls/bls.h>
+#include <bls/scheme.h>
 #include <chain.h>
 #include <chainparams.h>
 #include <consensus/params.h>
@@ -13,6 +14,7 @@
 #include <evo/mnhftx.h>
 #include <index/txindex.h> // g_txindex
 #include <llmq/commitment.h>
+#include <llmq/params.h>
 #include <llmq/quorums.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signing.h>
@@ -31,10 +33,6 @@
 #include <unordered_map>
 #include <utility>
 #include <variant>
-
-namespace Consensus {
-enum class LLMQType : uint8_t;
-} // namespace Consensus
 
 #include <algorithm>
 
@@ -137,6 +135,10 @@ void CEHFSignalsHandler::trySignEHFSignal(int bit, const CBlockIndex* const pind
 
 RecoveredSigResult CEHFSignalsHandler::HandleNewRecoveredSig(const CRecoveredSig& recoveredSig)
 {
+    // A quorum on BLS24-509 signs for no role yet
+    if (Consensus::LLMQCurve(recoveredSig.getLlmqType()) == BLSCurve::Bls24_509) {
+        return std::monostate{};
+    }
     if (g_txindex) {
         g_txindex->BlockUntilSyncedToCurrentChain();
     }
