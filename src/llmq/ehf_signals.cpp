@@ -13,6 +13,7 @@
 #include <evo/mnhftx.h>
 #include <index/txindex.h> // g_txindex
 #include <llmq/commitment.h>
+#include <llmq/params.h>
 #include <llmq/quorums.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signing.h>
@@ -23,6 +24,8 @@
 #include <uint256.h>
 #include <validation.h>
 
+#include <gsl/pointers.h>
+
 #include <map>
 #include <memory>
 #include <optional>
@@ -31,10 +34,6 @@
 #include <unordered_map>
 #include <utility>
 #include <variant>
-
-namespace Consensus {
-enum class LLMQType : uint8_t;
-} // namespace Consensus
 
 #include <algorithm>
 

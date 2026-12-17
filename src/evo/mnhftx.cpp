@@ -9,8 +9,12 @@
 #include <evo/snapshot_types.h>
 #include <evo/specialtx.h>
 #include <kernel/notifications_interface.h>
+#include <llmq/commitment.h>
+#include <llmq/params.h>
+#include <llmq/quorums.h>
 #include <llmq/quorumsman.h>
 #include <llmq/signhash.h>
+#include <llmq/types.h>
 #include <node/blockstorage.h>
 #include <util/std23.h>
 
@@ -29,18 +33,17 @@
 #include <util/check.h>
 #include <versionbits.h>
 
+#include <gsl/pointers.h>
+
 #include <algorithm>
 #include <exception>
 #include <map>
 #include <memory>
+#include <ranges>
 #include <stack>
 #include <stdexcept>
 #include <string>
 #include <vector>
-
-namespace Consensus {
-enum class LLMQType : uint8_t;
-} // namespace Consensus
 
 static const std::string MNEHF_REQUESTID_PREFIX = "mnhf";
 static const std::string DB_SIGNALS = "mnhf_s";
