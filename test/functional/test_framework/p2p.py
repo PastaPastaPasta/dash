@@ -84,6 +84,7 @@ from test_framework.messages import (
     msg_verack,
     msg_version,
     msg_witnesses,
+    msg_wtxidrelay,
     ser_compact_size,
     witness_entries,
     MSG_BLOCK,
@@ -162,6 +163,7 @@ MESSAGEMAP = {
     b"verack": msg_verack,
     b"version": msg_version,
     b"witnesses": msg_witnesses,
+    b"wtxidrelay": msg_wtxidrelay,
     # Dash Specific
     b"clsig": msg_clsig,
     b"dsa": None,
@@ -520,7 +522,7 @@ class P2PInterface(P2PConnection):
 
     Individual testcases should subclass this and override the on_* methods
     if they want to alter message handling behaviour."""
-    def __init__(self, support_addrv2=False):
+    def __init__(self, support_addrv2=False, wtxidrelay=False):
         super().__init__()
 
         # Track number of messages of each type received.
@@ -539,6 +541,9 @@ class P2PInterface(P2PConnection):
         self.nServices = 0
 
         self.support_addrv2 = support_addrv2
+
+        # Whether to relay transactions by wtxid (BIP 339)
+        self.wtxidrelay = wtxidrelay
 
     def peer_connect_send_version(self, services):
         # Send a version msg
@@ -625,6 +630,7 @@ class P2PInterface(P2PConnection):
     def on_sendheaders(self, message): pass
     def on_sendheaders2(self, message): pass
     def on_sendtxrcncl(self, message): pass
+    def on_wtxidrelay(self, message): pass
     def on_tx(self, message): pass
 
     def on_inv(self, message):
@@ -660,6 +666,8 @@ class P2PInterface(P2PConnection):
             self.reconnect = False
         if self.support_addrv2:
             self.send_message(msg_sendaddrv2())
+        if self.wtxidrelay and message.nVersion >= P2P_VERSION:
+            self.send_message(msg_wtxidrelay())
         self.send_message(msg_verack())
         self.nServices = message.nServices
         self.relay = message.relay
