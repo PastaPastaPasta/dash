@@ -79,3 +79,11 @@ define $(package)_stage_cmds
   cp cargo/bin/cargo rustc/bin/rustc $($(package)_staging_prefix_dir)/bin/ && \
   cp -R rustc/lib/. $($(package)_staging_prefix_dir)/lib/
 endef
+
+ifneq ($(GUIX_ENVIRONMENT),)
+define $(package)_postprocess_cmds
+  cp -L $(GUIX_ENVIRONMENT)/lib/libgcc_s.so.1 $(GUIX_ENVIRONMENT)/lib/libz.so.1 lib/ && \
+  mkdir -p lib/rustlib/$($(package)_build_target)/bin/lib && \
+  ln -s ../../../../libgcc_s.so.1 lib/rustlib/$($(package)_build_target)/bin/lib/
+endef
+endif
