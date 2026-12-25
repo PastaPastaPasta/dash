@@ -955,7 +955,9 @@ static RPCHelpMan quorum_getdata()
                 "Possible values: 1 - Request quorum verification vector\n"
                 "2 - Request encrypted contributions for member defined by \"proTxHash\". \"proTxHash\" must be specified if this option is used.\n"
                 "3 - Request both, 1 and 2"},
-            {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Default{""}, "The proTxHash the contributions will be requested for. Must be member of the specified LLMQ."},
+            {"proTxHash", RPCArg::Type::STR_HEX, RPCArg::Optional::OMITTED,
+                "The proTxHash the contributions will be requested for. Must be member of the specified LLMQ.\n"
+                "Required if \"dataMask\" includes 2, must not be specified otherwise."},
         },
         RPCResult{RPCResult::Type::BOOL, "", "Returns true if the message QGETDATA has been successfully sent"},
         RPCExamples{""},
