@@ -25,7 +25,7 @@ namespace CoinJoin {
 class Client
 {
 public:
-    virtual ~Client() {}
+    virtual ~Client() = default;
     virtual void resetPool() = 0;
     virtual UniValue getJsonInfo() const = 0;
     virtual std::vector<std::string> getSessionStatuses() const = 0;
@@ -38,7 +38,7 @@ public:
 class Loader
 {
 public:
-    virtual ~Loader() {}
+    virtual ~Loader() = default;
     //! Add new wallet to CoinJoin client manager
     virtual void AddWallet(const std::shared_ptr<wallet::CWallet>&) = 0;
     //! Remove wallet from CoinJoin client manager

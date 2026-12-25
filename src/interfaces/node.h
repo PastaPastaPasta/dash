@@ -81,7 +81,7 @@ class MnEntry
 {
 public:
     MnEntry(const CDeterministicMNCPtr& dmn) {}
-    virtual ~MnEntry() {}
+    virtual ~MnEntry() = default;
 
     MnEntry() = delete;
 
@@ -118,7 +118,7 @@ class MnList
 {
 public:
     MnList(const CDeterministicMNList& mn_list) {}
-    virtual ~MnList() {}
+    virtual ~MnList() = default;
 
     MnList() = delete;
 
@@ -149,7 +149,7 @@ using MnListPtr = std::shared_ptr<MnList>;
 class EVO
 {
 public:
-    virtual ~EVO() {}
+    virtual ~EVO() = default;
     virtual std::pair<MnListPtr, const CBlockIndex*> getListAtChainTip() = 0;
     virtual ProviderTxCapabilities getProviderTxCapabilities() = 0;
     //! Validate provider endpoints against a capability snapshot without changing node or wallet state or
@@ -196,7 +196,7 @@ public:
 class GOV
 {
 public:
-    virtual ~GOV() {}
+    virtual ~GOV() = default;
     virtual void getAllNewerThan(std::vector<CGovernanceObject> &objs, int64_t nMoreThanTime, bool include_postponed = false) = 0;
     struct Votes {
         int32_t m_abs{0};
@@ -243,7 +243,7 @@ public:
 class LLMQ
 {
 public:
-    virtual ~LLMQ() {}
+    virtual ~LLMQ() = default;
     struct ChainLockInfo {
         int32_t m_height{0};
         int64_t m_block_time{0};
@@ -302,7 +302,7 @@ namespace Masternode
 class Sync
 {
 public:
-    virtual ~Sync() {}
+    virtual ~Sync() = default;
     virtual bool isBlockchainSynced() = 0;
     virtual bool isGovernanceSynced() = 0;
     virtual bool isSynced() = 0;

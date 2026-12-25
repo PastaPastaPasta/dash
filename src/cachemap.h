@@ -17,8 +17,7 @@
 template<typename K, typename V>
 struct CacheItem
 {
-    CacheItem()
-    {}
+    CacheItem() = default;
 
     CacheItem(const K& keyIn, const V& valueIn)
     : key(keyIn),

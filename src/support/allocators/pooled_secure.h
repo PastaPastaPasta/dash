@@ -30,7 +30,7 @@ struct pooled_secure_allocator : public std::allocator<T> {
                             const size_type nnext_size = 32,
                             const size_type nmax_size = 0) noexcept :
                             pool(nrequested_size, nnext_size, nmax_size){}
-    ~pooled_secure_allocator() noexcept {}
+    ~pooled_secure_allocator() noexcept = default;
 
     T* allocate(std::size_t n, const void* hint = nullptr)
     {

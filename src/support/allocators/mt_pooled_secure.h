@@ -39,7 +39,7 @@ struct mt_pooled_secure_allocator : public std::allocator<T> {
             pools[i] = std::make_unique<internal_pool>(nrequested_size, nnext_size, nmax_size);
         }
     }
-    ~mt_pooled_secure_allocator() noexcept {}
+    ~mt_pooled_secure_allocator() noexcept = default;
 
     T* allocate(std::size_t n, const void* hint = nullptr)
     {
