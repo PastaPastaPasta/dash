@@ -51,7 +51,14 @@ See the `Config` object for various options.
 Validate releases with default settings:
 ```sh
 ./contrib/verify-binaries/verify.py pub 22.0.0
-./contrib/verify-binaries/verify.py pub 22.1.0-rc.1
+```
+
+By default at least 3 good signatures are required, and a release with fewer fails with exit
+code 9. For example, 24.0.7 has 2. Lowering the threshold means relying on fewer builders, so
+it has to be requested:
+
+```sh
+./contrib/verify-binaries/verify.py --min-good-sigs 2 pub 24.0.7
 ```
 
 Include expired keys when verifying an older release:
@@ -67,18 +74,19 @@ Get JSON output and don't prompt for user input (no auto key import):
 ```
 
 Rely only on local GPG state and manually specified keys, while requiring a
-threshold of at least 2 trusted signatures:
+threshold of at least 2 trusted signatures. `--trusted-keys` takes the long IDs of the keys
+that made the signatures, which can be subkeys:
 ```sh
 ./contrib/verify-binaries/verify.py \
-    --trusted-keys D7E6BFBF42F2156438576D82B5675DB01F917CFA,15191D05B5CF956FE37C95962176C4A5D01EA524 \
-    --min-good-sigs 2 pub 22.0.0-x86
+    --trusted-keys 16A695332E3224B3,2176C4A5D01EA524 \
+    --min-good-sigs 2 pub 24.0.7-x86
 ```
 
 If you only want to download the binaries for a certain platform, add the corresponding suffix, e.g.:
 
 ```sh
 ./contrib/verify-binaries/verify.py pub 22.0.0-darwin
-./contrib/verify-binaries/verify.py pub 22.1.0-rc.1-win64
+./contrib/verify-binaries/verify.py --min-good-sigs 2 pub 24.0.7-win64
 ```
 
 If you do not want to keep the downloaded binaries, specify the cleanup option.
@@ -98,7 +106,7 @@ read nor written.
 Verify only a subset of the files listed in a local checksum file
 
 ```sh
-./contrib/verify-binaries/verify.py bin ~/Downloads/SHA256SUMS \
-    ~/Downloads/dashcore-24.0.2-x86_64-linux-gnu.tar.gz \
-    ~/Downloads/dashcore-24.0.2-aarch64-linux-gnu.tar.gz
+./contrib/verify-binaries/verify.py --min-good-sigs 2 bin ~/Downloads/SHA256SUMS \
+    ~/Downloads/dashcore-24.0.7-x86_64-linux-gnu.tar.gz \
+    ~/Downloads/dashcore-24.0.7-aarch64-linux-gnu.tar.gz
 ```

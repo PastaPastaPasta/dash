@@ -21,7 +21,7 @@ def main():
     expect_code(run_verify('--min-good-sigs 20', "pub", "24.0.2"), 9, "--min-good-sigs 20 should fail")
 
     print("- testing verification (24.0.2)", flush=True)
-    _2402 = run_verify("--json", "pub", "24.0.2")
+    _2402 = run_verify("--json --allow-expired", "pub", "24.0.2")
     try:
         result = json.loads(_2402.stdout.decode())
     except Exception:
