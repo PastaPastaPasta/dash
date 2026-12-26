@@ -13,6 +13,7 @@
 #include <node/connection_types.h>
 #include <node/eviction.h>
 #include <protocol.h>
+#include <span.h>
 #include <streams.h>
 #include <sync.h>
 #include <util/sock.h>
@@ -29,9 +30,6 @@
 #include <vector>
 
 class FastRandomContext;
-
-template <typename C>
-class Span;
 
 struct ConnmanTestMsg : public CConnman {
     using CConnman::CConnman;
