@@ -9,8 +9,10 @@
 #include <serialize.h>
 #include <span.h>
 #include <streams.h>
+#include <support/cleanse.h>
 #include <uint256.h>
 
+#include <algorithm>
 #include <exception>
 #include <stddef.h>
 #include <vector>
@@ -20,41 +22,46 @@
  * available on all masternodes. Serialization of public key for Encrypt and
  * Decrypt by bls_ies.h done using Basic Scheme.
  */
-class CBLSIESEncryptedBlob
+template <typename Curve>
+class BLSIESEncryptedBlob
 {
 public:
-    CBLSPublicKey ephemeralPubKey;
+    typename Curve::PublicKey ephemeralPubKey;
     uint256 ivSeed;
     std::vector<unsigned char> data;
 
     uint256 GetIV(size_t idx) const;
 
-    SERIALIZE_METHODS(CBLSIESEncryptedBlob, obj)
+    SERIALIZE_METHODS(BLSIESEncryptedBlob, obj)
     {
         READWRITE(obj.ephemeralPubKey, obj.ivSeed, obj.data);
     }
 
-    bool Decrypt(size_t idx, const CBLSSecretKey& secretKey, DataStream& decryptedDataRet) const;
+    bool Decrypt(size_t idx, const typename Curve::SecretKey& secretKey, DataStream& decryptedDataRet) const;
     bool IsValid() const;
 };
+using CBLSIESEncryptedBlob = BLSIESEncryptedBlob<BLS12_381>;
 
+//! An encrypted secret key, between keys of its own curve
 template <typename Object>
-class CBLSIESEncryptedObject : public CBLSIESEncryptedBlob
+class CBLSIESEncryptedObject : public BLSIESEncryptedBlob<typename Object::Curve>
 {
+    using Blob = BLSIESEncryptedBlob<typename Object::Curve>;
+
 public:
     CBLSIESEncryptedObject() = default;
 
-    CBLSIESEncryptedObject(const CBLSPublicKey& ephemeralPubKeyIn, const uint256& ivSeedIn, const std::vector<unsigned char>& dataIn)
+    CBLSIESEncryptedObject(const typename Object::Curve::PublicKey& ephemeralPubKeyIn, const uint256& ivSeedIn, const std::vector<unsigned char>& dataIn)
     {
-        ephemeralPubKey = ephemeralPubKeyIn;
-        ivSeed = ivSeedIn;
-        data = dataIn;
+        this->ephemeralPubKey = ephemeralPubKeyIn;
+        this->ivSeed = ivSeedIn;
+        this->data = dataIn;
     }
 
-    bool Decrypt(size_t idx, const CBLSSecretKey& secretKey, Object& objRet) const
+    bool Decrypt(size_t idx, const typename Object::Curve::SecretKey& secretKey, Object& objRet) const
     {
         DataStream ds{};
-        if (!CBLSIESEncryptedBlob::Decrypt(idx, secretKey, ds)) {
+        if (!Blob::Decrypt(idx, secretKey, ds)) {
             return false;
         }
         try {
@@ -66,51 +73,63 @@ public:
     }
 };
 
-class CBLSIESMultiRecipientBlobs
+template <typename Curve>
+class BLSIESMultiRecipientBlobs
 {
 public:
     using Blob = std::vector<unsigned char>;
     using BlobVector = std::vector<Blob>;
 
-    CBLSPublicKey ephemeralPubKey;
+    typename Curve::PublicKey ephemeralPubKey;
     uint256 ivSeed;
     BlobVector blobs;
 
     // Used while encrypting. Temporary and only in-memory
-    CBLSSecretKey ephemeralSecretKey;
+    typename Curve::SecretKey ephemeralSecretKey;
     std::vector<uint256> ivVector;
 
     void InitEncrypt(size_t count);
-    bool Encrypt(size_t idx, const CBLSPublicKey& recipient, const Blob& blob);
-    bool Decrypt(size_t idx, const CBLSSecretKey& sk, Blob& blobRet) const;
+    bool Encrypt(size_t idx, const typename Curve::PublicKey& recipient, const Blob& blob);
+    bool Decrypt(size_t idx, const typename Curve::SecretKey& sk, Blob& blobRet) const;
 
-    SERIALIZE_METHODS(CBLSIESMultiRecipientBlobs, obj)
+    SERIALIZE_METHODS(BLSIESMultiRecipientBlobs, obj)
     {
         READWRITE(obj.ephemeralPubKey, obj.ivSeed, obj.blobs);
     }
 };
 
+using CBLSIESMultiRecipientBlobs = BLSIESMultiRecipientBlobs<BLS12_381>;
+
+//! Encrypted secret keys, between keys of their own curve
 template <typename Object>
-class CBLSIESMultiRecipientObjects : public CBLSIESMultiRecipientBlobs
+class CBLSIESMultiRecipientObjects : public BLSIESMultiRecipientBlobs<typename Object::Curve>
 {
+    using Base = BLSIESMultiRecipientBlobs<typename Object::Curve>;
+
 public:
-    bool Encrypt(size_t idx, const CBLSPublicKey& recipient, const Object& obj)
+    using typename Base::Blob;
+
+    bool Encrypt(size_t idx, const typename Object::Curve::PublicKey& recipient, const Object& obj)
     {
         DataStream ds{};
         ds << obj;
-        Blob blob(UCharCast(ds.data()), UCharCast(ds.data() + ds.size()));
-        return CBLSIESMultiRecipientBlobs::Encrypt(idx, recipient, blob);
+        Blob blob(ds.size());
+        std::copy_n(UCharCast(ds.data()), ds.size(), blob.begin());
+        const bool encrypted{Base::Encrypt(idx, recipient, blob)};
+        memory_cleanse(blob.data(), blob.size());
+        return encrypted;
     }
 
-    bool Decrypt(size_t idx, const CBLSSecretKey& sk, Object& objectRet) const
+    bool Decrypt(size_t idx, const typename Object::Curve::SecretKey& sk, Object& objectRet) const
     {
         Blob blob;
-        if (!CBLSIESMultiRecipientBlobs::Decrypt(idx, sk, blob)) {
+        if (!Base::Decrypt(idx, sk, blob)) {
             return false;
         }
 
+        DataStream ds{blob};
+        if (!blob.empty()) memory_cleanse(blob.data(), blob.size());
         try {
-            DataStream ds{blob};
             ds >> objectRet;
             return true;
         } catch (const std::exception&) {
@@ -120,7 +139,7 @@ public:
 
     CBLSIESEncryptedObject<Object> Get(const size_t idx)
     {
-        return {ephemeralPubKey, ivSeed, blobs[idx]};
+        return {this->ephemeralPubKey, this->ivSeed, this->blobs[idx]};
     }
 };
 
