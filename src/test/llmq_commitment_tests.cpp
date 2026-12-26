@@ -122,7 +122,7 @@ BOOST_FIXTURE_TEST_CASE(commitment_check_undersized_bitset_debug_log_test, RegTe
     // llmq_params.size and emitted v[0], v[1], ... reading past the bitset.
     // With the clamp an empty bitset must produce "validMembers[]".
     struct LogCaptureGuard {
-        const uint64_t saved_categories{LogInstance().GetCategoryMask()};
+        const BCLog::CategoryMask saved_categories{LogInstance().GetCategoryMask()};
         std::list<std::function<void(const std::string&)>>::iterator it;
         explicit LogCaptureGuard(std::vector<std::string>& sink)
         {
