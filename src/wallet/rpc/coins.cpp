@@ -706,6 +706,7 @@ RPCHelpMan listunspent()
     LOCK(pwallet->cs_wallet);
 
     const bool avoid_reuse = pwallet->IsWalletFlagSet(WALLET_FLAG_AVOID_REUSE);
+    DescriptorStrings desc_strs;
 
     for (const COutput& out : vecOutputs) {
         CTxDestination address;
@@ -762,7 +763,7 @@ RPCHelpMan listunspent()
                 entry.pushKV("desc", descriptor->ToString());
             }
         }
-        PushParentDescriptors(*pwallet, scriptPubKey, entry);
+        PushParentDescriptors(*pwallet, scriptPubKey, desc_strs, entry);
         if (avoid_reuse) entry.pushKV("reused", reused);
         entry.pushKV("safe", out.safe);
         entry.pushKV("coinjoin_rounds", pwallet->GetRealOutpointCoinJoinRounds(out.outpoint));

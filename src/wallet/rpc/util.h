@@ -11,6 +11,7 @@
 
 #include <script/script.h>
 
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -48,8 +49,10 @@ const LegacyScriptPubKeyMan& EnsureConstLegacyScriptPubKeyMan(const CWallet& wal
 bool GetAvoidReuseFlag(const CWallet& wallet, const UniValue& param);
 bool ParseIncludeWatchonly(const UniValue& include_watchonly, const CWallet& wallet);
 std::string LabelFromValue(const UniValue& value);
+//! Descriptor strings already built during one RPC call.
+using DescriptorStrings = std::map<std::shared_ptr<const Descriptor>, std::string>;
 //! Fetch parent descriptors of this scriptPubKey.
-void PushParentDescriptors(const CWallet& wallet, const CScript& script_pubkey, UniValue& entry);
+void PushParentDescriptors(const CWallet& wallet, const CScript& script_pubkey, DescriptorStrings& desc_strs, UniValue& entry);
 
 void HandleWalletError(const std::shared_ptr<CWallet> wallet, DatabaseStatus& status, bilingual_str& error);
 int64_t ParseISO8601DateTime(const std::string& str);

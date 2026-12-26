@@ -143,11 +143,13 @@ std::string LabelFromValue(const UniValue& value)
     return label;
 }
 
-void PushParentDescriptors(const CWallet& wallet, const CScript& script_pubkey, UniValue& entry)
+void PushParentDescriptors(const CWallet& wallet, const CScript& script_pubkey, DescriptorStrings& desc_strs, UniValue& entry)
 {
     UniValue parent_descs(UniValue::VARR);
     for (const auto& desc: wallet.GetWalletDescriptors(script_pubkey)) {
-        parent_descs.push_back(desc.descriptor->ToString());
+        const auto [it, inserted] = desc_strs.try_emplace(desc.descriptor);
+        if (inserted) it->second = desc.descriptor->ToString();
+        parent_descs.push_back(it->second);
     }
     entry.pushKV("parent_descs", std::move(parent_descs));
 }
