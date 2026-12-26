@@ -116,6 +116,10 @@ bool CBLSWorker::GenerateContributions(int quorumThreshold, Span<CBLSId> ids, BL
         };
         futures.emplace_back(workerPool.push(f));
     }
+    // The jobs use what this function holds: none may be left running when it returns
+    for (const auto& f : futures) {
+        f.wait();
+    }
     return std::ranges::all_of(futures, [](auto& f) { return f.get(); });
 }
 #endif
