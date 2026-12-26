@@ -473,6 +473,7 @@ public:
     const bool m_permit_bare_multisig;
     const std::optional<unsigned> m_max_datacarrier_bytes;
     const bool m_require_standard;
+    const bool m_persist_v1_dat;
     const bool m_address_index_enabled;
     const bool m_spent_index_enabled;
 

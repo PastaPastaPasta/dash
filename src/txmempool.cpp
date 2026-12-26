@@ -419,6 +419,7 @@ CTxMemPool::CTxMemPool(const Options& opts)
       m_permit_bare_multisig{opts.permit_bare_multisig},
       m_max_datacarrier_bytes{opts.max_datacarrier_bytes},
       m_require_standard{opts.require_standard},
+      m_persist_v1_dat{opts.persist_v1_dat},
       m_address_index_enabled{opts.address_index_enabled},
       m_spent_index_enabled{opts.spent_index_enabled},
       m_limits{opts.limits},
