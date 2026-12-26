@@ -37,55 +37,56 @@ struct LogCategory {
 };
 
 namespace BCLog {
-    enum LogFlags : uint64_t {
-        NONE        = 0,
-        NET         = (1 <<  0),
-        TOR         = (1 <<  1),
-        MEMPOOL     = (1 <<  2),
-        HTTP        = (1 <<  3),
-        BENCHMARK   = (1 <<  4),
-        ZMQ         = (1 <<  5),
-        WALLETDB    = (1 <<  6),
-        RPC         = (1 <<  7),
-        ESTIMATEFEE = (1 <<  8),
-        ADDRMAN     = (1 <<  9),
-        SELECTCOINS = (1 << 10),
-        REINDEX     = (1 << 11),
-        CMPCTBLOCK  = (1 << 12),
-        RANDOM      = (1 << 13),
-        PRUNE       = (1 << 14),
-        PROXY       = (1 << 15),
-        MEMPOOLREJ  = (1 << 16),
-        LIBEVENT    = (1 << 17),
-        COINDB      = (1 << 18),
-        QT          = (1 << 19),
-        LEVELDB     = (1 << 20),
-        VALIDATION  = (1 << 21),
-        I2P         = (1 << 22),
-        IPC         = (1 << 23),
+    using CategoryMask = uint64_t;
+    enum LogFlags : CategoryMask {
+        NONE        = CategoryMask{0},
+        NET         = (CategoryMask{1} <<  0),
+        TOR         = (CategoryMask{1} <<  1),
+        MEMPOOL     = (CategoryMask{1} <<  2),
+        HTTP        = (CategoryMask{1} <<  3),
+        BENCHMARK   = (CategoryMask{1} <<  4),
+        ZMQ         = (CategoryMask{1} <<  5),
+        WALLETDB    = (CategoryMask{1} <<  6),
+        RPC         = (CategoryMask{1} <<  7),
+        ESTIMATEFEE = (CategoryMask{1} <<  8),
+        ADDRMAN     = (CategoryMask{1} <<  9),
+        SELECTCOINS = (CategoryMask{1} << 10),
+        REINDEX     = (CategoryMask{1} << 11),
+        CMPCTBLOCK  = (CategoryMask{1} << 12),
+        RANDOM      = (CategoryMask{1} << 13),
+        PRUNE       = (CategoryMask{1} << 14),
+        PROXY       = (CategoryMask{1} << 15),
+        MEMPOOLREJ  = (CategoryMask{1} << 16),
+        LIBEVENT    = (CategoryMask{1} << 17),
+        COINDB      = (CategoryMask{1} << 18),
+        QT          = (CategoryMask{1} << 19),
+        LEVELDB     = (CategoryMask{1} << 20),
+        VALIDATION  = (CategoryMask{1} << 21),
+        I2P         = (CategoryMask{1} << 22),
+        IPC         = (CategoryMask{1} << 23),
 #ifdef DEBUG_LOCKCONTENTION
-        LOCK        = (1 << 24),
+        LOCK        = (CategoryMask{1} << 24),
 #endif
-        BLOCKSTORAGE = (1 << 25),
-        TXRECONCILIATION = (1 << 26),
-        SCAN        = (1 << 27),
-        TXPACKAGES  = (1 << 28),
-        PRIVBROADCAST = (1 << 30),
+        BLOCKSTORAGE = (CategoryMask{1} << 25),
+        TXRECONCILIATION = (CategoryMask{1} << 26),
+        SCAN        = (CategoryMask{1} << 27),
+        TXPACKAGES  = (CategoryMask{1} << 28),
+        PRIVBROADCAST = (CategoryMask{1} << 30),
 
         //Start Dash
-        CHAINLOCKS  = ((uint64_t)1 << 32),
-        GOBJECT     = ((uint64_t)1 << 33),
-        INSTANTSEND = ((uint64_t)1 << 34),
-        LLMQ        = ((uint64_t)1 << 36),
-        LLMQ_DKG    = ((uint64_t)1 << 37),
-        LLMQ_SIGS   = ((uint64_t)1 << 38),
-        MNPAYMENTS  = ((uint64_t)1 << 39),
-        MNSYNC      = ((uint64_t)1 << 40),
-        COINJOIN    = ((uint64_t)1 << 41),
-        SPORK       = ((uint64_t)1 << 42),
-        NETCONN     = ((uint64_t)1 << 43),
-        EHF         = ((uint64_t)1 << 44),
-        CREDITPOOL  = ((uint64_t)1 << 45),
+        CHAINLOCKS  = (CategoryMask{1} << 32),
+        GOBJECT     = (CategoryMask{1} << 33),
+        INSTANTSEND = (CategoryMask{1} << 34),
+        LLMQ        = (CategoryMask{1} << 36),
+        LLMQ_DKG    = (CategoryMask{1} << 37),
+        LLMQ_SIGS   = (CategoryMask{1} << 38),
+        MNPAYMENTS  = (CategoryMask{1} << 39),
+        MNSYNC      = (CategoryMask{1} << 40),
+        COINJOIN    = (CategoryMask{1} << 41),
+        SPORK       = (CategoryMask{1} << 42),
+        NETCONN     = (CategoryMask{1} << 43),
+        EHF         = (CategoryMask{1} << 44),
+        CREDITPOOL  = (CategoryMask{1} << 45),
 
         DASH        = CHAINLOCKS | GOBJECT | INSTANTSEND | LLMQ | LLMQ_DKG
                     | LLMQ_SIGS | MNPAYMENTS | MNSYNC | COINJOIN | SPORK | NETCONN
@@ -94,7 +95,7 @@ namespace BCLog {
         NET_NETCONN = NET | NETCONN, // use this to have something logged in NET and NETCONN as well
         //End Dash
 
-        ALL         = ~(uint64_t)0,
+        ALL         = ~NONE,
     };
     enum class Level {
         Trace = 0, // High-volume or detailed logging for development/debugging
@@ -129,7 +130,7 @@ namespace BCLog {
         std::atomic<Level> m_log_level{DEFAULT_LOG_LEVEL};
 
         /** Log categories bitfield. */
-        std::atomic<uint64_t> m_categories{BCLog::NONE};
+        std::atomic<CategoryMask> m_categories{BCLog::NONE};
 
         std::string LogTimestampStr(const std::string& str);
         std::string LogThreadNameStr(const std::string &str);
@@ -200,7 +201,7 @@ namespace BCLog {
         void SetLogLevel(Level level) { m_log_level = level; }
         bool SetLogLevel(const std::string& level);
 
-        uint64_t GetCategoryMask() const { return m_categories.load(); }
+        CategoryMask GetCategoryMask() const { return m_categories.load(); }
 
         void EnableCategory(LogFlags flag);
         bool EnableCategory(const std::string& str);

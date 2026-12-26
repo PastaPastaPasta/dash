@@ -138,6 +138,7 @@ static ChainstateLoadResult CompleteChainstateInitialization(ChainstateManager& 
     // Migrate old synchronous index data from block index database
     // to async indexes in separate databases
     if (!options.wipe_block_tree_db && !chainman.m_blockman.m_block_tree_db->MigrateOldIndexData(options.data_dir, options.index_migration, chainman.m_interrupt)) {
+        if (chainman.m_interrupt) return {ChainstateLoadStatus::INTERRUPTED, {}};
         return {ChainstateLoadStatus::FAILURE, _("Error loading block database")};
     }
 

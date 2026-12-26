@@ -9,6 +9,7 @@
 #define BITCOIN_SCRIPT_SOLVER_H
 
 #include <script/script.h>
+#include <span.h>
 
 #include <string>
 #include <vector>
