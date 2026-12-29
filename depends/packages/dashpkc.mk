@@ -54,6 +54,8 @@ endef
 # Guix has no /bin/bash and keeps libraries in no conventional path, so build
 # actions get the bash and PATH of depends, by value for rules_rust to read.
 # The installer shares the build's environment or analyses with no compilers.
+# rustc defaults to rust-lld on x86_64 Linux, which skips the rpath to libgcc_s
+# that Guix's own linker adds, so programs run during the build would not start.
 define $(package)_set_vars
 $(package)_target=$(subst -,_,$(rust_stdlib_target))
 $(package)_build_target=$(subst -,_,$(native_rust_build_target))
@@ -79,6 +81,11 @@ $(package)_flags += --lockfile_mode=error
 $(package)_flags += --action_env=PATH="$(build_prefix)/bin:$(PATH)"
 $(package)_flags += --host_action_env=PATH="$(build_prefix)/bin:$(PATH)"
 $(package)_flags += --shell_executable=$(shell command -v bash)
+ifneq ($(GUIX_ENVIRONMENT),)
+ifeq ($(build_arch)_$(build_os),x86_64_linux)
+$(package)_flags += --@rules_rust//rust/settings:extra_exec_rustc_flag=-Clinker-features=-lld
+endif
+endif
 endef
 
 define $(package)_build_cmds
